@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import {
   BufferGeometry,
   Color,
@@ -12,7 +12,8 @@ import {
   SphereGeometry,
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { FARM, FENCES } from "@clash/shared";
+import { FARM, FENCES, type LandmarkBox } from "@clash/shared";
+import { timberPartsGeometry } from "./camp-geometry";
 import { Lod } from "./lod";
 import { shared } from "./materials";
 
@@ -72,15 +73,24 @@ function cropGeometry(crop: string): BufferGeometry {
 const SPACING: Record<string, number> = { wheat: 0.5, corn: 1.0, cabbage: 0.8, pumpkin: 1.4 };
 const SOIL: Record<string, string> = { wheat: "#6a5236", corn: "#5a4630", cabbage: "#5c4a34", pumpkin: "#66503a" };
 
+function FieldProxy({ f }: { f: (typeof FARM.fields)[number] }) {
+  const cx = (f.x0 + f.x1) / 2, cz = (f.z0 + f.z1) / 2;
+  const width = f.x1 - f.x0, depth = f.z1 - f.z0;
+  const cropColor = { wheat: "#b7a157", corn: "#6f9346", cabbage: "#73995a", pumpkin: "#a98b49" }[f.crop];
+  return <group>
+    <mesh position={[cx, 0.025, cz]} rotation={[-Math.PI / 2, 0, 0]} material={shared("dirt", 2.2, SOIL[f.crop], 3)}><planeGeometry args={[width, depth]} /></mesh>
+    {Array.from({ length: 8 }, (_, row) => <mesh key={row} position={[f.x0 + (row + 0.5) * width / 8, 0.035, cz]} rotation={[-Math.PI / 2, 0, 0]}>
+      <planeGeometry args={[width / 11, depth - 1]} /><meshStandardMaterial color={cropColor} roughness={1} />
+    </mesh>)}
+  </group>;
+}
 function Field({ f }: { f: (typeof FARM.fields)[number] }) {
-  const mesh = useRef<InstancedMesh>(null),
-    geometry = useMemo(() => cropGeometry(f.crop), [f.crop]);
+  const geometry = useMemo(() => cropGeometry(f.crop), [f.crop]);
   const sp = SPACING[f.crop],
     nx = Math.floor((f.x1 - f.x0 - 1.2) / sp),
     nz = Math.floor((f.z1 - f.z0 - 1.2) / sp),
     count = nx * nz;
-  useEffect(() => {
-    const m = mesh.current;
+  const populate = useCallback((m: InstancedMesh | null) => {
     if (!m) return;
     const o = new Object3D(),
       c = new Color();
@@ -105,47 +115,35 @@ function Field({ f }: { f: (typeof FARM.fields)[number] }) {
     w = f.x1 - f.x0,
     d = f.z1 - f.z0;
   return (
-    <Lod x={cx} z={cz} near={70} r={Math.hypot(w, d) / 2}>
+    <Lod x={cx} z={cz} near={70} r={Math.hypot(w, d) / 2} proxy={<FieldProxy f={f} />}>
       <mesh position={[cx, 0.02, cz]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[w, d]} />
         <primitive object={shared("dirt", 2.2, SOIL[f.crop], 3)} attach="material" />
       </mesh>
-      <instancedMesh ref={mesh} args={[geometry, undefined, count]} frustumCulled={false} castShadow>
+      <instancedMesh ref={populate} args={[geometry, undefined, count]} frustumCulled={false} castShadow>
         <meshStandardMaterial vertexColors roughness={0.9} side={2} />
       </instancedMesh>
     </Lod>
   );
 }
+function FenceModel({ length, alongX, x, z, detailed = true }: { length: number; alongX: boolean; x: number; z: number; detailed?: boolean }) {
+  const geometry = useMemo(() => {
+    const count = Math.max(1, Math.round(length / (detailed ? 2.4 : 8)));
+    const boxes: LandmarkBox[] = [0.45, 0.9].map(y => ({ x: 0, y, z: 0, w: length, h: 0.09, d: 0.07, color: "#ffffff" }));
+    for (let i = 0; i <= count; i++) boxes.push({ x: -length / 2 + i * length / count, y: 0.6, z: 0, w: 0.14, h: 1.2, d: 0.14, color: "#ffffff" });
+    return timberPartsGeometry(boxes, false);
+  }, [length, detailed]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  return <mesh position={[x, 0, z]} rotation={[0, alongX ? 0 : -Math.PI / 2, 0]} geometry={geometry} material={shared("wood", 0.9, "#cdb894", 2)} castShadow={detailed} />;
+}
 function Fences() {
-  const mat = useMemo(() => shared("wood", 0.9, "#cdb894", 2), []);
-  return (
-    <>
-      {FENCES.map((s, i) => {
-        const alongX = s.z0 === s.z1,
-          len = alongX ? s.x1 - s.x0 : s.z1 - s.z0,
-          n = Math.max(1, Math.round(len / 2.4)),
-          cx = (s.x0 + s.x1) / 2,
-          cz = (s.z0 + s.z1) / 2;
-        return (
-          <Lod key={i} x={cx} z={cz} near={70} r={len / 2}>
-            {Array.from({ length: n + 1 }, (_, k) => {
-              const t = -len / 2 + (k * len) / n;
-              return (
-                <mesh key={k} position={[alongX ? cx + t : cx, 0.6, alongX ? cz : cz + t]} material={mat} castShadow>
-                  <boxGeometry args={[0.14, 1.2, 0.14]} />
-                </mesh>
-              );
-            })}
-            {[0.45, 0.9].map((y) => (
-              <mesh key={y} position={[cx, y, cz]} material={mat} castShadow>
-                <boxGeometry args={alongX ? [len, 0.09, 0.07] : [0.07, 0.09, len]} />
-              </mesh>
-            ))}
-          </Lod>
-        );
-      })}
-    </>
-  );
+  return <>{FENCES.map((s, i) => {
+    const alongX = s.z0 === s.z1, length = alongX ? s.x1 - s.x0 : s.z1 - s.z0;
+    const x = (s.x0 + s.x1) / 2, z = (s.z0 + s.z1) / 2;
+    return <Lod key={i} x={x} z={z} near={70} r={length / 2} proxy={<FenceModel length={length} alongX={alongX} x={x} z={z} detailed={false} />}>
+      <FenceModel length={length} alongX={alongX} x={x} z={z} />
+    </Lod>;
+  })}</>;
 }
 function Scarecrow({ x, z }: { x: number; z: number }) {
   return (

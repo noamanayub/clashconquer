@@ -1,4 +1,4 @@
-import { DOORS } from "@clash/shared";
+import { canReachDoor, DOORS } from "@clash/shared";
 // Client-side door state. The open/closed bitmask rides along with every movement input,
 // so the server and the prediction both collide against exactly the doors this player opened.
 let mask = 0;
@@ -9,16 +9,19 @@ export const toggleDoor = (i: number) => {
 };
 /** Rapier collider handle -> door index (filled by World when the colliders mount) */
 export const doorHandles = new Map<number, number>();
-/** which building the local player is inside (roofs hide, camera pulls in) */
+/** which building the local player is inside (camera pulls in) */
 export const view = { indoor: null as string | null, floor: 0 };
 /** hand-reach animation request from the interact key */
 export const reach = { start: -10, dx: 0, dz: 1 };
 export const REACH_TIME = 0.9;
-export function nearestDoor(x: number, y: number, z: number, max = 2.4) {
+/** local sword stance: right mouse swings (attack = swing start), left mouse held = guard */
+export const combat = { attack: -10, defend: false };
+export const ATTACK_TIME = 0.55;
+export function nearestDoor(x: number, y: number, z: number, yaw?: number, max = 1.6) {
   let best: (typeof DOORS)[number] | null = null,
     bd = max;
   for (const d of DOORS) {
-    if (Math.abs(y - (d.y0 + 1)) > 1.6) continue;
+    if (!canReachDoor(d, x, y, z, yaw, max)) continue;
     const dist = Math.hypot(x - d.x, z - d.z);
     if (dist < bd) {
       bd = dist;

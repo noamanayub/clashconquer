@@ -12,7 +12,7 @@ import {
   Raycaster,
   Vector3,
   type Group,
-  type Object3D,
+  type Mesh,
 } from "three";
 import {
   buildingAt,
@@ -30,7 +30,9 @@ import type { WorldInput } from "@clash/shared/multiplayer";
 import type { RealmConnection } from "../network/connection";
 import Avatar, { type AnimationName } from "./Avatar";
 import {
+  ATTACK_TIME,
   REACH_TIME,
+  combat,
   doorHandles,
   doorMask,
   isDoorOpen,
@@ -39,7 +41,11 @@ import {
   toggleDoor,
   view,
 } from "./doors";
+import { cameraBlocker } from "./camera-collision";
+import { bindExplorationControls } from "./controls";
+import { findSeat, seated } from "./seats";
 export interface PlayerState {
+  seated?: boolean;
   serverX?: number;
   serverZ?: number;
   pendingInputs?: number;
@@ -84,12 +90,17 @@ export default function Player({
     typeof world.createCharacterController
   > | null>(null);
   const raycaster = useRef(new Raycaster());
+  const cameraTargets = useRef<Mesh[]>([]);
   const desired = useRef(new Vector3()),
     target = useRef(new Vector3()),
     renderedPosition = useRef(new Vector3());
   const reduced =
     preferences.reducedMotion ||
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    seated.current = null;
+    return () => { seated.current = null; };
+  }, [connection]);
   useEffect(() => {
     const c = world.createCharacterController(0.03);
     c.enableAutostep(0.45, 0.2, true);
@@ -102,50 +113,35 @@ export default function Player({
     };
   }, [world]);
   useEffect(() => {
-    const down = (event: KeyboardEvent) => {
+    const disposeControls = bindExplorationControls({
+      keyboard: window, pointer: document, canvas: gl.domElement, keys: keys.current,
+      bindings: preferences.bindings, sensitivity: preferences.sensitivity, look: look.current,
+      blocked: () => blocked, firstPerson: () => firstPerson.current, onCapture,
+      onMovementKey: () => { seated.current = null; },
+      onClear: () => { combat.defend = false; },
+    });
+    // only while the camera is captured, so the capturing click itself never swings
+    const press = (event: MouseEvent) => {
+      if (document.pointerLockElement !== gl.domElement || blocked || seated.current) return;
+      if (event.button === 0) combat.defend = true;
       if (
-        blocked ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement
+        event.button === 2 &&
+        performance.now() - combat.attack > ATTACK_TIME * 1000
       )
-        return;
-      if (Object.values(preferences.bindings).includes(event.code)) {
-        event.preventDefault();
-        keys.current.add(event.code);
-      }
+        combat.attack = performance.now();
     };
-    const up = (event: KeyboardEvent) => keys.current.delete(event.code);
-    const clear = () => {
-      keys.current.clear();
+    const release = (event: MouseEvent) => {
+      if (event.button === 0) combat.defend = false;
     };
-    const move = (event: MouseEvent) => {
-      if (document.pointerLockElement !== gl.domElement || blocked) return;
-      look.current.yaw -= event.movementX * 0.002 * preferences.sensitivity;
-      look.current.pitch = MathUtils.clamp(
-        look.current.pitch + event.movementY * 0.002 * preferences.sensitivity,
-        firstPerson.current ? -1.4 : -0.18,
-        firstPerson.current ? 1.4 : 0.9,
-      );
-    };
-    const lock = () => {
-      onCapture(document.pointerLockElement === gl.domElement);
-      clear();
-    };
-    window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
-    window.addEventListener("blur", clear);
-    document.addEventListener("visibilitychange", clear);
-    document.addEventListener("mousemove", move);
-    document.addEventListener("pointerlockchange", lock);
+    const noMenu = (event: MouseEvent) => event.preventDefault();
+    document.addEventListener("mousedown", press);
+    document.addEventListener("mouseup", release);
+    gl.domElement.addEventListener("contextmenu", noMenu);
     return () => {
-      clear();
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", clear);
-      document.removeEventListener("visibilitychange", clear);
-      document.removeEventListener("mousemove", move);
-      document.removeEventListener("pointerlockchange", lock);
+      disposeControls();
+      document.removeEventListener("mousedown", press);
+      document.removeEventListener("mouseup", release);
+      gl.domElement.removeEventListener("contextmenu", noMenu);
     };
   }, [blocked, preferences.bindings, preferences.sensitivity, gl, onCapture]);
   // V: switch between third-person and first-person (see through the character's eyes)
@@ -166,31 +162,44 @@ export default function Player({
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
   }, [blocked]);
-  // E: reach out and open / close the nearest door (same key both ways)
+  // E: stand up if seated, else open / close the nearest door, else sit on the nearest seat
   useEffect(() => {
     const interact = (event: KeyboardEvent) => {
       if (
         event.code !== "KeyE" ||
         event.repeat ||
         blocked ||
+        connection.getView().status !== "connected" ||
         event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        performance.now() - reach.start < REACH_TIME * 1000
+        event.target instanceof HTMLTextAreaElement
       )
         return;
+      if (seated.current) {
+        seated.current = null;
+        return;
+      }
+      if (performance.now() - reach.start < REACH_TIME * 1000) return;
       const s = state.current,
-        d = nearestDoor(s.x, s.y, s.z);
-      if (!d) return;
+        d = nearestDoor(s.x, s.y, s.z, look.current.yaw);
+      if (!d) {
+        seated.current = s.grounded ? findSeat(s.x, s.y, s.z) : null;
+        if (seated.current) combat.defend = false;
+        return;
+      }
       // never close a door on yourself
       if (isDoorOpen(d.index) && Math.hypot(s.x - d.x, s.z - d.z) < 0.9) return;
       reach.start = performance.now();
       reach.dx = d.x - s.x;
       reach.dz = d.z - s.z;
-      window.setTimeout(() => toggleDoor(d.index), 280);
+      window.setTimeout(() => {
+        const current = state.current;
+        const reachable = nearestDoor(current.x, current.y, current.z, look.current.yaw);
+        if (reachable?.index === d.index) toggleDoor(d.index);
+      }, 280);
     };
     window.addEventListener("keydown", interact);
     return () => window.removeEventListener("keydown", interact);
-  }, [blocked]);
+  }, [blocked, connection]);
   useEffect(() => {
     if (blocked) {
       keys.current.clear();
@@ -242,7 +251,8 @@ export default function Player({
     }
     const k = keys.current,
       b = preferences.bindings;
-    const input: GameInput = blocked
+    // a seated player stays put until E stands them up
+    const input: GameInput = blocked || seated.current
       ? { ...NEUTRAL_INPUT, yaw: look.current.yaw, doors: doorMask() }
       : {
           forward: Number(k.has(b.forward)) - Number(k.has(b.backward)),
@@ -270,6 +280,7 @@ export default function Player({
     if (++hudTick.current % 3 === 0)
       onState({
         ...state.current,
+        seated: !!seated.current,
         yaw: look.current.yaw,
         serverX: snapshot.self.x,
         serverZ: snapshot.self.z,
@@ -288,6 +299,16 @@ export default function Player({
     const p = renderedPosition.current;
     if (visual.current?.parent) visual.current.parent.getWorldPosition(p);
     else p.copy(body.current.translation());
+    // seated: the body stays where the player stood; the visible character moves onto the seat
+    const seat = seated.current;
+    if (seat && Math.hypot(seat.x - p.x, seat.z - p.z) > 2) seated.current = null; // moved away (server correction)
+    if (visual.current) {
+      if (seated.current && seat) {
+        visual.current.position.set(seat.x - p.x, seat.base - p.y, seat.z - p.z);
+        visual.current.rotation.y = seat.yaw;
+        p.set(seat.x, seat.base + 0.9, seat.z); // camera follows the seated character
+      } else visual.current.position.set(0, -0.9, 0);
+    }
     const
       yaw = look.current.yaw,
       pitch = look.current.pitch;
@@ -321,35 +342,26 @@ export default function Player({
       p.y + 1.1 + Math.sin(pitch) * dist,
       p.z - Math.cos(yaw) * dist * Math.cos(pitch),
     );
-    if (
+    if (seated.current) {
+      // facing was set with the seat
+    } else if (
       visual.current &&
       (performance.now() - reach.start) / 1000 < REACH_TIME
     )
       visual.current.rotation.y = Math.atan2(reach.dx, reach.dz);
+    // swing and guard toward where the camera looks
+    else if (
+      visual.current &&
+      (combat.defend ||
+        (performance.now() - combat.attack) / 1000 < ATTACK_TIME)
+    )
+      visual.current.rotation.y = yaw;
     // Raycast only opaque authored obstacles; terrain stays below the intended eye line.
     const direction = desired.current.clone().sub(target.current);
     const distance = direction.length();
     raycaster.current.set(target.current, direction.normalize());
     raycaster.current.far = distance;
-    // Lod groups flagged cameraRoot hold the real obstacle meshes (houses, rocks); skip hidden ones
-    const obstacles = scene.children.filter(
-      (item) =>
-        item.visible &&
-        (item.userData.cameraObstacle || item.userData.cameraRoot),
-    );
-    // an obstacle is flagged somewhere up its chain and visible all the way up
-    // (hidden things, e.g. the roof while you are indoors, must not block the camera)
-    const isObstacle = (o: Object3D): boolean => {
-      let flagged = false;
-      for (let x: Object3D | null = o; x; x = x.parent) {
-        if (!x.visible) return false;
-        if (x.userData.cameraObstacle) flagged = true;
-      }
-      return flagged;
-    };
-    const hit = raycaster.current
-      .intersectObjects(obstacles, true)
-      .find((h) => h.distance > 0.45 && isObstacle(h.object));
+    const hit = cameraBlocker(scene.children, raycaster.current, camera, cameraTargets.current);
     if (hit)
       desired.current
         .copy(target.current)

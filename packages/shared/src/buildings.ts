@@ -58,6 +58,7 @@ export type BuildingStyle = "cottage" | "forge" | "lodge" | "manor" | "tudor" | 
 export interface BuildingDef {
   id: string;
   style: BuildingStyle;
+  template?: string;
   x: number;
   z: number;
   yaw: 0 | 1.5707963267948966 | 3.141592653589793 | -1.5707963267948966;
@@ -142,6 +143,46 @@ export function stairBoxes(def: BuildingDef): Box[] {
   }
   return out;
 }
+export interface StairRail {
+  from: [number, number, number];
+  to: [number, number, number];
+  width: number;
+}
+export function stairRails(def: BuildingDef): StairRail[] {
+  return def.stairs.flatMap((s) => {
+    const dx = s.dir === "+x" ? 1 : s.dir === "-x" ? -1 : 0;
+    const dz = s.dir === "+z" ? 1 : s.dir === "-z" ? -1 : 0;
+    const base = levelY(def, s.floor ?? 0), rise = def.floorH / s.steps;
+    const rails: StairRail[] = [];
+    for (const side of [-1, 1]) {
+      const point = (step: number, height: number): [number, number, number] => [
+        s.x + dx * (step + 0.5) * s.run + dz * side * (s.width / 2 - 0.04),
+        base + (step + 1) * rise + height,
+        s.z + dz * (step + 0.5) * s.run - dx * side * (s.width / 2 - 0.04),
+      ];
+      rails.push({ from: point(0, 0.9), to: point(s.steps - 1, 0.9), width: 0.075 });
+      for (let step = 0; step < s.steps; step++) {
+        if (step % 3 === 0 || step === s.steps - 1)
+          rails.push({ from: point(step, 0.02), to: point(step, 0.9), width: 0.055 });
+      }
+    }
+    return rails;
+  });
+}
+function stairRailBoxes(def: BuildingDef): Box[] {
+  return stairRails(def).flatMap((rail) => {
+    const delta = rail.to.map((n, i) => n - rail.from[i]);
+    const count = Math.max(1, Math.ceil(Math.hypot(...delta) / 0.3));
+    return Array.from({ length: count }, (_, i) => ({
+      x: rail.from[0] + delta[0] * (i + 0.5) / count,
+      y: rail.from[1] + delta[1] * (i + 0.5) / count,
+      z: rail.from[2] + delta[2] * (i + 0.5) / count,
+      w: Math.abs(delta[0]) / count + rail.width,
+      h: Math.abs(delta[1]) / count + rail.width,
+      d: Math.abs(delta[2]) / count + rail.width,
+    }));
+  });
+}
 export function slabBoxes(def: BuildingDef): Box[] {
   const out: Box[] = [];
   for (const s of def.slabs) {
@@ -183,10 +224,22 @@ export function toWorld(def: BuildingDef, b: Box): Box {
     h: b.h,
   };
 }
+export function groundFloorBox(def: BuildingDef): Box {
+  return {
+    x: (def.foot.x0 + def.foot.x1) / 2,
+    y: 0.04,
+    z: (def.foot.z0 + def.foot.z1) / 2,
+    w: def.foot.x1 - def.foot.x0 - 0.2,
+    h: 0.08,
+    d: def.foot.z1 - def.foot.z0 - 0.2,
+  };
+}
 export function buildingObstacles(def: BuildingDef) {
   const boxes: Box[] = [
+    groundFloorBox(def),
     ...wallBoxes(def).map((w) => w.box),
     ...stairBoxes(def),
+    ...stairRailBoxes(def),
     ...slabBoxes(def),
     ...def.props.filter((p) => p.solid !== false).map((p) => propBox(def, p)),
   ];
@@ -298,7 +351,7 @@ const lodge: BuildingDef = {
     { a: [-4.5, -3.5], b: [-4.5, 3.5], floor: 1, open: [win(2), win(5)] },
     { a: [0.5, 3.5], b: [0.5, -3.5], floor: 1, inner: true, open: [door(5, 1.2)] },
   ],
-  stairs: [{ x: -3.7, z: 2.8, dir: "-z", steps: 10, width: 1.3, run: 0.42 }],
+  stairs: [{ x: -3.7, z: 2.3, dir: "-z", steps: 10, width: 1.3, run: 0.37 }],
   slabs: [{ x0: -4.5, x1: 4.5, z0: -3.5, z1: 3.5, floor: 1, hole: { x0: -4.35, x1: -3.05, z0: -1.55, z1: 3.0 } }],
   props: [
     { x: -1.6, z: -2, w: 1.7, d: 1, h: 0.8, color: "#7a5636" }, // hall table
@@ -344,9 +397,9 @@ const manor: BuildingDef = {
     { a: [-6, -4], b: [-6, 4], floor: 1, open: [win(2), win(6)] },
     ...manorWalls(1),
   ],
-  stairs: [{ x: -1.15, z: 3.3, dir: "-z", steps: 11, width: 1.2, run: 0.42 }],
+  stairs: [{ x: 0, z: 1.8, dir: "-z", steps: 11, width: 1.2, run: 0.42 }],
   slabs: [
-    { x0: -6, x1: 6, z0: -4, z1: 4, floor: 1, hole: { x0: -1.75, x1: -0.55, z0: -1.45, z1: 3.35 } },
+    { x0: -6, x1: 6, z0: -4, z1: 4, floor: 1, hole: { x0: -0.75, x1: 0.75, z0: -2.97, z1: 1.95 } },
     { x0: -1.9, x1: 1.9, z0: 4, z1: 5.7, floor: 1 }, // balcony
   ],
   props: [
@@ -391,7 +444,7 @@ const tudor: BuildingDef = {
     { a: [-3.5, -3], b: [-3.5, 3], floor: 1, open: [win(2), win(4.5)] },
     { a: [1.5, 3], b: [1.5, -3], floor: 1, inner: true, open: [door(5, 1.1)] },
   ],
-  stairs: [{ x: 2.5, z: 2.7, dir: "-z", steps: 10, width: 1.2, run: 0.4 }],
+  stairs: [{ x: 2.5, z: 1.9, dir: "-z", steps: 10, width: 1.2, run: 0.32 }],
   slabs: [
     { x0: -3.5, x1: 3.5, z0: -3, z1: 3, floor: 1, hole: { x0: 1.85, x1: 3.15, z0: -1.4, z1: 2.8 } },
     { x0: -2.2, x1: 0.6, z0: 3, z1: 3.8, floor: 1 }, // bay window overhang
@@ -604,7 +657,41 @@ const barn: BuildingDef = {
     { x: 3.4, z: -2.4, w: 1.4, d: 1.4, h: 0.7, floor: 1, color: "#d6b45a" },
   ],
 };
-export const BUILDINGS: BuildingDef[] = [hearth, forge, lodge, manor, tudor, castle, barn];
+// New public buildings use open archways so expansion does not exhaust the door bitmask.
+const publicBuilding = (source: BuildingDef, id: string, x: number, z: number): BuildingDef => ({
+  ...source, id, template: source.id, x, z, yaw: 0,
+  walls: source.walls.map((wall) => ({ ...wall, open: wall.open?.map((opening) =>
+    opening.door ? { ...opening, arch: true } : opening) })),
+});
+export const BUILDINGS: BuildingDef[] = [hearth, forge, lodge, manor, tudor, castle, barn,
+  publicBuilding(tudor, "bazaar-inn", -139, 32),
+  publicBuilding(hearth, "bakery", -86, 32),
+  publicBuilding(lodge, "guild-hall", -112, -136),
+  publicBuilding(tudor, "guild-tavern", -138, -112),
+  publicBuilding(forge, "guild-armory", -86, -112),
+  publicBuilding(castle, "royal-palace", 0, -201),
+  publicBuilding(manor, "royal-library", -40, -161),
+  publicBuilding(manor, "royal-embassy", 40, -161),
+  publicBuilding(manor, "academy-library", 88, -112),
+  publicBuilding(tudor, "alchemy-house", 136, -112),
+  publicBuilding(lodge, "academy-dormitory", 112, -140),
+  publicBuilding(hearth, "forest-herbalist", -184, -204),
+  publicBuilding(forge, "mine-smelter", 184, -204),
+  publicBuilding(lodge, "shrine-hospice", 184, -120),
+  publicBuilding(barn, "golden-acre-barn", 140, 64),
+  publicBuilding(hearth, "farmhouse", 84, 64),
+  publicBuilding(lodge, "dock-warehouse", 207, 0),
+  publicBuilding(tudor, "fisher-inn", 161, 0),
+  publicBuilding(hearth, "hearthside-west", -138, 128),
+  publicBuilding(tudor, "hearthside-east", -86, 128),
+  publicBuilding(lodge, "hearthside-inn", -138, 160),
+  publicBuilding(hearth, "hearthside-bakery", -86, 160),
+  publicBuilding(forge, "artisan-smith", -207, 64),
+  publicBuilding(forge, "artisan-jeweler", -161, 64),
+  publicBuilding(tudor, "artisan-tailor", -184, 90),
+  publicBuilding(lodge, "caravan-inn", -184, 175),
+  publicBuilding(lodge, "spring-bathhouse", 112, 202),
+];
 
 
 // ---- interactive doors: collider closed, swing open with a key press ----
@@ -655,7 +742,39 @@ export const DOOR_COLLIDERS = DOORS.map((d) => {
     size: [w.w, w.h, w.d] as [number, number, number],
   };
 });
-/** which building (and floor) contains this world point, for roof hiding / indoor camera */
+
+const INTERACTION_WALLS = BUILDINGS.flatMap((building) =>
+  wallBoxes(building).map(({ box }) => toWorld(building, box)),
+);
+function wallBlocksReach(wall: Box, from: number[], to: number[]) {
+  const center = [wall.x, wall.y, wall.z], size = [wall.w, wall.h, wall.d];
+  let entry = 0.001, exit = 0.995;
+  for (let axis = 0; axis < 3; axis++) {
+    const min = center[axis] - size[axis] / 2, max = center[axis] + size[axis] / 2;
+    const delta = to[axis] - from[axis];
+    if (Math.abs(delta) < 1e-8) {
+      if (from[axis] < min || from[axis] > max) return false;
+    } else {
+      const a = (min - from[axis]) / delta, b = (max - from[axis]) / delta;
+      entry = Math.max(entry, Math.min(a, b));
+      exit = Math.min(exit, Math.max(a, b));
+      if (entry > exit) return false;
+    }
+  }
+  return entry <= exit;
+}
+export function canReachDoor(door: DoorDef, x: number, y: number, z: number, yaw?: number, max = 1.6) {
+  if (Math.abs(y - (door.y0 + 1)) > 0.8) return false;
+  const dx = door.x - x, dz = door.z - z, distance = Math.hypot(dx, dz);
+  if (distance > max) return false;
+  const shape = DOOR_COLLIDERS[door.index];
+  const tangent = shape.size[0] > shape.size[2] ? dx : dz;
+  if (Math.abs(tangent) > Math.min(door.w / 2 + 0.05, 0.9)) return false;
+  if (yaw !== undefined && distance > 0.35 &&
+    (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / distance < 0.35) return false;
+  return !INTERACTION_WALLS.some((wall) => wallBlocksReach(wall, [x, y, z], [door.x, door.y0 + 1.2, door.z]));
+}
+/** Which enclosed building (and floor) contains this point, for the indoor camera. */
 export function buildingAt(x: number, y: number, z: number) {
   for (const d of BUILDINGS) {
     const c = Math.round(Math.cos(d.yaw)),
@@ -667,9 +786,20 @@ export function buildingAt(x: number, y: number, z: number) {
     if (
       lx > d.foot.x0 + 0.15 && lx < d.foot.x1 - 0.15 &&
       lz > d.foot.z0 + 0.15 && lz < d.foot.z1 - 0.15 &&
-      y < d.floors * d.floorH + 0.5
-    )
-      return { id: d.id, floor: Math.min(d.floors - 1, Math.max(0, Math.floor((y + 0.2) / d.floorH))) };
+      y >= 0.5 && y < d.floors * d.floorH + 0.5
+    ) {
+      // A footprint rectangle also covers empty corners of L-shaped houses.
+      // Use the ground-floor exterior outline before switching to the indoor camera.
+      let enclosed = false;
+      for (const wall of d.walls) {
+        if (wall.inner || (wall.floor ?? 0) !== 0) continue;
+        const [ax, az] = wall.a, [bx, bz] = wall.b;
+        if ((az > lz) !== (bz > lz) && lx < ax + (bx - ax) * (lz - az) / (bz - az))
+          enclosed = !enclosed;
+      }
+      if (enclosed)
+        return { id: d.id, floor: Math.min(d.floors - 1, Math.max(0, Math.floor((y + 0.2) / d.floorH))) };
+    }
   }
   return null;
 }

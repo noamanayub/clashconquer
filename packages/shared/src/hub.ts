@@ -52,8 +52,36 @@ export const HUB_TREES = Array.from({ length: 210 }, (_, i) => {
   !DISTRICTS.some((d) => Math.hypot(x - d.x, z - d.z) < 35) &&
   !(x > 72 && x < 155 && z > 75 && z < 135));
 
+export const PORTAL = { y: 4.7, radius: 3.3, tube: 0.22, surfaceRadius: 3.1 } as const;
+export const SIGN_BOARD = {
+  x: 10, z: 12, y: 2.8, width: 6, height: 1.5, depth: 0.18,
+  frame: 0.14, frameDepth: 0.28, postX: 2.45, postHeight: 2.3, postWidth: 0.18,
+} as const;
+export const CAMP_LAYOUT = {
+  ground: 0.02,
+  benches: [{ x: -6, z: 0 }, { x: 6, z: 0 }],
+  bench: { width: 0.9, length: 5, top: 0.5, thickness: 0.09 },
+  tents: [{ x: -9, z: -7 }, { x: 9, z: -7 }],
+  tent: { width: 5.1, depth: 8, height: 3.6, doorWidth: 1.44, doorHeight: 2.1 },
+} as const;
+
 // Local boxes are also used to construct the landmark geometry.
 export interface LandmarkBox { x: number; y: number; z: number; w: number; h: number; d: number; color: string }
+export function campBenchParts(): LandmarkBox[] {
+  const { bench, ground } = CAMP_LAYOUT;
+  const parts: LandmarkBox[] = [];
+  for (let i = 0; i < 3; i++) parts.push({
+    x: (i - 1) * 0.3, y: bench.top - bench.thickness / 2, z: 0,
+    w: 0.28, h: bench.thickness, d: bench.length, color: ["#e2d4bd", "#cabb9f", "#d9c8ae"][i],
+  });
+  for (const z of [-1.7, 1.7]) {
+    for (const x of [-0.3, 0.3]) parts.push({ x, y: (ground + bench.top - bench.thickness) / 2, z,
+      w: 0.13, h: bench.top - bench.thickness - ground, d: 0.18, color: "#bdab90" });
+    parts.push({ x: 0, y: 0.34, z, w: bench.width, h: 0.12, d: 0.2, color: "#cbbb9e" });
+  }
+  parts.push({ x: 0, y: 0.19, z: 0, w: 0.1, h: 0.1, d: 3.6, color: "#c3b195" });
+  return parts;
+}
 export function landmarkBoxes(kind: LandmarkKind): LandmarkBox[] {
   const boxes: LandmarkBox[] = [];
   const box = (x: number, y: number, z: number, w: number, h: number, d: number, color = "#a3a18c") => boxes.push({ x, y, z, w, h, d, color });
@@ -87,14 +115,61 @@ export function landmarkBoxes(kind: LandmarkKind): LandmarkBox[] {
   } else if (kind === "arena") {
     for (const side of [-1, 1]) for (let step = 0; step < 4; step++) {
       box(side * (14 + step * 1.6), 0.5 + step * 0.55, 0, 1.6, 1 + step * 1.1, 30, "#9b998a");
-      box(0, 0.5 + step * 0.55, side * (14 + step * 1.6), 26, 1 + step * 1.1, 1.6, "#9b998a");
+      for (const half of [-1, 1]) box(half * 8.5, 0.5 + step * 0.55, side * (14 + step * 1.6), 9, 1 + step * 1.1, 1.6, "#9b998a");
     }
   } else if (kind === "dock") {
     box(0, 0.12, -9, 12, 0.24, 18, "#95724e");
     for (const x of [-5, 5]) for (const z of [-16, -8, -1]) box(x, 0.8, z, 0.35, 1.6, 0.35, "#614b34");
   } else {
-    box(0, 0.4, 0, 3, 0.8, 3, "#6b665b");
-    for (const x of [-6, 6]) box(x, 0.5, 0, 1.1, 1, 5, "#8a6441");
+    box(0, 0.3, 0, 1.8, 0.6, 1.8, "#6b665b");
+    for (const bench of CAMP_LAYOUT.benches)
+      boxes.push(...campBenchParts().map((part) => ({ ...part, x: part.x + bench.x, z: part.z + bench.z })));
+  }
+  return boxes;
+}
+
+// Decorative solids and the portal membrane participate in both physics worlds.
+export function landmarkColliders(kind: LandmarkKind): LandmarkBox[] {
+  const boxes = landmarkBoxes(kind);
+  const box = (x: number, y: number, z: number, w: number, h: number, d: number) =>
+    boxes.push({ x, y, z, w, h, d, color: "#ffffff" });
+  for (const side of [-1, 1]) box(SIGN_BOARD.x + side * SIGN_BOARD.postX, SIGN_BOARD.postHeight / 2, SIGN_BOARD.z,
+    SIGN_BOARD.postWidth, SIGN_BOARD.postHeight, SIGN_BOARD.postWidth);
+  box(SIGN_BOARD.x, SIGN_BOARD.y, SIGN_BOARD.z, SIGN_BOARD.width + SIGN_BOARD.frame * 2,
+    SIGN_BOARD.height + SIGN_BOARD.frame * 2, SIGN_BOARD.frameDepth);
+  if (kind === "portal") {
+    // Thin horizontal slices follow the circular surface, leaving its corners clear.
+    const steps = 24, height = PORTAL.surfaceRadius * 2 / steps;
+    for (let i = 0; i < steps; i++) {
+      const dy = -PORTAL.surfaceRadius + (i + 0.5) * height;
+      const width = 2 * Math.sqrt(PORTAL.surfaceRadius ** 2 - dy ** 2);
+      box(0, PORTAL.y + dy, 0, width, height, 0.18);
+    }
+    for (let i = 0; i < 48; i++) {
+      const angle = i * Math.PI * 2 / 48;
+      box(Math.cos(angle) * PORTAL.radius, PORTAL.y + Math.sin(angle) * PORTAL.radius,
+        0, PORTAL.tube * 2, PORTAL.tube * 2, PORTAL.tube * 2);
+    }
+    for (const side of [-1, 1]) box(side * 6, 1.2, 3, 1.3, 1.3, 1.3);
+  }
+  if (kind === "fountain") box(0, 2.79, 0, 0.5, 0.28, 0.5);
+  if (kind === "shrine" || kind === "ruins") box(0, 2.5, 0, 1.6, 2.4, 1.6);
+  if (kind === "spring") for (const side of [-1, 1]) box(side * 6, 0.8, 2, 2.2, 2.2, 2.2);
+  if (kind === "arena") for (const side of [-1, 1]) box(side * 22, 5, 0, 0.32, 10, 0.32);
+  if (kind === "camp") for (const tent of CAMP_LAYOUT.tents) {
+    const { width, depth, height, doorWidth, doorHeight } = CAMP_LAYOUT.tent;
+    for (const side of [-1, 1]) box(tent.x + side * 0.95, CAMP_LAYOUT.ground + 1.1, tent.z + depth / 2 - 0.06, 0.08, 2.2, 0.08);
+    // Follow the ridge tent's two canvas slopes and leave a real entrance at the front.
+    for (let i = 0; i < 12; i++) {
+      const localY = (i + 0.5) * height / 12;
+      const y = CAMP_LAYOUT.ground + localY, span = width * (1 - localY / height);
+      for (const side of [-1, 1]) box(tent.x + side * span / 2, y, tent.z, 0.12, height / 12, depth);
+      box(tent.x, y, tent.z - depth / 2, span, height / 12, 0.12);
+      const opening = localY < doorHeight ? doorWidth : doorWidth * (height - localY) / (height - doorHeight);
+      const flap = (span - opening) / 2;
+      if (flap > 0) for (const side of [-1, 1])
+        box(tent.x + side * (opening + flap) / 2, y, tent.z + depth / 2, flap, height / 12, 0.12);
+    }
   }
   return boxes;
 }

@@ -11,18 +11,16 @@ import {
   Color,
   DoubleSide,
   DirectionalLight,
-  InstancedMesh,
   Mesh,
-  MeshStandardMaterial,
   PMREMGenerator,
   Scene,
   SphereGeometry,
-  Object3D,
   RepeatWrapping,
   SRGBColorSpace,
   type Group,
 } from "three";
 import {
+  WORLD_HALF, CRYSTAL_PIECES,
   BUILDINGS,
   DOOR_COLLIDERS,  DECOR,
   HOUSES,
@@ -31,13 +29,18 @@ import {
   SLABS,
   TREES,
 } from "@clash/shared";
-import { Building } from "./Buildings";
+import { Building, BuildingProxy } from "./Buildings";
 import { groundMaterial, leafMaterial, shared, worldMaterial } from "./materials";
 import { Effects } from "./Effects";
 import { CylinderGeometry, ShaderMaterial } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { doorHandles } from "./doors";
-import { Lod, LodTicker, houseImpostor, rockImpostor, treeImpostor, windmillImpostor } from "./lod";
+import { WORLD_FOG } from "./lod-policy";
+import { Lod, LodTicker } from "./lod";
+import { HubDistricts } from "./HubDistricts";
+import { Bridges } from "./Bridges";
+import { WaterSurface } from "./Water";
+import { Grass } from "./Grass";
 import { Farm } from "./Farm";
 import { CampfireProp, Lanterns } from "./Props";
 
@@ -91,7 +94,7 @@ const fbm2 = (x: number, y: number) => {
 const HAZE = new Color("#aebfd0");
 function Mountains() {
   const geometry = useMemo(() => {
-    const STEP = 4, X0 = -200, X1 = 200, Z0 = -210, Z1 = 150,
+    const STEP = 8, X0 = -400, X1 = 400, Z0 = -400, Z1 = 400,
       nx = (X1 - X0) / STEP + 1, nz = (Z1 - Z0) / STEP + 1,
       pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3),
       idx: number[] = [], c = new Color();
@@ -99,8 +102,8 @@ function Mountains() {
       for (let i = 0; i < nx; i++) {
         const x = X0 + i * STEP, z = Z0 + j * STEP,
           // distance outside the playable box (x ±72, z -72..72)
-          dx = Math.max(Math.abs(x) - 72, 0), dz = Math.max(Math.abs(z) - 72, 0),
-          d = Math.hypot(dx, dz), inside = Math.abs(x) < 72 && Math.abs(z) < 72;
+          dx = Math.max(Math.abs(x) - WORLD_HALF, 0), dz = Math.max(Math.abs(z) - WORLD_HALF, 0),
+          d = Math.hypot(dx, dz), inside = Math.abs(x) < WORLD_HALF && Math.abs(z) < WORLD_HALF;
         let y: number;
         if (inside) y = -3;
         else if (d < 14) y = -0.1 + d * 0.02;
@@ -192,8 +195,8 @@ function getTreeGeo() {
   crown.setAttribute("uv", new Float32BufferAttribute(uv, 2));
   crown.setAttribute("color", new Float32BufferAttribute(col, 3));
   crown.setIndex(idx);
-  const tp: BufferGeometry[] = [new CylinderGeometry(0.17, 0.4, 5.6, 10), ...[0, 1.3, 2.5, 3.8, 5].map((a, i) => {
-      const b = new CylinderGeometry(0.05, 0.13, 2.6, 6);
+  const tp: BufferGeometry[] = [new CylinderGeometry(0.17, 0.4, 5.6, 20), ...[0, 1.3, 2.5, 3.8, 5].map((a, i) => {
+      const b = new CylinderGeometry(0.05, 0.13, 2.6, 12);
       b.translate(0, 1.3, 0);
       b.rotateZ(0.75 + (i % 2) * 0.25);
       b.rotateY(a);
@@ -208,207 +211,56 @@ function getTreeGeo() {
   treeGeo = { crown, trunk: mergeGeometries(tp.map((g) => (g.index ? g.toNonIndexed() : g)))! };
   return treeGeo;
 }
+let distantCrown: BufferGeometry | null = null;
+function treeProxyGeometry() {
+  if (!distantCrown) {
+    const crown = getTreeGeo().crown;
+    distantCrown = crown.clone();
+    const indices = crown.index!.array;
+    distantCrown.setIndex(Array.from(indices).filter((_, i) => Math.floor(i / 6) % 3 === 0));
+  }
+  return distantCrown;
+}
 function Tree({
   x,
   z,
   scale,
   index,
+  detailed = true,
 }: {
   x: number;
   z: number;
   scale: number;
   index: number;
+  detailed?: boolean;
 }) {
   const geo = getTreeGeo(),
     color = TREE_COLORS[index % 5];
   return (
-    <group position={[x, 0, z]} scale={scale} rotation={[0, index * 1.7, 0]}>
-      <mesh geometry={geo.trunk} castShadow>
+    <group dispose={null} position={[x, 0, z]} scale={scale} rotation={[0, index * 1.7, 0]}>
+      <mesh geometry={geo.trunk} castShadow={detailed}>
         <primitive object={shared("bark", 1.4, "#a08a74")} attach="material" />
       </mesh>
-      <mesh geometry={geo.crown} castShadow>
+      <mesh geometry={detailed ? geo.crown : treeProxyGeometry()} castShadow={detailed}>
         <primitive object={leafMaterial(color)} attach="material" />
       </mesh>
     </group>
   );
 }
-// One tuft = 9 thin curved blades; instanced thousands of times for lush ground cover.
-function tuftGeometry() {
-  const pos: number[] = [],
-    nor: number[] = [];
-  const tri = (a: number[], b: number[], c: number[]) => {
-    pos.push(...a, ...b, ...c);
-    nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-  };
-  for (let k = 0; k < 9; k++) {
-    const a = rand(k + 1) * 6.28,
-      r = rand(k + 20) * 0.24,
-      cx = Math.cos(a) * r,
-      cz = Math.sin(a) * r,
-      f = rand(k + 40) * 3.14,
-      fx = Math.cos(f),
-      fz = Math.sin(f),
-      h = 0.2 + rand(k + 60) * 0.25,
-      w = 0.013 + rand(k + 80) * 0.01,
-      lean = (0.04 + rand(k + 100) * 0.16) * (k % 2 ? 1 : -1),
-      lx = Math.cos(a + 1.6) * lean,
-      lz = Math.sin(a + 1.6) * lean;
-    const bl = [cx - fx * w, 0, cz - fz * w],
-      br = [cx + fx * w, 0, cz + fz * w],
-      ml = [cx - fx * w * 0.6 + lx * 0.4, h * 0.55, cz - fz * w * 0.6 + lz * 0.4],
-      mr = [cx + fx * w * 0.6 + lx * 0.4, h * 0.55, cz + fz * w * 0.6 + lz * 0.4],
-      tip = [cx + lx, h, cz + lz];
-    tri(bl, br, ml);
-    tri(br, mr, ml);
-    tri(ml, mr, tip);
-  }
-  const g = new BufferGeometry();
-  g.setAttribute("position", new Float32BufferAttribute(pos, 3));
-  g.setAttribute("normal", new Float32BufferAttribute(nor, 3));
-  return g;
-}
-const GRASS_COUNT = { low: 5000, medium: 14000, high: 30000 },
-  GRASS_RADIUS = { low: 24, medium: 34, high: 46 },
-  CELL = 16;
-function Vegetation({ quality }: { quality: "low" | "medium" | "high" }) {
-  const max = GRASS_COUNT[quality],
-    radius = GRASS_RADIUS[quality],
-    group = useRef<Group>(null),
-    flowers = useRef<InstancedMesh>(null),
-    cells = useRef<InstancedMesh[]>([]),
-    acc = useRef(1),
-    time = useRef({ value: 0 }),
-    geometry = useMemo(tuftGeometry, []);
-  // Wind sway bends the blade tips; roots are darker for depth, tips catch the sunset.
-  const material = useMemo(() => {
-    const m = new MeshStandardMaterial({ roughness: 1, side: DoubleSide });
-    m.onBeforeCompile = (s) => {
-      s.uniforms.uTime = time.current;
-      s.vertexShader = s.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform float uTime;\nvarying float vH;")
-        .replace(
-          "#include <begin_vertex>",
-          `#include <begin_vertex>
-          vH = clamp(position.y / 0.45, 0.0, 1.0);
-          vec3 ip = vec3(instanceMatrix[3]);
-          float w = sin(uTime * 1.5 + ip.x * 0.3 + ip.z * 0.23) + 0.5 * sin(uTime * 3.1 + ip.z * 0.9 + ip.x * 0.4);
-          transformed.x += w * vH * vH * 0.07;
-          transformed.z += w * vH * vH * 0.04;`,
-        );
-      s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying float vH;")
-        // blades are lit like the ground they stand on (both faces), so the meadow reads as one surface
-        .replace("#include <normal_fragment_begin>", "#include <normal_fragment_begin>\nnormal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);")
-        .replace(
-          "#include <color_fragment>",
-          "#include <color_fragment>\ndiffuseColor.rgb *= mix(0.68, 1.12, vH);\ndiffuseColor.rgb += vec3(0.05, 0.045, 0.0) * vH * vH;",
-        );
-    };
-    return m;
-  }, []);
-  // Grass lives in 16m cells; only cells near the camera are drawn (the ground texture covers the rest).
-  useFrame(({ camera }, d) => {
-    time.current.value += d;
-    acc.current += d;
-    if (acc.current < 0.2) return;
-    acc.current = 0;
-    for (const m of cells.current)
-      m.visible =
-        Math.hypot(m.userData.cx - camera.position.x, m.userData.cz - camera.position.z) <
-        radius + CELL;
-  });
-  useEffect(() => {
-    const temp = new Object3D(),
-      col = new Color(),
-      greens = ["#566f2c", "#6a8236", "#4a6428", "#7a8a3c", "#8a8c48", "#42602a"],
-      petals = ["#f3d65a", "#f7f3e8", "#e8708f", "#a590e8", "#ff9a4a"],
-      buckets = new Map<string, { m: Object3D["matrix"][]; c: Color[]; cx: number; cz: number }>();
-    let count = 0,
-      flowerCount = 0;
-    for (let i = 0; i < max * 2 && count < max; i++) {
-      // dense near the playable area, thinner toward the edges
-      const wide = rand(i * 5 + 3) > 0.78,
-        x = (rand(i * 5 + 1) - 0.5) * (wide ? 140 : 100),
-        z = wide
-          ? -72 + rand(i * 5 + 2) * 140
-          : rand(i * 5 + 4) > 0.15
-            ? -22 + rand(i * 5 + 2) * 70
-            : -70 + rand(i * 5 + 2) * 34;
-      if (
-        Math.hypot(x - DECOR.campfire[0], z - DECOR.campfire[1]) < 3.2 ||
-        Math.abs(x) < 2.3 ||
-        (z < -23.5 && z > -34.5) ||
-        z > 70 ||
-        HOUSES.some(
-          (h) =>
-            Math.abs(x - h.x) < h.width / 2 + 0.8 &&
-            Math.abs(z - h.z) < h.depth / 2 + 0.8,
-        )
-      )
-        continue;
-      temp.position.set(x, 0, z);
-      temp.rotation.set(0, rand(i + 8) * 6.28, 0);
-      temp.scale.set(0.8 + rand(i + 6) * 0.6, 0.7 + rand(i + 12) * 0.9, 0.8 + rand(i + 7) * 0.6);
-      temp.updateMatrix();
-      const gx = Math.floor(x / CELL),
-        gz = Math.floor(z / CELL),
-        key = `${gx},${gz}`;
-      let b = buckets.get(key);
-      if (!b)
-        buckets.set(key, (b = { m: [], c: [], cx: (gx + 0.5) * CELL, cz: (gz + 0.5) * CELL }));
-      b.m.push(temp.matrix.clone());
-      b.c.push(new Color(greens[i % greens.length]));
-      count++;
-      if (i % 28 === 0 && flowerCount < 900) {
-        temp.position.set(x + 0.2, 0.2 + rand(i) * 0.12, z);
-        temp.rotation.set(0, 0, 0);
-        temp.scale.setScalar(0.035 + rand(i + 2) * 0.02);
-        temp.updateMatrix();
-        flowers.current?.setMatrixAt(flowerCount, temp.matrix);
-        flowers.current?.setColorAt(
-          flowerCount,
-          col.set(petals[(i / 28) % petals.length | 0]),
-        );
-        flowerCount++;
-      }
+// Smooth, irregular stone silhouettes with layered surface relief instead of faceted solids.
+function NaturalRock({ radius, x, y, z, index, detailed = true }: { radius: number; x: number; y: number; z: number; index: number; detailed?: boolean }) {
+  const geometry = useMemo(() => {
+    const geo = new SphereGeometry(radius, detailed ? 32 : 12, detailed ? 24 : 8), positions = geo.getAttribute("position");
+    for (let i = 0; i < positions.count; i++) {
+      const px = positions.getX(i) / radius, py = positions.getY(i) / radius, pz = positions.getZ(i) / radius;
+      const relief = 0.72 + 0.045 * Math.sin(px * 6 + pz * 3 + index) + 0.025 * Math.sin(py * 8 - px * 4);
+      positions.setXYZ(i, px * radius * relief, py * radius * (relief + 0.04), pz * radius * relief);
     }
-    const g = group.current!,
-      made: InstancedMesh[] = [];
-    for (const b of buckets.values()) {
-      const mesh = new InstancedMesh(geometry, material, b.m.length);
-      b.m.forEach((mat, j) => {
-        mesh.setMatrixAt(j, mat);
-        mesh.setColorAt(j, b.c[j]);
-      });
-      mesh.userData = { cx: b.cx, cz: b.cz };
-      mesh.computeBoundingSphere();
-      g.add(mesh);
-      made.push(mesh);
-    }
-    cells.current = made;
-    const f = flowers.current;
-    if (f) {
-      f.count = flowerCount;
-      f.instanceMatrix.needsUpdate = true;
-      if (f.instanceColor) f.instanceColor.needsUpdate = true;
-    }
-    return () => {
-      made.forEach((m) => {
-        g.remove(m);
-        m.dispose();
-      });
-      cells.current = [];
-    };
-  }, [max, geometry, material]);
-  return (
-    <>
-      <group ref={group} />
-      <instancedMesh ref={flowers} args={[undefined, undefined, 900]}>
-        <icosahedronGeometry args={[1, 0]} />
-        <meshStandardMaterial roughness={0.8} />
-      </instancedMesh>
-    </>
-  );
+    geo.computeVertexNormals();
+    return geo;
+  }, [radius, index, detailed]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  return <mesh geometry={geometry} userData={{ cameraObstacle: true }} position={[x, y, z]} rotation={[0.2, index, 0.1]} castShadow={detailed} receiveShadow material={shared("rock", 1.8, index % 2 ? "#c1c2b6" : "#aeb5a8", 0.55)} />;
 }
 // Daylight sky: blue zenith, hazy horizon, sun glow and drifting clouds. Values are linear light;
 // the tonemapping/colorspace chunks make it match the lit scene on screen and stay HDR for the env map.
@@ -487,58 +339,7 @@ function Sky() {
     </group>
   );
 }
-// Flowing river surface: scrolling ripple normals, fresnel sky reflection, sun glints, depth colour and shore foam.
-function WaterSurface() {
-  const mat = useMemo(
-    () =>
-      new ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        uniforms: { uTime: { value: 0 }, sunDir: { value: SUN } },
-        vertexShader: `varying vec3 wp; varying vec2 vUv;
-          void main(){ vUv = uv; wp = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0); }`,
-        fragmentShader: `uniform float uTime; uniform vec3 sunDir; varying vec3 wp; varying vec2 vUv;
-          float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-          float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-            return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
-          float fbm(vec2 p){ return 0.55*noise(p) + 0.3*noise(p*2.1+3.7) + 0.15*noise(p*4.3+9.1); }
-          void main(){
-            vec2 flow = vec2(uTime * 0.55, 0.0);
-            vec2 p = wp.xz * 0.9;
-            float h0 = fbm(p - flow), hx = fbm(p + vec2(0.12, 0.0) - flow), hz = fbm(p + vec2(0.0, 0.12) - flow);
-            const float CHOP = 1.5;
-            float s0 = fbm(wp.xz * 2.2 + vec2(-uTime * 0.25, uTime * 0.18));
-            vec3 N = normalize(vec3((h0 - hx) * CHOP + (s0 - 0.5) * 0.12, 1.0, (h0 - hz) * CHOP + (s0 - 0.5) * 0.1));
-            vec3 V = normalize(cameraPosition - wp);
-            float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-            vec3 R = reflect(-V, N);
-            vec3 sky = mix(vec3(0.42, 0.55, 0.72), vec3(0.14, 0.28, 0.56), clamp(R.y * 1.6, 0.0, 1.0));
-            float edge = min(vUv.y, 1.0 - vUv.y) * 2.0;
-            vec3 col = mix(vec3(0.16, 0.3, 0.26), vec3(0.03, 0.12, 0.14), smoothstep(0.1, 0.7, edge));
-            col = mix(col, sky, clamp(fres * 0.75 + 0.12, 0.0, 1.0));
-            float spec = pow(max(dot(reflect(-normalize(sunDir), N), V), 0.0), 70.0);
-            col += vec3(1.0, 0.92, 0.78) * spec * 3.0;
-            float foam = smoothstep(0.32, 0.1, edge + (fbm(wp.xz * 3.2 - flow * 1.5) - 0.5) * 0.18);
-            col = mix(col, vec3(0.8, 0.82, 0.8), foam * 0.7);
-            float d = length(cameraPosition - wp);
-            col = mix(col, vec3(0.42, 0.53, 0.66), smoothstep(70.0, 190.0, d));
-            gl_FragColor = vec4(col, mix(0.82, 0.97, clamp(edge * 2.0, 0.0, 1.0)));
-            #include <tonemapping_fragment>
-            #include <colorspace_fragment>
-          }`,
-      }),
-    [],
-  );
-  useFrame((_, d) => {
-    mat.uniforms.uTime.value += d;
-  });
-  return (
-    <mesh position={[0, -0.38, -29]} rotation={[-Math.PI / 2, 0, 0]} material={mat} renderOrder={2}>
-      <planeGeometry args={[145, 10]} />
-    </mesh>
-  );
-}
-function River() {
+function River({ reducedMotion }: { reducedMotion: boolean }) {
   const bedMat = useMemo(() => shared("dirt", 3, "#8a7a64"), []),
     bankMat = useMemo(() => {
       const m = worldMaterial("dirt", 3, "#8a7a64");
@@ -550,7 +351,7 @@ function River() {
     <group>
       {/* riverbed */}
       <mesh position={[0, -0.9, -29]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[145, 10]} />
+        <planeGeometry args={[WORLD_HALF * 2 + 1, 10]} />
         <primitive object={bedMat} attach="material" />
       </mesh>
       {/* sloped banks, south then north */}
@@ -559,11 +360,11 @@ function River() {
         [-33.2, -(Math.PI - tilt)],
       ].map(([z, r]) => (
         <mesh key={z} position={[0, -0.48, z]} rotation={[r, 0, 0]}>
-          <planeGeometry args={[145, slope]} />
+          <planeGeometry args={[WORLD_HALF * 2 + 1, slope]} />
           <primitive object={bankMat} attach="material" />
         </mesh>
       ))}
-      <WaterSurface />
+      <WaterSurface width={WORLD_HALF * 2 + 1} depth={10} position={[0, -0.38, -29]} river reducedMotion={reducedMotion} />
       {/* reeds and river rocks along both banks */}
       {[0, 1, 2, 3, 4].map((bucket) => (
         <Lod key={bucket} x={-52 + bucket * 26} z={-29} near={45} r={14}>
@@ -575,7 +376,7 @@ function River() {
         if (Math.min(4, Math.floor((x + 65) / 26)) !== bucket) return null;
         return i % 5 === 0 ? (
           <mesh key={i} position={[x, -0.15, z]} rotation={[0.3, i, 0.2]} castShadow>
-            <dodecahedronGeometry args={[0.3 + rand(i + 3) * 0.35, 0]} />
+            <sphereGeometry args={[0.3 + rand(i + 3) * 0.35, 16, 12]} />
             <primitive object={shared("rock", 1.6, "#b8baae")} attach="material" />
           </mesh>
         ) : (
@@ -676,12 +477,7 @@ function Crystals({ x, z, color, glow }: { x: number; z: number; color: string; 
   return (
     <group position={[x, 0, z]}>
       <Lod x={x} z={z} near={70}>
-      {[
-        [0, 0.9, 0, 0.5, 1.8, 0],
-        [0.6, 0.55, 0.3, 0.32, 1.1, 0.4],
-        [-0.5, 0.45, 0.2, 0.28, 0.9, -0.5],
-        [0.1, 0.4, -0.6, 0.26, 0.8, 0.2],
-      ].map((c, i) => (
+      {CRYSTAL_PIECES.map((c, i) => (
         <mesh key={i} position={[c[0], c[1], c[2]]} rotation={[c[5], i, c[5]]} scale={[c[3], c[4], c[3]]}>
           <octahedronGeometry args={[1, 0]} />
           <meshStandardMaterial color={color} emissive={glow} emissiveIntensity={1.4} roughness={0.15} metalness={0.2} flatShading transparent opacity={0.92} />
@@ -766,7 +562,7 @@ function Decor() {
         </Lod>
       ))}
       {DECOR.stalls.map((s) => (
-        <Lod key={s[0]} x={s[0]} z={s[1]} near={65}>
+        <Lod key={`${s[0]}-${s[1]}`} x={s[0]} z={s[1]} near={45}>
           <Stall x={s[0]} z={s[1]} rotation={s[2]} />
         </Lod>
       ))}
@@ -787,9 +583,10 @@ function Decor() {
   );
 }
 function World({
-  quality,
+  quality, reducedMotion = false,
 }: {
   quality: "low" | "medium" | "high";
+  reducedMotion?: boolean;
 }) {
   const ground = useMemo(() => groundMaterial([DECOR.campfire[0], DECOR.campfire[1]]), []);
   const sun = useRef<DirectionalLight>(null);
@@ -804,7 +601,7 @@ function World({
   return (
     <>
       <color attach="background" args={["#aebfd0"]} />
-      <fog attach="fog" args={["#aebfd0", 50, 150]} />
+      <fog attach="fog" args={["#aebfd0", ...WORLD_FOG[quality]]} />
       <hemisphereLight args={["#c8dcf5", "#6a7048", 0.45]} />
       <directionalLight
         ref={sun}
@@ -850,64 +647,33 @@ function World({
       </RigidBody>
       <Sky />
       {[
-        [24, 96],
-        [-53, 38],
+        [(WORLD_HALF - 24) / 2, WORLD_HALF + 24],
+        [-(WORLD_HALF + 34) / 2, WORLD_HALF - 34],
       ].map(([z, depth]) => (
         <mesh key={z} position={[0, 0, z]} rotation={[-Math.PI / 2, 0, 0]} material={ground} receiveShadow>
-          <planeGeometry args={[144, depth]} />
+          <planeGeometry args={[WORLD_HALF * 2, depth]} />
         </mesh>
       ))}
-      <River />
-      <group position={[0, 0, -29]}>
-        {Array.from({ length: 18 }, (_, i) => (
-          <mesh
-            key={i}
-            position={[0, 0.18, -5 + i * 0.58]}
-            receiveShadow
-            castShadow
-          >
-            <boxGeometry args={[5, 0.25, 0.5]} />
-            <primitive object={shared("wood", 1.2, i % 2 ? "#d6ccba" : "#e6d9c0")} attach="material" />
-          </mesh>
-        ))}
-        {[-1, 1].flatMap((side) =>
-          [-4.4, -1.5, 1.5, 4.4].map((z) => (
-            <mesh
-              key={`${side}${z}`}
-              position={[side * 2.4, 0.6, z]}
-              castShadow
-            >
-              <boxGeometry args={[0.25, 1.5, 0.25]} />
-              <meshStandardMaterial color="#7b6e56" />
-            </mesh>
-          )),
-        )}
-        {[-1, 1].map((side) => (
-          <mesh key={side} position={[side * 2.4, 1.2, 0]}>
-            <boxGeometry args={[0.15, 0.15, 10]} />
-            <meshStandardMaterial color="#5b513e" />
-          </mesh>
-        ))}
-      </group>
+      <River reducedMotion={reducedMotion} />
+      <Bridges />
       {BUILDINGS.map((d) => {
-        const h = HOUSES.find((x) => x.id === d.id)!,
-          img = houseImpostor(d.id, h.width, h.height);
+        const h = HOUSES.find((x) => x.id === d.id)!;
         return (
-          <Lod key={d.id} x={h.x} z={h.z} near={d.id === "castle" ? 170 : 125} r={Math.max(h.width, h.depth) / 2} camera image={{ ...img, x: h.x, z: h.z, cy: img.h / 2 }}>
+          <Lod key={d.id} x={h.x} z={h.z} near={d.style === "castle" ? 85 : 60} r={Math.max(h.width, h.depth) / 2} camera proxy={<BuildingProxy def={d} />}>
             <Building def={d} />
           </Lod>
         );
       })}
       {TREES.map((t, i) => {
-        const img = treeImpostor(TREE_COLORS[i % 5]),
-          s = t[2];
+        const s = t[2];
         return (
           <Lod
             key={i}
             x={t[0]}
             z={t[1]}
-            near={115}
-            image={{ map: img.map, w: img.w * s, h: img.h * s, cy: img.cy * s }}
+            near={55}
+            r={4 * s}
+            proxy={<Tree x={t[0]} z={t[1]} scale={s} index={i} detailed={false} />}
           >
             <Tree x={t[0]} z={t[1]} scale={s} index={i} />
           </Lod>
@@ -920,25 +686,17 @@ function World({
           z={r[2]}
           near={85}
           camera
-          image={rockImpostor(r[3], r[1] * 0.6, i % 2 ? "#929383" : "#858a7c")}
+          proxy={<NaturalRock radius={r[3]} x={r[0]} y={r[1] * 0.6} z={r[2]} index={i} detailed={false} />}
         >
-          <mesh
-            userData={{ cameraObstacle: true }}
-            position={[r[0], r[1] * 0.6, r[2]]}
-            rotation={[0.2, i, 0.1]}
-            castShadow
-            receiveShadow
-          >
-            <dodecahedronGeometry args={[r[3], 0]} />
-            <primitive object={shared("rock", 2.2, i % 2 ? "#d2d0c2" : "#c2c6b8")} attach="material" />
-          </mesh>
+          <NaturalRock radius={r[3]} x={r[0]} y={r[1] * 0.6} z={r[2]} index={i} />
         </Lod>
       ))}
-      <Vegetation quality={quality} />
-      <Lod x={26} z={-39} near={110} image={{ ...windmillImpostor(), cy: 5.5 }}>
+      <Grass quality={quality} reducedMotion={reducedMotion} />
+      <Lod x={26} z={-39} near={75}>
         <Windmill />
       </Lod>
       <Farm />
+      <HubDistricts reducedMotion={reducedMotion} />
       <group position={[0, 0, -44]}>
         <mesh position={[0, 0.3, 0]} receiveShadow>
           <cylinderGeometry args={[2.8, 3.2, 0.7, 8]} />

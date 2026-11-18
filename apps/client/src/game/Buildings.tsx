@@ -1,10 +1,13 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { DoubleSide, MeshStandardMaterial, Shape, type Group } from "three";
+import { BoxGeometry, DoubleSide, MeshStandardMaterial, Shape, type Group } from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { StairStep, StairRailings } from "./Stairs";
 import { shared } from "./materials";
 import { isDoorOpen, view } from "./doors";
 import {
   DOORS,
+  groundFloorBox,
   THICK,
   propBox,
   slabBoxes,
@@ -114,10 +117,10 @@ const Chimney = ({ x, y, z, h = 2.6, glow = false }: { x: number; y: number; z: 
   </group>
 );
 
-function Roofs({ def, theme }: { def: BuildingDef; theme: Theme }) {
+function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme; detailed?: boolean }) {
   const top = def.floors * def.floorH,
     f = def.foot;
-  switch (def.id) {
+  switch (def.template ?? def.id) {
     case "hearth":
       return (
         <>
@@ -178,11 +181,11 @@ function Roofs({ def, theme }: { def: BuildingDef; theme: Theme }) {
       // flat battlemented roof + a central keep tower with a flag
       const stone = shared("stone", 3.2),
         crenel = [];
-      for (let i = -11; i <= 11; i++) {
+      for (let i = -11; detailed && i <= 11; i++) {
         crenel.push([i * 2.2, top + 0.85, 10.15, 1.2, 1.3, 0.8]);
         crenel.push([i * 2.2, top + 0.85, -10.15, 1.2, 1.3, 0.8]);
       }
-      for (let i = -4; i <= 4; i++) {
+      for (let i = -4; detailed && i <= 4; i++) {
         crenel.push([24.15, top + 0.85, i * 2.2, 0.8, 1.3, 1.2]);
         crenel.push([-24.15, top + 0.85, i * 2.2, 0.8, 1.3, 1.2]);
       }
@@ -276,14 +279,12 @@ type Item =
   | { t: "prop"; b: Box; color: string; glow?: boolean };
 const CELL = 8;
 export function Building({ def }: { def: BuildingDef }) {
-  const roof = useRef<Group>(null),
-    bigRef = useRef<Group>(null),
+  const bigRef = useRef<Group>(null),
     cellRefs = useRef<(Group | null)[]>([]),
     tick = useRef(0),
     doorMat = useMemo(() => shared("wood", 0.9, "#a87a52", 0.5), []);
-  // roof disappears while you are inside so the camera never ends up under it
+  // Stream decoration by room; the building shell, floors, and roof stay intact.
   useFrame(({ camera }, dt) => {
-    if (roof.current) roof.current.visible = view.indoor !== def.id;
     tick.current += dt;
     if (tick.current < 0.15) return;
     tick.current = 0;
@@ -298,8 +299,7 @@ export function Building({ def }: { def: BuildingDef }) {
       ox = Math.max(fp.x0 - lx, 0, lx - fp.x1),
       oz = Math.max(fp.z0 - lz, 0, lz - fp.z1),
       near = view.indoor === def.id || Math.hypot(ox, oz) < 28;
-    // streaming: only the rooms around the camera exist, so through a door or window you see
-    // the nearby rooms, and in a huge castle only the small area you stand in is built up
+    // Stream nearby room decorations without removing the structure around them.
     if (bigRef.current) bigRef.current.visible = near;
     for (let i = 0; i < cellsRef.current.length; i++) {
       const g = cellRefs.current[i],
@@ -312,6 +312,7 @@ export function Building({ def }: { def: BuildingDef }) {
     floorMat = useMemo(() => shared("wood", 1.6), []),
     walls = useMemo(() => wallBoxes(def, { windowOpenings: true }), [def]),
     f = def.foot,
+    groundFloor = groundFloorBox(def),
     th = def.thick ?? THICK,
     trimMat = useMemo(() => flat(theme.trim), [theme]);
   const { cells, bigSolid, bigRest } = useMemo(() => {
@@ -320,7 +321,7 @@ export function Building({ def }: { def: BuildingDef }) {
       bigRest: Item[] = [],
       add = (item: Item) => {
         const b = item.b,
-          solid = item.t === "wall" || item.t === "slab";
+          solid = item.t === "wall" || item.t === "slab" || item.t === "stair";
         if (Math.max(b.w, b.d) > 9) return void (solid ? bigSolid : bigRest).push(item);
         const gx = Math.floor(b.x / CELL),
           gz = Math.floor(b.z / CELL),
@@ -343,7 +344,9 @@ export function Building({ def }: { def: BuildingDef }) {
   }, [def, walls]);
   const cellsRef = useRef(cells);
   cellsRef.current = cells;
-  const mesh = (it: Item, i: number) => (
+  const mesh = (it: Item, i: number) => it.t === "stair" ? (
+    <StairStep key={i} box={it.b} stone={def.style === "castle"} />
+  ) : (
     <mesh
       key={i}
       position={[it.b.x, it.b.y, it.b.z]}
@@ -370,29 +373,24 @@ export function Building({ def }: { def: BuildingDef }) {
               <cylinderGeometry args={[2.4, 2.6, 2 * def.floorH + 5, 14]} />
             </mesh>
           )))}
-        <group ref={roof}>
-          <Roofs def={def} theme={theme} />
-        </group>
+        <Roofs def={def} theme={theme} />
       </group>
       {/* ground floor */}
-      <mesh position={[(f.x0 + f.x1) / 2, 0.04, (f.z0 + f.z1) / 2]} material={floorMat} receiveShadow>
-        <boxGeometry args={[f.x1 - f.x0 - 0.2, 0.08, f.z1 - f.z0 - 0.2]} />
+      <mesh position={[groundFloor.x, groundFloor.y, groundFloor.z]} material={floorMat} receiveShadow>
+        <boxGeometry args={[groundFloor.w, groundFloor.h, groundFloor.d]} />
       </mesh>
-      <group ref={bigRef}>
-        <group userData={{ cameraObstacle: true }}>{bigSolid.map(mesh)}</group>
-        {bigRest.map(mesh)}
-      </group>
+      <group userData={{ cameraObstacle: true, lodInterior: true }}>{bigSolid.map(mesh)}</group>
+      <group ref={bigRef} userData={{ lodInterior: true }}>{bigRest.map(mesh)}</group>
       {cells.map((c, i) => (
         <group
           key={i}
-          ref={(g) => {
-            cellRefs.current[i] = g;
-          }}
+          userData={{ lodInterior: true }}
         >
           <group userData={{ cameraObstacle: true }}>{c.solid.map(mesh)}</group>
-          {c.rest.map(mesh)}
+          <group ref={(g) => { cellRefs.current[i] = g; }}>{c.rest.map(mesh)}</group>
         </group>
       ))}
+      <StairRailings def={def} />
       {DOORS.filter((d) => d.building === def.id).map((d) => (
         <DoorLeaf key={d.index} d={d} mat={doorMat} />
       ))}
@@ -496,3 +494,31 @@ export const HOUSE_LOOK: Record<string, { wall: string; roof: string; hipped: bo
   castle: { wall: "#a9a59a", roof: "#6a6e7c", hipped: false },
   barn: { wall: "#c4624a", roof: "#8a3a30", hipped: false },
 };
+
+// The distant shell uses the same wall openings, materials, and roof shapes, without rooms or furniture.
+export function BuildingProxy({ def }: { def: BuildingDef }) {
+  const theme = useMemo(() => makeTheme(def.style), [def.style]);
+  const walls = useMemo(() => {
+    const parts = wallBoxes(def, { windowOpenings: true }).filter((w) => !w.inner).map(({ box }) => {
+      const geo = new BoxGeometry(box.w, box.h, box.d);
+      geo.translate(box.x, box.y, box.z);
+      return geo;
+    });
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((g) => g.dispose());
+    return merged;
+  }, [def]);
+  useEffect(() => () => walls.dispose(), [walls]);
+  return <group position={[def.x, 0, def.z]} rotation={[0, def.yaw, 0]}>
+    <mesh geometry={walls} material={theme.wall} />
+    <Roofs def={def} theme={theme} detailed={false} />
+    {def.style === "castle" && [-1, 1].flatMap((sx) => [-1, 1].map((sz) =>
+      <mesh key={`${sx}-${sz}`} position={[sx * 25.2, (2 * def.floorH + 5) / 2, sz * 11.2]} material={theme.wall}>
+        <cylinderGeometry args={[2.4, 2.6, 2 * def.floorH + 5, 8]} />
+      </mesh>))}
+    {DOORS.filter((d) => d.building === def.id).map((d) =>
+      <mesh key={d.index} position={[d.local.x, d.y0 + d.h / 2, d.local.z]} material={shared("wood", 0.9, "#a87a52")}>
+        <boxGeometry args={d.local.alongX ? [d.w, d.h, 0.08] : [0.08, d.h, d.w]} />
+      </mesh>)}
+  </group>;
+}

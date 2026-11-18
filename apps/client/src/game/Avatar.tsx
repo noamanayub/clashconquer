@@ -33,7 +33,8 @@ import {
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { CAPE_COLORS, HAIR_COLORS, SKIN_COLORS, type Appearance } from "@clash/shared";
-import { REACH_TIME, reach } from "./doors";
+import { ATTACK_TIME, REACH_TIME, combat, reach } from "./doors";
+import { seated } from "./seats";
 import { gaitLeg, gaitPhaseDistance } from "./gait";
 
 export type AnimationName = "Idle" | "Walk" | "Run" | "Jump" | "Dodge";
@@ -931,7 +932,7 @@ function buildRig(shared: Mats, a: Appearance) {
     root.add(mesh);
     return mesh;
   });
-  return { root, pivot, hips, chest, head, hair, faceMat, openTex, closedTex, aL, aR, lL, lR, colliders, cape, flapF, flapB, scarf, capeA, flapFA, flapBA, scarfA, soleCorners, contact, backPlane, footShadows };
+  return { root, pivot, hips, chest, head, hair, sword, faceMat, openTex, closedTex, aL, aR, lL, lR, colliders, cape, flapF, flapB, scarf, capeA, flapFA, flapBA, scarfA, soleCorners, contact, backPlane, footShadows };
 }
 
 // ---- animation ----
@@ -949,7 +950,7 @@ export default function Avatar({
   appearance: Appearance;
   animation?: AnimationName;
   animated?: boolean;
-  reaching?: boolean; // local player: raise the right arm when the interact key is pressed
+  reaching?: boolean; // local player: door reach on E, sword swing / guard on the mouse buttons
 }) {
   const mats = useMemo(() => getMats(appearance), [appearance]),
     rig = useMemo(() => buildRig(mats, appearance), [mats, appearance]),
@@ -970,6 +971,7 @@ export default function Avatar({
       land: { x: 0, v: 0 },
       minVy: 0,
       prev: animation as AnimationName,
+      guard: 0,
       spd: 0,
       yaw: NaN,
       bank: 0,
@@ -1182,6 +1184,61 @@ export default function Avatar({
           kk = Math.sin((Math.min(rise, fall) * PI) / 2);
         R.aR.shoulder.rotation.set(-1.35 * kk + c.sRx * (1 - kk), 0.18 * kk, c.sRz);
         R.aR.elbow.rotation.x = -0.25 * kk + c.eR * (1 - kk);
+      }
+      // sword: drawn into the right hand while swinging or guarding, back on the back otherwise
+      const at = (performance.now() - combat.attack) / 1000,
+        swinging = at >= 0 && at < ATTACK_TIME;
+      s.guard += ((combat.defend && !swinging ? 1 : 0) - s.guard) * (1 - Math.exp(-dt * 16));
+      const armed = swinging || s.guard > 0.05;
+      if (armed !== (R.sword.parent === R.aR.hand)) {
+        if (armed) {
+          R.aR.hand.add(R.sword);
+          R.sword.position.set(0, -0.04, 0.02);
+          R.sword.rotation.set(PI, 0, 0); // blade continues the forearm
+        } else {
+          R.chest.add(R.sword);
+          R.sword.position.set(0.09, 0.08, -0.19);
+          R.sword.rotation.set(0.1, 0, 0.62);
+        }
+      }
+      const mix = (from: number, to: number, w: number) => from + (to - from) * w;
+      if (swinging) {
+        // overhead wind-up, fast downward cut, then recover
+        const w = Math.min(1, at / 0.1, (ATTACK_TIME - at) / 0.2),
+          u = sm(Math.max(0, Math.min(1, (at - 0.15) / 0.13)));
+        R.aR.shoulder.rotation.set(mix(c.sRx, -2.7 + 2.1 * u, w), 0, mix(c.sRz, 0.15, w));
+        R.aR.elbow.rotation.x = mix(c.eR, -1.3 + 1.15 * u, w);
+        R.chest.rotation.y += (0.25 - 0.55 * u) * w;
+        R.chest.rotation.x += 0.12 * u * w;
+      } else if (s.guard > 0.001) {
+        // guard: sword raised upright across the body, off hand up, slight crouch
+        const g = s.guard;
+        R.aR.shoulder.rotation.set(mix(c.sRx, -1.3, g), 0, mix(c.sRz, -0.35, g));
+        R.aR.elbow.rotation.x = mix(c.eR, -1.3, g);
+        R.aL.shoulder.rotation.set(mix(c.sLx, -1.1, g), 0, mix(c.sLz, 0.2, g));
+        R.aL.elbow.rotation.x = mix(c.eL, -1.5, g);
+        R.chest.rotation.x += 0.1 * g;
+      }
+      // seated: hips on the seat surface (root origin = the seat's floor), shins hang down,
+      // thighs tilt up on low seats (campfire logs) so the feet stay on the ground
+      const seat = seated.current;
+      if (seat) {
+        const hip = (seat.top - seat.base) / S + 0.09,
+          lift = Math.asin(Math.max(-0.6, Math.min(0.9, (0.5 - (hip - 0.02)) / 0.43)));
+        R.pivot.position.set(0, hip, 0);
+        R.pivot.rotation.set(0, 0, 0);
+        R.hips.rotation.set(0, 0, 0);
+        for (const [leg, side] of [[R.lL, -1], [R.lR, 1]] as const) {
+          leg.thigh.rotation.set(-PI / 2 - lift, 0, side * 0.12);
+          leg.knee.rotation.x = PI / 2 + lift;
+          leg.foot.rotation.x = 0;
+        }
+        // forearms resting on the thighs, a relaxed slight lean back
+        R.aL.shoulder.rotation.set(-0.45, 0, -0.12);
+        R.aR.shoulder.rotation.set(-0.45, 0, 0.12);
+        R.aL.elbow.rotation.x = R.aR.elbow.rotation.x = -0.85;
+        R.chest.rotation.set(-0.05, c.chY * 0.5, 0);
+        R.footShadows.forEach((m) => (m.visible = false));
       }
     }
     // blink

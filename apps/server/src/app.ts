@@ -4,7 +4,7 @@ import rateLimit from "@fastify/rate-limit";
 import { SignJWT, jwtVerify } from "jose";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client.js";
-import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import {
   DEFAULT_APPEARANCE,
@@ -41,9 +41,11 @@ const unauthorized = () =>
     "Your session has ended. Please sign in again.",
   );
 
+const loadAssetCatalog = createRequire(import.meta.url);
+
 export function buildApp(config: Config) {
-  const assetCatalog = JSON.parse(
-    readFileSync(resolve("apps/client/public/assets/manifest.json"), "utf8"),
+  const assetCatalog = loadAssetCatalog(
+    resolve("apps/client/public/assets/manifest.json"),
   ) as { version: string; assets: unknown[] };
   if (assetCatalog.version !== MANIFEST.version)
     throw new Error(

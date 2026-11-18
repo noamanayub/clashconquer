@@ -1,7 +1,9 @@
+import { WORLD_HALF, HUB_ROADS, HUB_STALLS, HUB_TREES, DISTRICTS, landmarkColliders } from "./hub.ts";
+export * from "./hub.ts";
 import { z } from "zod";
 import { BUILDINGS, buildingObstacles, toWorld } from "./buildings.ts";
 
-export const CONTENT_VERSION = "greenvalley-1.0.0";
+export const CONTENT_VERSION = "greenvalley-2.0.0";
 export const PROTOCOL_VERSION = 2;
 export const appearanceSchema = z
   .object({
@@ -142,7 +144,7 @@ export const MOVE = {
   dodge: 12,
   jump: 6.8,
   gravity: -20,
-  bounds: 68,
+  bounds: WORLD_HALF - 4,
   maxStamina: 100,
 };
 export function movementVector(input: GameInput, stamina: number) {
@@ -196,6 +198,8 @@ export const ROCKS = [
   [30, 1, 4, 3],
 ] as const;
 export const TREES = [
+  ...HUB_TREES.filter(([x, z]) => !HOUSES.some((h) =>
+    Math.abs(x - h.x) < h.width / 2 + 5 && Math.abs(z - h.z) < h.depth / 2 + 5)),
   [-20, 6, 1.3],
   [-24, -6, 1.4],
   [-9, -17, 1.1],
@@ -217,6 +221,7 @@ export const DECOR = {
     [-5.6, -12],
   ],
   stalls: [
+    ...HUB_STALLS,
     [18, 1, -Math.PI / 2],
     [-8, -10, Math.PI / 2],
   ],
@@ -231,6 +236,25 @@ export const DECOR = {
   windmill: [26, -39],
   sign: [-5, 7],
 } as const;
+export const CRYSTAL_PIECES = [
+  [0, 0.9, 0, 0.5, 1.8, 0],
+  [0.6, 0.55, 0.3, 0.32, 1.1, 0.4],
+  [-0.5, 0.45, 0.2, 0.28, 0.9, -0.5],
+  [0.1, 0.4, -0.6, 0.26, 0.8, 0.2],
+] as const;
+function crystalObstacles(x: number, z: number, id: string): Obstacle[] {
+  return CRYSTAL_PIECES.map(([px, py, pz, radius, height, tilt], i) => {
+    const vertices = [[radius, 0, 0], [-radius, 0, 0], [0, height, 0], [0, -height, 0], [0, 0, radius], [0, 0, -radius]].map(([vx, vy, vz]) => {
+      const x1 = vx * Math.cos(tilt) - vy * Math.sin(tilt), y1 = vx * Math.sin(tilt) + vy * Math.cos(tilt);
+      const x2 = x1 * Math.cos(i) + vz * Math.sin(i), z2 = -x1 * Math.sin(i) + vz * Math.cos(i);
+      return [x2, y1 * Math.cos(tilt) - z2 * Math.sin(tilt), y1 * Math.sin(tilt) + z2 * Math.cos(tilt)];
+    });
+    const lo = [0, 1, 2].map((axis) => Math.min(...vertices.map((v) => v[axis])));
+    const hi = [0, 1, 2].map((axis) => Math.max(...vertices.map((v) => v[axis])));
+    return { id: `${id}-${i}`, position: [x + px + (lo[0] + hi[0]) / 2, py + (lo[1] + hi[1]) / 2, z + pz + (lo[2] + hi[2]) / 2],
+      size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] };
+  });
+}
 const hash = (n: number) => {
   const s = Math.sin(n * 12.9898) * 43758.5453;
   return s - Math.floor(s);
@@ -265,6 +289,10 @@ export const WATERFALL_BOXES = [
 // ---- farm east of the village: crop fields, fences, hay, well, silo (barn is a Building) ----
 export const FARM = {
   fields: [
+    { id: "golden-wheat", crop: "wheat", x0: 76, x1: 100, z0: 86, z1: 108 },
+    { id: "golden-corn", crop: "corn", x0: 124, x1: 148, z0: 86, z1: 108 },
+    { id: "golden-cabbage", crop: "cabbage", x0: 76, x1: 100, z0: 114, z1: 134 },
+    { id: "golden-pumpkin", crop: "pumpkin", x0: 124, x1: 148, z0: 114, z1: 134 },
     { id: "wheat", crop: "wheat", x0: 34, x1: 48, z0: -10, z1: 4 },
     { id: "corn", crop: "corn", x0: 34, x1: 48, z0: 8, z1: 22 },
     { id: "cabbage", crop: "cabbage", x0: 34, x1: 48, z0: 26, z1: 40 },
@@ -348,24 +376,39 @@ export const OBSTACLES: Obstacle[] = [
   ...DECOR.lanternZ.flatMap((z) =>
     DECOR.lanternX.flatMap((x) => at(x, z, 0, [[0, 1.4, 0, 0.2, 2.8, 0.2]], `lantern${x}_${z}`)),
   ),
-  ...DECOR.crystals.flatMap((c, i) => at(c[0], c[1], 0, [[0, 0.8, 0, 1.4, 1.6, 1.4]], `crystal${i}`)),
+  ...DECOR.crystals.flatMap((c, i) => crystalObstacles(c[0], c[1], `crystal${i}`)),
   ...at(DECOR.waterfall[0], DECOR.waterfall[1], 0, WATERFALL_BOXES, "cliff"),
   ...at(DECOR.windmill[0], DECOR.windmill[1], 0, [[0, 3.5, 0, 4.6, 7, 4.6]], "windmill"),
   ...at(DECOR.sign[0], DECOR.sign[1], 0, [[0, 1, 0, 0.3, 2, 0.3]], "sign"),
   ...FARM_OBSTACLES,
+  ...DISTRICTS.flatMap((district) => landmarkColliders(district.kind).map((box, i) => ({
+    id: `landmark-${district.id}-${i}`,
+    position: [district.x + box.x, box.y, district.z + box.z] as [number, number, number],
+    size: [box.w, box.h, box.d] as [number, number, number],
+  }))),
 ];
 export const SPAWN: [number, number, number] = [0, 1.1, 12];
 export const MAP_COLLIDERS: Obstacle[] = [
-  { id: "south-ground", position: [0, -0.5, 24], size: [144, 1, 96] },
-  { id: "north-ground", position: [0, -0.5, -53], size: [144, 1, 38] },
-  { id: "riverbed", position: [0, -1.2, -29], size: [144, 1, 10] },
+  { id: "south-ground", position: [0, -0.5, (WORLD_HALF - 24) / 2], size: [WORLD_HALF * 2, 1, WORLD_HALF + 24] },
+  { id: "north-ground", position: [0, -0.5, -(WORLD_HALF + 34) / 2], size: [WORLD_HALF * 2, 1, WORLD_HALF - 34] },
+  { id: "riverbed", position: [0, -1.2, -29], size: [WORLD_HALF * 2, 1, 10] },
   // two shallow steps on each bank so you can walk out of the river
-  { id: "bank-south", position: [0, -0.525, -24.8], size: [144, 0.35, 1.6] },
-  { id: "bank-north", position: [0, -0.525, -33.2], size: [144, 0.35, 1.6] },
+  { id: "bank-south", position: [0, -0.525, -24.8], size: [WORLD_HALF * 2, 0.35, 1.6] },
+  { id: "bank-north", position: [0, -0.525, -33.2], size: [WORLD_HALF * 2, 0.35, 1.6] },
   { id: "bridge-deck", position: [0, 0.08, -29], size: [5.2, 0.45, 10.4] },
   { id: "bridge-west-rail", position: [-2.4, 0.8, -29], size: [0.32, 1, 10] },
   { id: "bridge-east-rail", position: [2.4, 0.8, -29], size: [0.32, 1, 10] },
-  { id: "crystal-platform", position: [0, 0.3, -44], size: [4, 0.8, 4] },
+  ...[0, 1].flatMap((tier) => Array.from({ length: 12 }, (_, i): Obstacle => {
+    const radius = tier === 0 ? 3.1 : 2.9, depth = radius * 2 / 12;
+    const z = -radius + (i + 0.5) * depth, edge = Math.abs(z);
+    const width = edge < radius / Math.SQRT2 ? radius - edge * (Math.SQRT2 - 1) : (radius - edge) * (Math.SQRT2 + 1);
+    return { id: `crystal-platform-${tier}-${i}`, position: [0, 0.125 + tier * 0.35, -44 + z], size: [width * 2, 0.35, depth] };
+  })),
+  ...HUB_ROADS.filter((x) => x !== 0).flatMap((x) => [
+    { id: `hub-bridge-${x}`, position: [x, 0.08, -29] as [number, number, number], size: [7, 0.45, 10.4] as [number, number, number] },
+    ...[-1, 1].map((side) => ({ id: `hub-rail-${x}-${side}`, position: [x + side * 3.4, 0.9, -29] as [number, number, number], size: [0.2, 1.2, 10] as [number, number, number] })),
+  ]),
+  { id: "altar-crystal", position: [0, 1.65, -44], size: [1.4, 1.8, 1.4] },
   ...OBSTACLES,
 ];
 export const MANIFEST = {
@@ -375,7 +418,7 @@ export const MANIFEST = {
   map: {
     id: "greenvalley",
     name: "Greenvalley",
-    collisionVersion: "greenvalley-collision-v1",
+    collisionVersion: "greenvalley-collision-v7",
     bounds: MOVE.bounds,
     spawn: SPAWN,
     obstacles: OBSTACLES,

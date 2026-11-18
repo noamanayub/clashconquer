@@ -27,6 +27,7 @@ import {
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DECOR } from "@clash/shared";
+import { CAMPFIRE_LOGS } from "./seats";
 import { Lod } from "./lod";
 import { shared } from "./materials";
 
@@ -159,7 +160,7 @@ const FIRE_FRAG = `
     gl_FragColor = vec4(col, clamp(body * 1.5, 0.0, 1.0));
   }`;
 const SPARKS = 28;
-function Campfire({ x, z }: { x: number; z: number }) {
+export function Campfire({ x, z, withSeats = true }: { x: number; z: number; withSeats?: boolean }) {
   const light = useRef<PointLight>(null),
     embers = useRef<Group>(null),
     sparks = useRef<Points>(null),
@@ -205,7 +206,7 @@ function Campfire({ x, z }: { x: number; z: number }) {
       [],
     ),
     logs = useMemo(() => [0, 1.26, 2.5, 3.8, 5.05].map((a, i) => ({ a, len: 0.85 + rnd(i) * 0.25, r: 0.065 + rnd(i + 3) * 0.025 })), []),
-    seats = useMemo(() => [200, 280, 120].map((d) => ({ x: Math.cos((d * Math.PI) / 180) * 1.95, z: Math.sin((d * Math.PI) / 180) * 1.95, a: (d * Math.PI) / 180 })), []);
+    seats = CAMPFIRE_LOGS;
   useFrame(({ clock }, dt) => {
     const t = clock.elapsedTime;
     fireMat.uniforms.uTime.value = t;
@@ -215,9 +216,10 @@ function Campfire({ x, z }: { x: number; z: number }) {
       const m = (e as unknown as { material: MeshBasicMaterial }).material;
       m.color.setRGB(1, 0.3 + 0.25 * (0.5 + 0.5 * Math.sin(t * 3 + i * 1.7)), 0.05);
     });
-    // sparks: drift up with sway, respawn at the logs
+    // sparks: drift up with sway, respawn at the logs (unmounted while the Lod is far away)
+    if (!sparks.current) return;
     const p = sparkGeo.getAttribute("position"),
-      life = (sparks.current!.userData.life ??= Array.from({ length: SPARKS }, (_, i) => rnd(i) * 2)) as number[];
+      life = (sparks.current.userData.life ??= Array.from({ length: SPARKS }, (_, i) => rnd(i) * 2)) as number[];
     for (let i = 0; i < SPARKS; i++) {
       life[i] += dt * (0.35 + rnd(i + 11) * 0.4);
       if (life[i] > 2) life[i] = 0;
@@ -271,7 +273,7 @@ function Campfire({ x, z }: { x: number; z: number }) {
         <points ref={sparks} geometry={sparkGeo} material={sparkMat} frustumCulled={false} />
         <sprite material={groundGlow} position={[0, 0.06, 0]} scale={[4.4, 4.4, 1]} />
         {/* log seats */}
-        {seats.map((s, i) => (
+        {withSeats && seats.map((s, i) => (
           <mesh key={i} position={[s.x, 0.17, s.z]} rotation={[0, -s.a + Math.PI / 2, Math.PI / 2]} castShadow receiveShadow material={bark}>
             <cylinderGeometry args={[0.16, 0.17, 1.35, 10]} />
           </mesh>

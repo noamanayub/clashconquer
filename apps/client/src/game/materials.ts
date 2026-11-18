@@ -1,3 +1,4 @@
+import { HUB_ROADS, HUB_CROSSROADS } from "@clash/shared";
 import {
   CanvasTexture,
   DoubleSide,
@@ -73,18 +74,50 @@ const mul = (k: number, r: number, g: number, b: number): [number, number, numbe
 const grain = (x: number, y: number, amt: number, per = 64, seed = 1) =>
   1 - amt / 2 + amt * fbm((x / S) * per, (y / S) * per, per, 3, seed);
 
-export type TexName = "grass" | "brick" | "stone" | "log" | "plaster" | "timber" | "wood" | "tiles" | "rock" | "bark" | "dirt";
+export type TexName = "grass" | "brick" | "stone" | "log" | "plaster" | "timber" | "wood" | "tiles" | "rock" | "bark" | "dirt" | "oak" | "canvas" | "pavers";
 
 const GEN: Record<TexName, () => CanvasTexture> = {
+  oak: () => make((g) => {
+    g.fillStyle = "#c4a47c";
+    g.fillRect(0, 0, S, S);
+  }, (x, y, r, g, b) => {
+    const u = x / S * Math.PI * 2, v = y / S * Math.PI * 2;
+    const phase = u * 18 + Math.sin(v) * 1.4 + Math.sin(v * 3 + u) * 0.35;
+    const fibers = Math.sin(phase) * 0.035 + Math.sin(phase * 3) * 0.012;
+    const broad = Math.sin(u * 4 + Math.sin(v) * 0.6) * 0.045;
+    return mul(1 + fibers + broad + (hash(x + y * S) - 0.5) * 0.025, r, g, b);
+  }),
+  canvas: () => make((g) => {
+    g.fillStyle = "#e5dfcf";
+    g.fillRect(0, 0, S, S);
+    for (let i = 0; i < S; i += 4) {
+      g.fillStyle = i % 8 ? "rgba(89,80,62,0.045)" : "rgba(255,255,255,0.09)";
+      g.fillRect(i, 0, 1, S);
+      g.fillRect(0, i, S, 1);
+    }
+  }, (x, y, r, g, b) => mul(grain(x, y, 0.055, 12, 63), r, g, b)),
+  pavers: () => make((g) => {
+    g.fillStyle = "#77796f";
+    g.fillRect(0, 0, S, S);
+    const width = S / 6, height = S / 8;
+    for (let row = 0; row < 8; row++) for (let col = -1; col <= 6; col++) {
+      const x = col * width + (row % 2) * width / 2, y = row * height;
+      const variation = hash(row * 17 + wrap(col, 6) * 31);
+      g.fillStyle = `hsl(${38 + variation * 5}, ${5 + variation * 3}%, ${58 + variation * 7}%)`;
+      g.beginPath(); g.roundRect(x + 1.3, y + 1.3, width - 2.6, height - 2.6, 4); g.fill();
+      g.strokeStyle = "rgba(240,233,213,0.15)"; g.lineWidth = 1;
+      g.stroke();
+    }
+  }, (x, y, r, g, b) => mul(grain(x, y, 0.065, 40, 22), r, g, b)),
   // meadow ground seen from above: short blade strokes over soft clumps (also the far-field look of the 3D grass)
   grass: () =>
     make(
       (g) => {
-        g.fillStyle = "#66793a";
+        g.fillStyle = "#64773d";
         g.fillRect(0, 0, S, S);
-        const tones = ["#586c30", "#74873f", "#4d6229", "#84904a", "#8f9156"];
-        g.globalAlpha = 0.6;
-        for (let i = 0; i < 9000; i++) {
+        const tones = ["#596e36", "#728348", "#536b34", "#819154", "#89935e"];
+        g.globalAlpha = 0.38;
+        for (let i = 0; i < 6000; i++) {
           const x = hash(i * 2 + 5) * S, y = hash(i * 3 + 11) * S, a = hash(i + 31) * 6.28, l = 3 + hash(i + 3) * 7;
           g.strokeStyle = tones[i % tones.length];
           g.lineWidth = 1 + hash(i + 17);
@@ -98,7 +131,7 @@ const GEN: Record<TexName, () => CanvasTexture> = {
         }
         g.globalAlpha = 1;
       },
-      (x, y, r, g, b) => mul((0.8 + 0.4 * fbm((x / S) * 6, (y / S) * 6, 6, 4, 31)) * grain(x, y, 0.16, 64, 5), r, g, b),
+      (x, y, r, g, b) => mul((0.91 + 0.18 * fbm((x / S) * 6, (y / S) * 6, 6, 4, 31)) * grain(x, y, 0.065, 64, 5), r, g, b),
     ),
   brick: () =>
     make(
@@ -376,17 +409,20 @@ export function groundMaterial(fire: [number, number]) {
         "#include <map_fragment>",
         `vec2 gp = vWP.xz;
         vec3 grass = texture2D(map, gp / 3.1).rgb * 0.6 + texture2D(map, gp / 12.7).rgb * 0.4;
-        grass *= mix(vec3(0.74, 0.86, 0.6), vec3(1.12, 1.02, 0.78), gfbm(gp * 0.05));
+        grass *= mix(vec3(0.86, 0.94, 0.76), vec3(1.05, 1.03, 0.88), gfbm(gp * 0.05));
         vec3 dirt = texture2D(tDirt, gp / 2.6).rgb * vec3(0.6, 0.53, 0.46);
         float edge = (gfbm(gp * 0.4 + 17.0) - 0.5) * 1.8;
-        float road = (1.0 - smoothstep(1.2, 2.5, abs(gp.x) + edge)) * smoothstep(-54.0, -51.0, gp.y) * (1.0 - smoothstep(31.0, 34.0, gp.y));
+        float roadDistance = 1000.0;
+        ${HUB_ROADS.map((x) => `roadDistance = min(roadDistance, abs(gp.x - ${x.toFixed(1)}));`).join("\n")}
+        ${HUB_CROSSROADS.map((z) => `roadDistance = min(roadDistance, abs(gp.y - ${z.toFixed(1)}));`).join("\n")}
+        float road = 1.0 - smoothstep(2.2, 3.8, roadDistance + edge);
         float camp = 1.0 - smoothstep(1.8, 3.6, length(gp - uFire) + edge);
         float bare = smoothstep(0.66, 0.76, gfbm(gp * 0.09 + 40.0)) * 0.75;
         vec3 gc = mix(grass, dirt, clamp(max(max(road, camp), bare), 0.0, 1.0));
         diffuseColor.rgb *= gc;
         float tH = dot(gc, vec3(0.3333));`,
       )
-      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n" + BUMP.replace("uBump", "0.35"));
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n" + BUMP.replace("uBump", "0.18"));
   };
   return m;
 }

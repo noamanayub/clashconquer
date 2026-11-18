@@ -1,5 +1,5 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import { DOORS, DOOR_COLLIDERS, MAP_COLLIDERS } from "@clash/shared";
+import { BUILDINGS, canReachDoor, DOORS, DOOR_COLLIDERS, groundFloorBox, MAP_COLLIDERS, toWorld } from "@clash/shared";
 import {
   initialMotion,
   stepMotion,
@@ -9,6 +9,7 @@ import {
 import type { GameInput } from "@clash/shared";
 
 let ready: Promise<void> | undefined;
+const groundFloors = BUILDINGS.map((building) => toWorld(building, groundFloorBox(building)));
 export const initializePhysics = () => (ready ??= RAPIER.init());
 interface Actor {
   doors: number; // bitmask of doors this player has open
@@ -41,6 +42,14 @@ export class WorldPhysics {
     this.world.step();
   }
   add(id: string, position: { x: number; y: number; z: number }) {
+    // Saved positions from before the floor collider existed may start inside its surface.
+    for (const floor of groundFloors) {
+      const standingY = floor.y + floor.h / 2 + 0.6 + 0.3 + 0.03;
+      if (Math.abs(position.x - floor.x) <= floor.w / 2 &&
+        Math.abs(position.z - floor.z) <= floor.d / 2 &&
+        position.y >= 0.5 && position.y < standingY)
+        position = { ...position, y: standingY };
+    }
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
         position.x,
@@ -74,8 +83,7 @@ export class WorldPhysics {
       for (const d of DOORS)
         if (
           ((input.doors ^ actor.doors) >> d.index) & 1 &&
-          Math.hypot(p.x - d.x, p.z - d.z) < 4.5 &&
-          Math.abs(p.y - (d.y0 + 1)) < 3
+          canReachDoor(d, p.x, p.y, p.z, input.yaw, 2)
         )
           next ^= 1 << d.index;
       actor.doors = next;

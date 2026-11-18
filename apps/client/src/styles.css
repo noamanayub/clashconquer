@@ -1335,6 +1335,28 @@ kbd {
   height: 12px;
   border: 0;
 }
+/* G: the minimap opens as a full world map in the middle of the screen */
+.minimap.map-open {
+  top: 50%;
+  left: 50%;
+  right: auto;
+  transform: translate(-50%, -50%);
+  width: min(80vmin, 640px);
+  height: auto;
+  padding: 14px;
+  z-index: 20;
+}
+.minimap.map-open > svg {
+  height: auto;
+  aspect-ratio: 1;
+}
+.minimap.map-open > span {
+  top: 20px;
+  font-size: 14px;
+}
+.minimap.map-open p {
+  font-size: 13px;
+}
 .header-error {
   position: absolute;
   right: 0;

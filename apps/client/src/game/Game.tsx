@@ -15,7 +15,7 @@ import {
   VolumeX,
   Wind,
 } from "lucide-react";
-import { CONTENT_VERSION, HOUSES, MANIFEST } from "@clash/shared";
+import { CONTENT_VERSION, HOUSES, MANIFEST, WORLD_HALF, HUB_ROADS, HUB_CROSSROADS, DISTRICTS, FARM, districtAt } from "@clash/shared";
 import { useSession } from "../session";
 import { api, errorMessage } from "../api";
 import { Modal, Notice, Spinner } from "../components/ui";
@@ -26,7 +26,9 @@ import RemotePlayers from "./RemotePlayers";
 import World from "./World";
 import Player, { type PlayerState } from "./Player";
 import { useAmbience } from "./audio";
+import { focusGameCanvas, requestGamePointer } from "./controls";
 import { isDoorOpen, nearestDoor } from "./doors";
+import { findSeat } from "./seats";
 function SceneReady({ onReady }: { onReady: () => void }) {
   useEffect(onReady, [onReady]);
   return null;
@@ -64,6 +66,7 @@ function ConnectedGame() {
     [locked, setLocked] = useState(false),
     [sound, setSound] = useState(false),
     [focusLost, setFocusLost] = useState(false),
+    [mapOpen, setMapOpen] = useState(false),
     [contextLost, setContextLost] = useState(false);
   const [player, setPlayer] = useState<PlayerState>({
     y: 1.1,
@@ -74,7 +77,10 @@ function ConnectedGame() {
     grounded: true,
   });
   const onState = useCallback((next: PlayerState) => setPlayer(next), []);
-  const onCapture = useCallback((next: boolean) => setLocked(next), []);
+  const onCapture = useCallback((next: boolean) => {
+    setLocked(next);
+    if (next) setFocusLost(false);
+  }, []);
   const onReady = useCallback(() => setSceneReady(true), []);
   const load = useCallback(() => {
     setError("");
@@ -100,6 +106,23 @@ function ConnectedGame() {
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
+  }, [settings]);
+  // G: open / close the full world map
+  useEffect(() => {
+    const toggle = (event: KeyboardEvent) => {
+      if (
+        event.code !== "KeyG" ||
+        event.repeat ||
+        settings ||
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
+      )
+        return;
+      setMapOpen((open) => !open);
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
   }, [settings]);
   useEffect(() => {
     const blur = () => setFocusLost(true);
@@ -185,9 +208,13 @@ function ConnectedGame() {
         onClick={(event) => {
           if (!settings && !contextLost) {
             setSound(true);
+            setFocusLost(false);
             const canvas = event.currentTarget.querySelector("canvas");
-            if (canvas && document.pointerLockElement !== canvas)
-              void canvas.requestPointerLock().catch(() => {});
+            if (canvas) {
+              if (document.pointerLockElement !== canvas)
+                void requestGamePointer(canvas).then((requested) => { if (!requested) setLocked(false); });
+              else focusGameCanvas(canvas);
+            }
           }
         }}
       >
@@ -198,7 +225,7 @@ function ConnectedGame() {
               ? 1
               : [1, prefs.quality === "high" ? 1.75 : 1.25]
           }
-          camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 150 }}
+          camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 380 }}
           gl={{
             antialias: prefs.quality !== "low",
             powerPreference: "high-performance",
@@ -214,7 +241,7 @@ function ConnectedGame() {
         >
           <Suspense fallback={null}>
             <Physics timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
-              <World quality={prefs.quality} />
+              <World quality={prefs.quality} reducedMotion={prefs.reducedMotion} />
               <SceneReady onReady={onReady} />
               <RemotePlayers
                 players={view.players}
@@ -225,12 +252,7 @@ function ConnectedGame() {
                 connection={connection}
                 appearance={profile!.appearance}
                 preferences={prefs}
-                blocked={
-                  settings ||
-                  focusLost ||
-                  contextLost ||
-                  view.status !== "connected"
-                }
+                blocked={settings || contextLost}
                 onState={onState}
                 onCapture={onCapture}
               />
@@ -306,7 +328,7 @@ function ConnectedGame() {
       <div className="world-location">
         <Compass size={20} />
         <span>
-          GREENVALLEY<small>THE EMBER KINGDOM</small>
+          {districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}<small>THE EMBER KINGDOM ? EXPLORATION LOBBY</small>
         </span>
       </div>
       <div className="game-tools">
@@ -334,28 +356,35 @@ function ConnectedGame() {
           <Settings size={19} />
         </button>
       </div>
-      <aside className="minimap hud-panel" aria-label="Greenvalley minimap">
+      <aside
+        className={`minimap hud-panel${mapOpen ? " map-open" : ""}`}
+        aria-label={mapOpen ? "Greenvalley world map" : "Greenvalley minimap"}
+      >
         <svg
-          viewBox="-48 -48 96 96"
+          viewBox={`${-WORLD_HALF} ${-WORLD_HALF} ${WORLD_HALF * 2} ${WORLD_HALF * 2}`}
           role="img"
           aria-label={`Your position: ${Math.round(player.x)}, ${Math.round(player.z)}`}
         >
-          <rect x="-48" y="-48" width="96" height="96" fill="#71825c" />
-          <path d="M-48 -29 H48" stroke="#79aaa3" strokeWidth="8" />
-          <path d="M0 48 V-48" stroke="#b6a17c" strokeWidth="3" />
+          <rect x={-WORLD_HALF} y={-WORLD_HALF} width={WORLD_HALF * 2} height={WORLD_HALF * 2} fill="#71825c" />
+          <path d={`M${-WORLD_HALF} -29 H${WORLD_HALF}`} stroke="#79aaa3" strokeWidth="10" />
+          {HUB_ROADS.map((x) => <path key={x} d={`M${x} ${-WORLD_HALF} V${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
+          {HUB_CROSSROADS.map((z) => <path key={z} d={`M${-WORLD_HALF} ${z} H${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
+          {FARM.fields.map((f) => <rect key={f.id} x={f.x0} y={f.z0} width={f.x1 - f.x0} height={f.z1 - f.z0} fill="#c5b164" />)}
+          {DISTRICTS.map((d) => <circle key={d.id} cx={d.x} cy={d.z} r="8" fill={d.color} stroke="#3d4937" strokeWidth="2"><title>{d.name}</title></circle>)}
+          {mapOpen && DISTRICTS.map((d) => <text key={d.id} x={d.x} y={d.z - 12} fontSize="11" textAnchor="middle" fill="#fff9d9" stroke="#2b3326" strokeWidth="2.5" paintOrder="stroke">{d.name}</text>)}
           {HOUSES.map((h) => (
             <rect
               key={h.id}
-              x={h.x - 3}
-              y={h.z - 3}
-              width="6"
-              height="6"
+              x={h.x - h.width / 2}
+              y={h.z - h.depth / 2}
+              width={h.width}
+              height={h.depth}
               fill="#534f3b"
             />
           ))}
           <circle cx="0" cy="-44" r="2.4" fill="#a1e2d8" />
           <g
-            transform={`translate(${Math.max(-44, Math.min(44, player.x))},${Math.max(-44, Math.min(44, player.z))}) rotate(${(-player.yaw * 180) / Math.PI})`}
+            transform={`translate(${player.x},${player.z}) rotate(${(-player.yaw * 180) / Math.PI}) scale(3)`}
           >
             <path
               d="M0 4 L-3 -3 L0 -1 L3 -3 Z"
@@ -368,23 +397,29 @@ function ConnectedGame() {
         <span>N</span>
         <p>
           <MapPin size={12} />
-          {player.z < -35
-            ? "Crystal overlook"
-            : player.z < -20
-              ? "The old bridge"
-              : "Greenvalley village"}
+          {districtAt(player.x, player.z)?.name ?? (player.z < -24 && player.z > -34
+            ? "River crossing" : Math.abs(player.x) < 72 && Math.abs(player.z) < 72
+              ? "Greenvalley village" : "Kingdom roads")}
         </p>
       </aside>
       {!locked && !settings && !contextLost && (
         <div className="capture-hint">
           <span className="mouse-symbol" />
-          <strong>Click to look around</strong>
+          <strong>Click or drag to look around</strong>
           <span>WASD to move · Esc to release camera</span>
         </div>
       )}
       {(() => {
-        const door = nearestDoor(player.x, player.y, player.z);
-        return door ? (
+        // same priority as the E key in Player: stand up, then doors, then seats
+        const door = player.seated ? null : nearestDoor(player.x, player.y, player.z, player.yaw);
+        const action = player.seated
+          ? "Stand up"
+          : door
+            ? `${isDoorOpen(door.index) ? "Close" : "Open"} door`
+            : player.grounded && findSeat(player.x, player.y, player.z)
+              ? "Sit"
+              : null;
+        return action ? (
           <div
             role="status"
             style={{
@@ -400,7 +435,7 @@ function ConnectedGame() {
               pointerEvents: "none",
             }}
           >
-            <kbd>E</kbd> {isDoorOpen(door.index) ? "Close" : "Open"} door
+            <kbd>E</kbd> {action}
           </div>
         ) : null;
       })()}
@@ -423,10 +458,19 @@ function ConnectedGame() {
             <kbd>{key("dodge")}</kbd>Dodge
           </span>
           <span>
-            <kbd>E</kbd>Door
+            <kbd>E</kbd>Door / Sit
           </span>
           <span>
             <kbd>V</kbd>View
+          </span>
+          <span>
+            <kbd>G</kbd>Map
+          </span>
+          <span>
+            <kbd>RMB</kbd>Attack
+          </span>
+          <span>
+            <kbd>LMB</kbd>Defend
           </span>
         </div>
         <span className="solo-marker">
