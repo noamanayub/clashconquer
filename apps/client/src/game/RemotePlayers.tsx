@@ -1,0 +1,88 @@
+import { useRef, useState } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { MathUtils, Vector3, type Group } from "three";
+import type { PublicPlayer } from "@clash/shared/multiplayer";
+import type { MotionAnimation } from "@clash/shared/motion";
+import type { RealmConnection } from "../network/connection";
+import Avatar from "./Avatar";
+
+function RemotePlayer({
+  player,
+  connection,
+  labels,
+}: {
+  player: PublicPlayer;
+  connection: RealmConnection;
+  labels: Map<string, HTMLDivElement>;
+}) {
+  const group = useRef<Group>(null),
+    point = useRef(new Vector3());
+  const [animation, setAnimation] = useState<MotionAnimation>("Idle");
+  const { camera, size } = useThree();
+  useFrame((_, delta) => {
+    const frames = connection.frames;
+    if (!group.current || !frames.length) return;
+    const at = performance.now() - 100;
+    let before = frames[0],
+      after = frames[frames.length - 1];
+    for (const frame of frames) {
+      if (frame.receivedAt <= at) before = frame;
+      if (frame.receivedAt >= at) {
+        after = frame;
+        break;
+      }
+    }
+    const a = before.snapshot.players.find((p) => p.id === player.id),
+      b = after.snapshot.players.find((p) => p.id === player.id) ?? a;
+    if (!a || !b) return;
+    const t = MathUtils.clamp(
+      (at - before.receivedAt) /
+        Math.max(1, after.receivedAt - before.receivedAt),
+      0,
+      1,
+    );
+    const x = MathUtils.lerp(a.x, b.x, t),
+      y = MathUtils.lerp(a.y, b.y, t),
+      z = MathUtils.lerp(a.z, b.z, t);
+    group.current.position.set(x, y - 0.9, z);
+    const facing =
+        a.facing +
+        Math.atan2(Math.sin(b.facing - a.facing), Math.cos(b.facing - a.facing)) *
+          t,
+      turn = facing - group.current.rotation.y;
+    group.current.rotation.y +=
+      Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-delta * 12));
+    if (animation !== b.animation) setAnimation(b.animation);
+    const label = labels.get(player.id);
+    if (label) {
+      point.current.set(x, y + 1.25, z).project(camera);
+      label.hidden = point.current.z > 1 || point.current.z < -1;
+      label.style.transform = `translate(${((point.current.x + 1) * size.width) / 2}px,${((1 - point.current.y) * size.height) / 2}px) translate(-50%,-100%)`;
+    }
+  }, -50);
+  return (
+    <group ref={group}>
+      <Avatar appearance={player.appearance} animation={animation} />
+    </group>
+  );
+}
+export default function RemotePlayers({
+  players,
+  connection,
+  labels,
+}: {
+  players: PublicPlayer[];
+  connection: RealmConnection;
+  labels: Map<string, HTMLDivElement>;
+}) {
+  return players
+    .filter((p) => p.id !== connection.userId)
+    .map((player) => (
+      <RemotePlayer
+        key={player.id}
+        player={player}
+        connection={connection}
+        labels={labels}
+      />
+    ));
+}

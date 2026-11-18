@@ -1,0 +1,2571 @@
+{
+  "source_sha256": "fcceaa283f1e1bf38dea10392e6b094d51cf4d4aa4ae02f02ba3d577d8e17a4c",
+  "requirement_count": 202,
+  "requirements": [
+    {
+      "id": "R001",
+      "source_line": 5,
+      "section": "1. Project Overview",
+      "text": "**Game Name:** Clash & Conquer",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R002",
+      "source_line": 7,
+      "section": "1. Project Overview",
+      "text": "**Game Type:** 3D Multiplayer Open-World Survival & Fighting Game",
+      "feature": "public-worlds",
+      "phases": [
+        2,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R003",
+      "source_line": 9,
+      "section": "1. Project Overview",
+      "text": "**Platform:** Web Browser (Desktop First)",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R004",
+      "source_line": 11,
+      "section": "1. Project Overview",
+      "text": "**Genre:** Open-World Exploration, Survival, Adventure, PvP Fighting",
+      "feature": "public-worlds",
+      "phases": [
+        2,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R005",
+      "source_line": 13,
+      "section": "1. Project Overview",
+      "text": "**Game Concept:**",
+      "feature": "public-worlds",
+      "phases": [
+        2,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R006",
+      "source_line": 15,
+      "section": "1. Project Overview",
+      "text": "Clash & Conquer is a browser-based multiplayer game that combines the open-world exploration and resource collection of **Minecraft**, the survival and elimination mechanics of **PUBG**, the one-on-one fighting mechanics of **Tekken 3**, and the fantasy-inspired abilities, weapons, and progression systems of **Isekai anime**.",
+      "feature": "public-worlds",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "terrain-environment",
+        "inventory-storage",
+        "fighting-mechanics",
+        "survival-lifecycle",
+        "elemental-abilities",
+        "progression-skills"
+      ]
+    },
+    {
+      "id": "R007",
+      "source_line": 17,
+      "section": "1. Project Overview",
+      "text": "Players freely explore a 3D world, collect resources, discover items, upgrade their characters, and challenge other players. When two players enter combat, they are transported into a dedicated 1v1 fighting arena where they battle using physical attacks, special abilities, and collected equipment.",
+      "feature": "duel-transfer",
+      "phases": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "public-worlds",
+        "gathering-loot",
+        "equipment-loadouts",
+        "fighting-mechanics",
+        "survival-lifecycle"
+      ]
+    },
+    {
+      "id": "R008",
+      "source_line": 19,
+      "section": "1. Project Overview",
+      "text": "The game offers two primary modes: Public Open World and Private Survival World.",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R009",
+      "source_line": 25,
+      "section": "2.1 Public Open World",
+      "text": "- Large, shared 3D world with multiple online players.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R010",
+      "source_line": 26,
+      "section": "2.1 Public Open World",
+      "text": "- Players can explore forests, mountains, caves, villages, and fantasy environments.",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R011",
+      "source_line": 27,
+      "section": "2.1 Public Open World",
+      "text": "- Collect resources, weapons, magical items, and equipment.",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R012",
+      "source_line": 28,
+      "section": "2.1 Public Open World",
+      "text": "- Discover loot, complete challenges, and improve character abilities.",
+      "feature": "exploration-challenges",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R013",
+      "source_line": 29,
+      "section": "2.1 Public Open World",
+      "text": "- Initiate 1v1 battles with other players.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R014",
+      "source_line": 30,
+      "section": "2.1 Public Open World",
+      "text": "- Defeated players respawn at a random safe location in the open world.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R015",
+      "source_line": 31,
+      "section": "2.1 Public Open World",
+      "text": "- Players retain their saved character progression according to item-loss rules.",
+      "feature": "progression-skills",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R016",
+      "source_line": 35,
+      "section": "2.2 Private Survival World",
+      "text": "- Players can create private worlds and invite friends using a room code or invitation link.",
+      "feature": "friends-invitations",
+      "phases": [
+        2,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R017",
+      "source_line": 36,
+      "section": "2.2 Private Survival World",
+      "text": "- Smaller, bounded survival map.",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R018",
+      "source_line": 37,
+      "section": "2.2 Private Survival World",
+      "text": "- Configurable room size, with up to **100 players** as the long-term target.",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R019",
+      "source_line": 38,
+      "section": "2.2 Private Survival World",
+      "text": "- PUBG-inspired survival and last-player-standing mechanics.",
+      "feature": "survival-lifecycle",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R020",
+      "source_line": 39,
+      "section": "2.2 Private Survival World",
+      "text": "- Players explore, gather loot, and battle each other.",
+      "feature": "gathering-loot",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R021",
+      "source_line": 40,
+      "section": "2.2 Private Survival World",
+      "text": "- Losing a 1v1 battle results in elimination from the current match.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R022",
+      "source_line": 41,
+      "section": "2.2 Private Survival World",
+      "text": "- Eliminated players can spectate or return to the lobby.",
+      "feature": "spectating",
+      "phases": [
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R023",
+      "source_line": 42,
+      "section": "2.2 Private Survival World",
+      "text": "- The final surviving player wins the match.",
+      "feature": "survival-lifecycle",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R024",
+      "source_line": 43,
+      "section": "2.2 Private Survival World",
+      "text": "- Optional shrinking safe zone to encourage encounters.",
+      "feature": "shrinking-zone",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R025",
+      "source_line": 47,
+      "section": "2.3 Team Deathmatch (Future Mode)",
+      "text": "- Two teams compete in a smaller dedicated map.",
+      "feature": "team-deathmatch",
+      "phases": [
+        8
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R026",
+      "source_line": 48,
+      "section": "2.3 Team Deathmatch (Future Mode)",
+      "text": "- Fast-paced, round-based arena combat.",
+      "feature": "team-deathmatch",
+      "phases": [
+        8
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R027",
+      "source_line": 49,
+      "section": "2.3 Team Deathmatch (Future Mode)",
+      "text": "- Team score, respawning, and time limits.",
+      "feature": "team-deathmatch",
+      "phases": [
+        8
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R028",
+      "source_line": 50,
+      "section": "2.3 Team Deathmatch (Future Mode)",
+      "text": "- Highest-scoring team wins.",
+      "feature": "team-deathmatch",
+      "phases": [
+        8
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R029",
+      "source_line": 56,
+      "section": "3.1 Open-World Exploration",
+      "text": "- Third-person 3D player movement.",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R030",
+      "source_line": 57,
+      "section": "3.1 Open-World Exploration",
+      "text": "- Walking, running, sprinting, jumping, and dodging.",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R031",
+      "source_line": 58,
+      "section": "3.1 Open-World Exploration",
+      "text": "- Procedurally generated or pre-designed terrain.",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R032",
+      "source_line": 59,
+      "section": "3.1 Open-World Exploration",
+      "text": "- Forests, mountains, caves, rivers, villages, and fantasy biomes.",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R033",
+      "source_line": 60,
+      "section": "3.1 Open-World Exploration",
+      "text": "- Resource gathering and interactive world objects.",
+      "feature": "gathering-loot",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R034",
+      "source_line": 61,
+      "section": "3.1 Open-World Exploration",
+      "text": "- Day/night cycle and environmental effects.",
+      "feature": "terrain-environment",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R035",
+      "source_line": 65,
+      "section": "3.2 Player Characters",
+      "text": "- Customizable character appearance.",
+      "feature": "character-customization",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R036",
+      "source_line": 66,
+      "section": "3.2 Player Characters",
+      "text": "- Player username and profile.",
+      "feature": "character-customization",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R037",
+      "source_line": 67,
+      "section": "3.2 Player Characters",
+      "text": "- Health, stamina, and energy systems.",
+      "feature": "vitals",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R038",
+      "source_line": 68,
+      "section": "3.2 Player Characters",
+      "text": "- Character levels and experience points (XP).",
+      "feature": "progression-skills",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R039",
+      "source_line": 69,
+      "section": "3.2 Player Characters",
+      "text": "- Unlockable skills, abilities, and combat moves.",
+      "feature": "progression-skills",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R040",
+      "source_line": 70,
+      "section": "3.2 Player Characters",
+      "text": "- Character animations for movement, attacks, and reactions.",
+      "feature": "combat-presentation",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R041",
+      "source_line": 74,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "Players can discover and collect items throughout the world.",
+      "feature": "gathering-loot",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R042",
+      "source_line": 76,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "**Item Categories:**",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R043",
+      "source_line": 78,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Weapons: swords, axes, daggers, bows, and staffs.",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R044",
+      "source_line": 79,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Armor: helmets, chest armor, gloves, and boots.",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R045",
+      "source_line": 80,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Resources: wood, stone, iron, crystals, and rare materials.",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R046",
+      "source_line": 81,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Consumables: healing potions, stamina potions, and buffs.",
+      "feature": "vitals",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R047",
+      "source_line": 82,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Magical Items: enchanted weapons, scrolls, elemental stones, and artifacts.",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R048",
+      "source_line": 84,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "**Inventory Features:**",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R049",
+      "source_line": 86,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Slot-based inventory.",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R050",
+      "source_line": 87,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Item rarity: Common, Rare, Epic, Legendary.",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R051",
+      "source_line": 88,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Equip and unequip items.",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R052",
+      "source_line": 89,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Loot collection and storage.",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R053",
+      "source_line": 90,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Basic crafting and equipment upgrades.",
+      "feature": "crafting-upgrades",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R054",
+      "source_line": 91,
+      "section": "3.3 Inventory and Item Collection",
+      "text": "- Select a combat loadout before entering an arena.",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R055",
+      "source_line": 95,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "**Combat Inspiration: Tekken 3**",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R056",
+      "source_line": 97,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "When two players meet and activate a fight, they enter a dedicated arena.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R057",
+      "source_line": 99,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "**Fight Mechanics:**",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R058",
+      "source_line": 101,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Both players are transferred from the open world to the same isolated 1v1 arena.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R059",
+      "source_line": 102,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Camera transitions to a side-view fighting perspective.",
+      "feature": "combat-presentation",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R060",
+      "source_line": 103,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- 3D characters fight on a constrained combat plane.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R061",
+      "source_line": 104,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Health bars and a fight timer appear.",
+      "feature": "vitals",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R062",
+      "source_line": 105,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Punching, kicking, blocking, dodging, jumping, and combos.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R063",
+      "source_line": 106,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Special attacks and fantasy abilities.",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R064",
+      "source_line": 107,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Equipped weapons and collected items affect combat.",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R065",
+      "source_line": 108,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Win/lose animations and a result screen.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R066",
+      "source_line": 109,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- The winner receives rewards and returns to the world.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R067",
+      "source_line": 110,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- The loser respawns in Public Mode or is eliminated in Private Survival Mode.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R068",
+      "source_line": 112,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "**Combat Rules:**",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R069",
+      "source_line": 114,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Each fight contains exactly two active players.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R070",
+      "source_line": 115,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- No outside player can interfere.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R071",
+      "source_line": 116,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Both characters and their inventories are validated by the server.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R072",
+      "source_line": 117,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Combat starts through an accepted challenge or an enabled automatic-encounter rule.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R073",
+      "source_line": 118,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Players cannot initiate another duel while already fighting.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R074",
+      "source_line": 119,
+      "section": "3.4 1v1 Arena Fighting System",
+      "text": "- Arena results are synchronized and verified by the server.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R075",
+      "source_line": 123,
+      "section": "3.5 Fantasy and Isekai-Inspired Abilities",
+      "text": "- Elemental powers: Fire, Ice, Lightning, Wind, and Earth.",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R076",
+      "source_line": 124,
+      "section": "3.5 Fantasy and Isekai-Inspired Abilities",
+      "text": "- Special swords and enchanted equipment.",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R077",
+      "source_line": 125,
+      "section": "3.5 Fantasy and Isekai-Inspired Abilities",
+      "text": "- Skill cooldowns and energy costs.",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R078",
+      "source_line": 126,
+      "section": "3.5 Fantasy and Isekai-Inspired Abilities",
+      "text": "- Ability unlocking through exploration and progression.",
+      "feature": "progression-skills",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R079",
+      "source_line": 127,
+      "section": "3.5 Fantasy and Isekai-Inspired Abilities",
+      "text": "- Special visual effects during fighting.",
+      "feature": "combat-presentation",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R080",
+      "source_line": 128,
+      "section": "3.5 Fantasy and Isekai-Inspired Abilities",
+      "text": "- Rare loot containing powerful abilities.",
+      "feature": "gathering-loot",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R081",
+      "source_line": 132,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Real-time synchronization of nearby players.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R082",
+      "source_line": 133,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Public and private multiplayer rooms.",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R083",
+      "source_line": 134,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Friend requests and friends list.",
+      "feature": "friends-invitations",
+      "phases": [
+        2,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R084",
+      "source_line": 135,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Invite friends through a link or room code.",
+      "feature": "friends-invitations",
+      "phases": [
+        2,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R085",
+      "source_line": 136,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Player usernames and online status.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R086",
+      "source_line": 137,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Text chat and basic emotes.",
+      "feature": "chat-emotes",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R087",
+      "source_line": 138,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Matchmaking and player lobby.",
+      "feature": "matchmaking",
+      "phases": [
+        2,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R088",
+      "source_line": 139,
+      "section": "3.6 Multiplayer and Social Features",
+      "text": "- Leaderboards and player statistics.",
+      "feature": "statistics-rankings",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R089",
+      "source_line": 143,
+      "section": "4. Game Flow",
+      "text": "**Main Menu → Select Mode → Enter World → Explore & Collect Items → Encounter Player → Enter 1v1 Arena → Fight → Result**",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "public-worlds",
+        "gathering-loot",
+        "duel-transfer",
+        "fighting-mechanics",
+        "results-rewards"
+      ]
+    },
+    {
+      "id": "R090",
+      "source_line": 145,
+      "section": "4. Game Flow",
+      "text": "**Public World:**",
+      "feature": "public-worlds",
+      "phases": [
+        2,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R091",
+      "source_line": 146,
+      "section": "4. Game Flow",
+      "text": "- Winner returns to the world and receives rewards.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R092",
+      "source_line": 147,
+      "section": "4. Game Flow",
+      "text": "- Loser respawns in a random safe location and continues playing.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R093",
+      "source_line": 149,
+      "section": "4. Game Flow",
+      "text": "**Private Survival World:**",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R094",
+      "source_line": 150,
+      "section": "4. Game Flow",
+      "text": "- Winner returns to the survival match.",
+      "feature": "survival-lifecycle",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R095",
+      "source_line": 151,
+      "section": "4. Game Flow",
+      "text": "- Loser is eliminated from the match.",
+      "feature": "survival-lifecycle",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R096",
+      "source_line": 152,
+      "section": "4. Game Flow",
+      "text": "- The last remaining player wins.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R097",
+      "source_line": 154,
+      "section": "4. Game Flow",
+      "text": "During an arena fight, both players are temporarily removed from normal world interactions. Their original positions and match states are managed by the server.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R098",
+      "source_line": 160,
+      "section": "5.1 Brand Identity",
+      "text": "**Brand Name:** Clash & Conquer",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R099",
+      "source_line": 162,
+      "section": "5.1 Brand Identity",
+      "text": "**Primary Colors:**",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R100",
+      "source_line": 164,
+      "section": "5.1 Brand Identity",
+      "text": "| Color | Hex Code | Usage |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R101",
+      "source_line": 166,
+      "section": "5.1 Brand Identity",
+      "text": "| Red | `#E53935` | Health bars, attacks, alerts |",
+      "feature": "vitals",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R102",
+      "source_line": 167,
+      "section": "5.1 Brand Identity",
+      "text": "| Orange | `#FF6A00` | Primary buttons, highlights, abilities |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R103",
+      "source_line": 168,
+      "section": "5.1 Brand Identity",
+      "text": "| Black | `#0A0A0A` | Backgrounds, panels, menus |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R104",
+      "source_line": 169,
+      "section": "5.1 Brand Identity",
+      "text": "| White | `#FFFFFF` | Main text and icons |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R105",
+      "source_line": 170,
+      "section": "5.1 Brand Identity",
+      "text": "| Dark Gray | `#222222` | Secondary panels and cards |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R106",
+      "source_line": 172,
+      "section": "5.1 Brand Identity",
+      "text": "**Visual Style:**",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R107",
+      "source_line": 173,
+      "section": "5.1 Brand Identity",
+      "text": "- Dark, modern fantasy gaming interface.",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R108",
+      "source_line": 174,
+      "section": "5.1 Brand Identity",
+      "text": "- Orange and red energy effects.",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R109",
+      "source_line": 175,
+      "section": "5.1 Brand Identity",
+      "text": "- Stylized low-poly or voxel-inspired 3D environments.",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R110",
+      "source_line": 176,
+      "section": "5.1 Brand Identity",
+      "text": "- Clean game HUD with minimal distractions.",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R111",
+      "source_line": 177,
+      "section": "5.1 Brand Identity",
+      "text": "- Smooth animations and cinematic arena transitions.",
+      "feature": "combat-presentation",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R112",
+      "source_line": 181,
+      "section": "5.2 Main Screens",
+      "text": "1. Landing Page / Game Launch",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R113",
+      "source_line": 182,
+      "section": "5.2 Main Screens",
+      "text": "2. Login and Registration",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R114",
+      "source_line": 183,
+      "section": "5.2 Main Screens",
+      "text": "3. Player Dashboard",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R115",
+      "source_line": 184,
+      "section": "5.2 Main Screens",
+      "text": "4. Character Customization",
+      "feature": "character-customization",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R116",
+      "source_line": 185,
+      "section": "5.2 Main Screens",
+      "text": "5. Game Mode Selection",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R117",
+      "source_line": 186,
+      "section": "5.2 Main Screens",
+      "text": "6. Public World",
+      "feature": "public-worlds",
+      "phases": [
+        2,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R118",
+      "source_line": 187,
+      "section": "5.2 Main Screens",
+      "text": "7. Create / Join Private Room",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R119",
+      "source_line": 188,
+      "section": "5.2 Main Screens",
+      "text": "8. Multiplayer Lobby",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R120",
+      "source_line": 189,
+      "section": "5.2 Main Screens",
+      "text": "9. Inventory and Equipment",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R121",
+      "source_line": 190,
+      "section": "5.2 Main Screens",
+      "text": "10. 1v1 Fighting Arena",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R122",
+      "source_line": 191,
+      "section": "5.2 Main Screens",
+      "text": "11. Match Results / Leaderboard",
+      "feature": "statistics-rankings",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R123",
+      "source_line": 192,
+      "section": "5.2 Main Screens",
+      "text": "12. Settings and Friends",
+      "feature": "friends-invitations",
+      "phases": [
+        2,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R124",
+      "source_line": 196,
+      "section": "5.3 In-Game Controls",
+      "text": "| Key | Action |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R125",
+      "source_line": 198,
+      "section": "5.3 In-Game Controls",
+      "text": "| W, A, S, D | Character movement |",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R126",
+      "source_line": 199,
+      "section": "5.3 In-Game Controls",
+      "text": "| Mouse | Camera movement |",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R127",
+      "source_line": 200,
+      "section": "5.3 In-Game Controls",
+      "text": "| Shift | Sprint |",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R128",
+      "source_line": 201,
+      "section": "5.3 In-Game Controls",
+      "text": "| Space | Jump |",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R129",
+      "source_line": 202,
+      "section": "5.3 In-Game Controls",
+      "text": "| E | Interact / collect |",
+      "feature": "gathering-loot",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R130",
+      "source_line": 203,
+      "section": "5.3 In-Game Controls",
+      "text": "| I | Inventory |",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R131",
+      "source_line": 204,
+      "section": "5.3 In-Game Controls",
+      "text": "| F | Challenge / interact with player |",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R132",
+      "source_line": 205,
+      "section": "5.3 In-Game Controls",
+      "text": "| Left Click | Basic attack |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R133",
+      "source_line": 206,
+      "section": "5.3 In-Game Controls",
+      "text": "| Right Click | Block |",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R134",
+      "source_line": 207,
+      "section": "5.3 In-Game Controls",
+      "text": "| Q / R | Special abilities |",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R135",
+      "source_line": 208,
+      "section": "5.3 In-Game Controls",
+      "text": "| Esc | Pause / settings |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R136",
+      "source_line": 210,
+      "section": "5.3 In-Game Controls",
+      "text": "Arena combat will use a separate configurable fighting control scheme.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R137",
+      "source_line": 214,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Component | Technology | Purpose |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R138",
+      "source_line": 216,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Frontend | React + TypeScript + Vite | Website, menus, dashboard, HUD |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R139",
+      "source_line": 217,
+      "section": "6. Recommended Technology Stack",
+      "text": "| 3D Engine | Three.js + React Three Fiber | 3D world, characters, arena rendering |",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R140",
+      "source_line": 218,
+      "section": "6. Recommended Technology Stack",
+      "text": "| UI Styling | Tailwind CSS | Responsive gaming interface |",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R141",
+      "source_line": 219,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Backend | Node.js + TypeScript | Server APIs and game services |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R142",
+      "source_line": 220,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Multiplayer | Colyseus + WebSockets | Real-time synchronization and rooms |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R143",
+      "source_line": 221,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Physics | Rapier | Player movement, collisions, hitboxes |",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R144",
+      "source_line": 222,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Database | PostgreSQL + Prisma | Accounts, inventory, progression |",
+      "feature": "persistence-reconnect",
+      "phases": [
+        1,
+        3,
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R145",
+      "source_line": 223,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Cache | Redis | Sessions, matchmaking, presence |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        6,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R146",
+      "source_line": 224,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Authentication | JWT + secure cookies | Login and account sessions |",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R147",
+      "source_line": 225,
+      "section": "6. Recommended Technology Stack",
+      "text": "| 3D Assets | Blender + GLB/GLTF | Characters, items, arenas |",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R148",
+      "source_line": 226,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Animation | Blender + Three.js animation | Character movements and fighting |",
+      "feature": "combat-presentation",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R149",
+      "source_line": 227,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Storage | S3-compatible object storage | Game assets and uploads |",
+      "feature": "persistence-reconnect",
+      "phases": [
+        1,
+        6,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R150",
+      "source_line": 228,
+      "section": "6. Recommended Technology Stack",
+      "text": "| Deployment | Vercel + dedicated game servers | Web frontend and multiplayer backend |",
+      "feature": "persistence-reconnect",
+      "phases": [
+        1,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R151",
+      "source_line": 230,
+      "section": "6. Recommended Technology Stack",
+      "text": "**Recommended Architecture:** Server-authoritative multiplayer system to prevent cheating, validate inventory, track player health, and determine fight results.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R152",
+      "source_line": 234,
+      "section": "7. Game System Architecture",
+      "text": "The system will contain three main layers.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R153",
+      "source_line": 236,
+      "section": "7. Game System Architecture",
+      "text": "**Frontend / Game Client**",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R154",
+      "source_line": 237,
+      "section": "7. Game System Architecture",
+      "text": "- React-based website and game interface.",
+      "feature": "settings-accessibility",
+      "phases": [
+        1,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R155",
+      "source_line": 238,
+      "section": "7. Game System Architecture",
+      "text": "- Three.js open-world rendering.",
+      "feature": "terrain-environment",
+      "phases": [
+        1,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R156",
+      "source_line": 239,
+      "section": "7. Game System Architecture",
+      "text": "- Arena fighting presentation.",
+      "feature": "combat-presentation",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R157",
+      "source_line": 240,
+      "section": "7. Game System Architecture",
+      "text": "- Inventory, HUD, player controls, and animations.",
+      "feature": "inventory-storage",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        7
+      ],
+      "related_features": [
+        "movement-camera",
+        "combat-presentation",
+        "settings-accessibility"
+      ]
+    },
+    {
+      "id": "R158",
+      "source_line": 242,
+      "section": "7. Game System Architecture",
+      "text": "**Backend / Multiplayer Server**",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R159",
+      "source_line": 243,
+      "section": "7. Game System Architecture",
+      "text": "- Authentication and player accounts.",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R160",
+      "source_line": 244,
+      "section": "7. Game System Architecture",
+      "text": "- Public and private world sessions.",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "public-worlds"
+      ]
+    },
+    {
+      "id": "R161",
+      "source_line": 245,
+      "section": "7. Game System Architecture",
+      "text": "- Player movement and state synchronization.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R162",
+      "source_line": 246,
+      "section": "7. Game System Architecture",
+      "text": "- Combat verification, health, damage, and results.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R163",
+      "source_line": 247,
+      "section": "7. Game System Architecture",
+      "text": "- Matchmaking, elimination, and respawn handling.",
+      "feature": "matchmaking",
+      "phases": [
+        2,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "survival-lifecycle",
+        "results-rewards"
+      ]
+    },
+    {
+      "id": "R164",
+      "source_line": 249,
+      "section": "7. Game System Architecture",
+      "text": "**Database and Storage**",
+      "feature": "persistence-reconnect",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R165",
+      "source_line": 250,
+      "section": "7. Game System Architecture",
+      "text": "- Player profiles and progression.",
+      "feature": "progression-skills",
+      "phases": [
+        1,
+        4,
+        6
+      ],
+      "related_features": [
+        "launch-auth-dashboard"
+      ]
+    },
+    {
+      "id": "R166",
+      "source_line": 251,
+      "section": "7. Game System Architecture",
+      "text": "- Weapons, resources, inventory, and abilities.",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": [
+        "equipment-loadouts",
+        "gathering-loot",
+        "elemental-abilities"
+      ]
+    },
+    {
+      "id": "R167",
+      "source_line": 252,
+      "section": "7. Game System Architecture",
+      "text": "- Friend lists and room configurations.",
+      "feature": "friends-invitations",
+      "phases": [
+        2,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R168",
+      "source_line": 253,
+      "section": "7. Game System Architecture",
+      "text": "- Match history, rankings, and achievements.",
+      "feature": "statistics-rankings",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R169",
+      "source_line": 254,
+      "section": "7. Game System Architecture",
+      "text": "- Persistent public-world state and saved settings.",
+      "feature": "persistence-reconnect",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R170",
+      "source_line": 258,
+      "section": "8. Important Game Rules",
+      "text": "- Only two players can participate in a single 1v1 arena match.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R171",
+      "source_line": 259,
+      "section": "8. Important Game Rules",
+      "text": "- Players cannot take damage from outside enemies during an arena fight.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R172",
+      "source_line": 260,
+      "section": "8. Important Game Rules",
+      "text": "- Players cannot duplicate, modify, or add unauthorized items.",
+      "feature": "inventory-storage",
+      "phases": [
+        3,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R173",
+      "source_line": 261,
+      "section": "8. Important Game Rules",
+      "text": "- Inventory and equipment must be synchronized before entering the arena.",
+      "feature": "equipment-loadouts",
+      "phases": [
+        3,
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R174",
+      "source_line": 262,
+      "section": "8. Important Game Rules",
+      "text": "- Disconnects during matches are handled by timeout and forfeiture rules.",
+      "feature": "persistence-reconnect",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R175",
+      "source_line": 263,
+      "section": "8. Important Game Rules",
+      "text": "- Public-world deaths trigger safe-location respawning.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R176",
+      "source_line": 264,
+      "section": "8. Important Game Rules",
+      "text": "- Private survival deaths result in elimination until the next match.",
+      "feature": "results-rewards",
+      "phases": [
+        4,
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R177",
+      "source_line": 265,
+      "section": "8. Important Game Rules",
+      "text": "- The world must support multiple simultaneous arena fights.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R178",
+      "source_line": 266,
+      "section": "8. Important Game Rules",
+      "text": "- Each private room has its own independent match state.",
+      "feature": "survival-lifecycle",
+      "phases": [
+        5,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R179",
+      "source_line": 267,
+      "section": "8. Important Game Rules",
+      "text": "- Players joining an ongoing survival match can spectate if late joining is disabled.",
+      "feature": "spectating",
+      "phases": [
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R180",
+      "source_line": 268,
+      "section": "8. Important Game Rules",
+      "text": "- Collected resources and character progression persist only according to the selected world mode's save rules.",
+      "feature": "progression-skills",
+      "phases": [
+        4,
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R181",
+      "source_line": 272,
+      "section": "9. Development Phases",
+      "text": "| Phase | Main Deliverables |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R182",
+      "source_line": 274,
+      "section": "9. Development Phases",
+      "text": "| Phase 1 — Foundation | React website, authentication, basic 3D terrain, player movement |",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R183",
+      "source_line": 275,
+      "section": "9. Development Phases",
+      "text": "| Phase 2 — Multiplayer | Shared world, player synchronization, rooms, friends |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R184",
+      "source_line": 276,
+      "section": "9. Development Phases",
+      "text": "| Phase 3 — Core Systems | Inventory, resource collection, weapons, health |",
+      "feature": "inventory-storage",
+      "phases": [
+        3
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R185",
+      "source_line": 277,
+      "section": "9. Development Phases",
+      "text": "| Phase 4 — Arena Fighting | Arena teleportation, animations, combat, damage, results |",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R186",
+      "source_line": 278,
+      "section": "9. Development Phases",
+      "text": "| Phase 5 — Survival Mode | Private matches, elimination, spectator mode, winner detection |",
+      "feature": "survival-lifecycle",
+      "phases": [
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R187",
+      "source_line": 279,
+      "section": "9. Development Phases",
+      "text": "| Phase 6 — Expansion | Fantasy abilities, crafting, more environments, rankings |",
+      "feature": "elemental-abilities",
+      "phases": [
+        6
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R188",
+      "source_line": 280,
+      "section": "9. Development Phases",
+      "text": "| Phase 7 — Optimization | Browser performance, security, multiplayer load testing, release |",
+      "feature": "multiplayer-sync",
+      "phases": [
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R189",
+      "source_line": 284,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "The initial playable version should include:",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R190",
+      "source_line": 286,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- One small 3D open-world map.",
+      "feature": "terrain-environment",
+      "phases": [
+        1
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R191",
+      "source_line": 287,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- 2–10 simultaneous players.",
+      "feature": "multiplayer-sync",
+      "phases": [
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R192",
+      "source_line": 288,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Third-person character movement.",
+      "feature": "movement-camera",
+      "phases": [
+        1,
+        2,
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R193",
+      "source_line": 289,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Multiplayer room creation and joining.",
+      "feature": "private-rooms-lobbies",
+      "phases": [
+        2,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R194",
+      "source_line": 290,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Basic item collection and inventory.",
+      "feature": "inventory-storage",
+      "phases": [
+        3
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R195",
+      "source_line": 291,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- One dedicated 1v1 fighting arena.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R196",
+      "source_line": 292,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Punch, kick, block, dodge, and basic combos.",
+      "feature": "fighting-mechanics",
+      "phases": [
+        4
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R197",
+      "source_line": 293,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Fight teleportation and winner detection.",
+      "feature": "duel-transfer",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R198",
+      "source_line": 294,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Public respawn and private elimination.",
+      "feature": "survival-lifecycle",
+      "phases": [
+        4,
+        5
+      ],
+      "related_features": [
+        "results-rewards"
+      ]
+    },
+    {
+      "id": "R199",
+      "source_line": 295,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "- Basic login, lobby, and game HUD.",
+      "feature": "launch-auth-dashboard",
+      "phases": [
+        1,
+        2,
+        4,
+        5
+      ],
+      "related_features": [
+        "private-rooms-lobbies",
+        "combat-presentation"
+      ]
+    },
+    {
+      "id": "R200",
+      "source_line": 297,
+      "section": "10. Minimum Viable Product (MVP)",
+      "text": "After validating the MVP, expand gradually toward larger worlds, additional combat abilities, private survival matches with up to 100 players, and more complex progression.",
+      "feature": "progression-skills",
+      "phases": [
+        6,
+        7
+      ],
+      "related_features": []
+    },
+    {
+      "id": "R201",
+      "source_line": 301,
+      "section": "11. Final Project Vision",
+      "text": "**Clash & Conquer** aims to combine the freedom of Minecraft-style exploration, the tension of PUBG-inspired survival, the skill-based combat of Tekken-style fighting games, and the fantasy progression of Isekai anime into one accessible browser game.",
+      "feature": "public-worlds",
+      "phases": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "terrain-environment",
+        "inventory-storage",
+        "fighting-mechanics",
+        "survival-lifecycle",
+        "elemental-abilities",
+        "progression-skills"
+      ]
+    },
+    {
+      "id": "R202",
+      "source_line": 303,
+      "section": "11. Final Project Vision",
+      "text": "Its defining feature is the seamless transition between a shared multiplayer open world and a competitive one-on-one fighting arena, creating a game where players explore, collect, survive, and conquer.",
+      "feature": "duel-transfer",
+      "phases": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "related_features": [
+        "public-worlds",
+        "gathering-loot",
+        "equipment-loadouts",
+        "fighting-mechanics",
+        "survival-lifecycle"
+      ]
+    }
+  ]
+}

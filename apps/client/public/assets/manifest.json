@@ -1,0 +1,24 @@
+{
+  "version": "greenvalley-1.0.0",
+  "assets": [
+    {
+      "id": "wayfarer-v1",
+      "url": "/assets/wayfarer-v1.glb",
+      "sha256": "c81c52a8658203cdd8cdcbb250f6b840b26833db5ca444888cdeff7d1dc174cc",
+      "bytes": 93836,
+      "source": "scripts/create-character.mjs",
+      "rights": "Original project-created geometry and hierarchical animation",
+      "clips": [
+        "Idle",
+        "Walk",
+        "Run",
+        "Jump",
+        "Dodge"
+      ]
+    }
+  ],
+  "referenceArt": {
+    "source": "User-supplied reference folder",
+    "usage": "Menu artwork and visual direction; supplied rights are not independently verified"
+  }
+}

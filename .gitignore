@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+
+# Build and generated outputs
+dist/
+build/
+apps/server/generated/
+*.tsbuildinfo
+
+# Environment configurations
+.env
+.env.*
+!.env.example
+
+# AI agents & assistants
+.agents/
+.claude/
+.windsurf/
+.cursor/
+.gemini/
+skills-lock.json
+
+# Local and temporary tooling outputs
+.local/
+output/
+.playwright-cli/
+playwright-report/
+test-results/
+coverage/
+temp/
+tmp/
+
+# Reference assets and scripts
+reference/
+scripts/
+
+# Logs and system files
+*.log
+.DS_Store
+Thumbs.db
+
+# IDEs
+.vscode/
+.idea/

@@ -1,0 +1,137 @@
+import { MOVE, SPAWN, movementVector, type GameInput } from "./index.ts";
+
+export const WORLD_HZ = 30;
+export const WORLD_DT = 1 / WORLD_HZ;
+export type MotionAnimation = "Idle" | "Walk" | "Run" | "Jump" | "Dodge";
+export interface MotionState {
+  x: number;
+  y: number;
+  z: number;
+  vertical: number;
+  stamina: number;
+  grounded: boolean;
+  tick: number;
+  spentTick: number;
+  jumpHeld: boolean;
+  dodgeHeld: boolean;
+  dodgeUntil: number;
+  dodgeReady: number;
+  dodgeX: number;
+  dodgeZ: number;
+  exhausted: boolean;
+  facing: number;
+  animation: MotionAnimation;
+}
+export interface MovementCollision {
+  x: number;
+  y: number;
+  z: number;
+  grounded: boolean;
+}
+export const NEUTRAL_INPUT: GameInput = {
+  forward: 0,
+  right: 0,
+  yaw: Math.PI,
+  sprint: false,
+  jump: false,
+  dodge: false,
+  walk: false,
+};
+export function initialMotion(
+  position: { x: number; y: number; z: number } = {
+    x: SPAWN[0],
+    y: SPAWN[1],
+    z: SPAWN[2],
+  },
+): MotionState {
+  return {
+    ...position,
+    vertical: 0,
+    stamina: 100,
+    grounded: false,
+    tick: 0,
+    spentTick: 0,
+    jumpHeld: false,
+    dodgeHeld: false,
+    dodgeUntil: 0,
+    dodgeReady: 0,
+    dodgeX: 0,
+    dodgeZ: -1,
+    exhausted: false,
+    facing: Math.PI,
+    animation: "Idle",
+  };
+}
+/** Fixed-step movement only. The caller supplies the real Rapier collision query. */
+export function stepMotion(
+  previous: MotionState,
+  input: GameInput,
+  collide: (desired: { x: number; y: number; z: number }) => MovementCollision,
+): MotionState {
+  const s = { ...previous, tick: previous.tick + 1 },
+    dt = WORLD_DT;
+  const moving = input.forward !== 0 || input.right !== 0;
+  const sprint =
+    input.sprint && !input.walk && moving && !s.exhausted && s.stamina > 0;
+  let velocity = movementVector({ ...input, sprint }, s.stamina);
+  if (sprint) {
+    s.stamina = Math.max(0, s.stamina - 14 * dt);
+    s.spentTick = s.tick;
+    if (s.stamina === 0) s.exhausted = true;
+  }
+  if (!input.sprint && s.stamina >= 20) s.exhausted = false;
+  if (input.jump && !s.jumpHeld && s.grounded) {
+    s.vertical = MOVE.jump;
+    s.grounded = false;
+  }
+  s.jumpHeld = input.jump;
+  if (
+    input.dodge &&
+    !s.dodgeHeld &&
+    s.grounded &&
+    s.stamina >= 20 &&
+    s.tick >= s.dodgeReady
+  ) {
+    const length = Math.hypot(velocity.x, velocity.z);
+    s.dodgeX = length ? velocity.x / length : Math.sin(input.yaw);
+    s.dodgeZ = length ? velocity.z / length : Math.cos(input.yaw);
+    s.dodgeUntil = s.tick + Math.ceil(0.32 * WORLD_HZ);
+    s.dodgeReady = s.tick + Math.ceil(0.9 * WORLD_HZ);
+    s.stamina -= 20;
+    s.spentTick = s.tick;
+  }
+  s.dodgeHeld = input.dodge;
+  const dodging = s.tick < s.dodgeUntil;
+  if (dodging)
+    velocity = { x: s.dodgeX * MOVE.dodge, z: s.dodgeZ * MOVE.dodge };
+  if (!sprint && !dodging && s.tick - s.spentTick > WORLD_HZ)
+    s.stamina = Math.min(100, s.stamina + 10 * dt);
+  s.vertical = Math.max(-25, s.vertical + MOVE.gravity * dt);
+  const result = collide({
+    x: velocity.x * dt,
+    y: s.vertical * dt,
+    z: velocity.z * dt,
+  });
+  s.x = Math.max(-MOVE.bounds, Math.min(MOVE.bounds, s.x + result.x));
+  s.y += result.y;
+  s.z = Math.max(-MOVE.bounds, Math.min(MOVE.bounds, s.z + result.z));
+  s.grounded = result.grounded;
+  if (s.grounded && s.vertical < 0) s.vertical = -0.1;
+  if (s.y < -8) {
+    s.x = SPAWN[0];
+    s.y = SPAWN[1];
+    s.z = SPAWN[2];
+    s.vertical = 0;
+  }
+  if (moving || dodging) s.facing = Math.atan2(velocity.x, velocity.z);
+  s.animation = dodging
+    ? "Dodge"
+    : !s.grounded
+      ? "Jump"
+      : moving
+        ? input.walk
+          ? "Walk"
+          : "Run"
+        : "Idle";
+  return s;
+}

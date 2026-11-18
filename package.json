@@ -1,0 +1,50 @@
+{
+  "name": "clash-and-conquer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start:server": "node scripts/start-server.mjs",
+    "db:verify": "node scripts/verify-migration.mjs",
+    "setup": "node scripts/tasks.mjs setup",
+    "dev": "node scripts/dev.mjs",
+    "dev:client": "npm run dev -w @clash/client",
+    "dev:server": "node --env-file=.env --import tsx apps/server/src/index.ts",
+    "db:start": "node scripts/database.mjs",
+    "db:stop": "node scripts/database.mjs stop",
+    "db:migrate": "node node_modules/prisma/build/index.js migrate deploy",
+    "db:generate": "node node_modules/prisma/build/index.js generate",
+    "typecheck": "node scripts/tasks.mjs typecheck",
+    "lint": "node node_modules/eslint/bin/eslint.js apps packages --max-warnings 0",
+    "build": "node scripts/tasks.mjs build",
+    "test": "node scripts/tasks.mjs test",
+    "check": "node scripts/tasks.mjs check"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "0.18.10",
+    "@types/node": "22.19.3",
+    "@types/pg": "8.15.6",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@types/three": "0.183.1",
+    "eslint": "10.14.0",
+    "prisma": "7.10.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2"
+  },
+  "overrides": {
+    "minimatch": "11.0.1"
+  },
+  "dependencies": {
+    "dotenv": "17.2.3",
+    "pg": "8.16.3"
+  }
+}

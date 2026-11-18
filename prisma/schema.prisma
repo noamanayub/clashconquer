@@ -1,0 +1,91 @@
+generator client {
+  provider = "prisma-client"
+  output = "../apps/server/generated/prisma"
+  moduleFormat = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id String @id @default(uuid()) @db.Uuid
+  email String @unique
+  username String @unique
+  passwordHash String
+  createdAt DateTime @default(now())
+  profile Profile?
+  sessions AuthSession[]
+  worldSave WorldSave?
+  ownedRooms RoomConfig[]
+  sentRequests FriendRequest[] @relation("sentRequests")
+  receivedRequests FriendRequest[] @relation("receivedRequests")
+  friendshipsA Friendship[] @relation("friendshipsA")
+  friendshipsB Friendship[] @relation("friendshipsB")
+}
+
+model Profile {
+  userId String @id @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appearance Json
+  preferences Json
+  appearanceRevision Int @default(0)
+  preferencesRevision Int @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model AuthSession {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshHash String @unique
+  csrfHash String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId])
+}
+
+model WorldSave {
+ userId String @id @db.Uuid
+ user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+ position Json
+ contentVersion String
+ generation String
+ updatedAt DateTime @updatedAt
+}
+
+model RoomConfig {
+ id String @id
+ ownerId String @db.Uuid
+ owner User @relation(fields:[ownerId],references:[id],onDelete:Cascade)
+ codeHash String @unique
+ name String
+ capacity Int
+ encounter String
+ zoneEnabled Boolean @default(false)
+ revision Int @default(0)
+ status String @default("lobby")
+ createdAt DateTime @default(now())
+}
+
+model FriendRequest {
+ id String @id @default(uuid()) @db.Uuid
+ pairKey String @unique
+ requesterId String @db.Uuid
+ recipientId String @db.Uuid
+ requester User @relation("sentRequests",fields:[requesterId],references:[id],onDelete:Cascade)
+ recipient User @relation("receivedRequests",fields:[recipientId],references:[id],onDelete:Cascade)
+ createdAt DateTime @default(now())
+}
+
+model Friendship {
+ id String @id @default(uuid()) @db.Uuid
+ pairKey String @unique
+ userAId String @db.Uuid
+ userBId String @db.Uuid
+ userA User @relation("friendshipsA",fields:[userAId],references:[id],onDelete:Cascade)
+ userB User @relation("friendshipsB",fields:[userBId],references:[id],onDelete:Cascade)
+ createdAt DateTime @default(now())
+}

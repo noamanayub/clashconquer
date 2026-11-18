@@ -1,0 +1,24 @@
+CREATE TABLE "WorldSave" (
+ "userId" UUID PRIMARY KEY REFERENCES "User"("id") ON DELETE CASCADE,
+ "position" JSONB NOT NULL, "contentVersion" TEXT NOT NULL, "generation" TEXT NOT NULL, "updatedAt" TIMESTAMP(3) NOT NULL
+);
+CREATE TABLE "RoomConfig" (
+ "id" TEXT PRIMARY KEY, "ownerId" UUID NOT NULL REFERENCES "User"("id") ON DELETE CASCADE,
+ "codeHash" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "capacity" INTEGER NOT NULL CHECK("capacity" BETWEEN 2 AND 10),
+ "encounter" TEXT NOT NULL CHECK("encounter" IN ('automatic','accepted')), "zoneEnabled" BOOLEAN NOT NULL DEFAULT false,
+ "revision" INTEGER NOT NULL DEFAULT 0, "status" TEXT NOT NULL DEFAULT 'lobby', "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE "FriendRequest" (
+ "id" UUID PRIMARY KEY, "pairKey" TEXT NOT NULL UNIQUE,
+ "requesterId" UUID NOT NULL REFERENCES "User"("id") ON DELETE CASCADE,
+ "recipientId" UUID NOT NULL REFERENCES "User"("id") ON DELETE CASCADE,
+ "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CHECK("requesterId" <> "recipientId")
+);
+CREATE TABLE "Friendship" (
+ "id" UUID PRIMARY KEY, "pairKey" TEXT NOT NULL UNIQUE,
+ "userAId" UUID NOT NULL REFERENCES "User"("id") ON DELETE CASCADE,
+ "userBId" UUID NOT NULL REFERENCES "User"("id") ON DELETE CASCADE,
+ "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CHECK("userAId" <> "userBId")
+);

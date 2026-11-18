@@ -1,0 +1,402 @@
+import { z } from "zod";
+import { BUILDINGS, buildingObstacles, toWorld } from "./buildings.ts";
+
+export const CONTENT_VERSION = "greenvalley-1.0.0";
+export const PROTOCOL_VERSION = 2;
+export const appearanceSchema = z
+  .object({
+    cape: z.enum(["crimson", "forest", "azure"]),
+    hair: z.enum(["ember", "onyx", "silver"]),
+    skin: z.enum(["sunlit", "umber", "porcelain"]),
+  })
+  .strict();
+export type Appearance = z.infer<typeof appearanceSchema>;
+export const DEFAULT_APPEARANCE: Appearance = {
+  cape: "crimson",
+  hair: "ember",
+  skin: "sunlit",
+};
+export const CAPE_COLORS = {
+  crimson: "#9f3029",
+  forest: "#355d43",
+  azure: "#335c91",
+};
+export const HAIR_COLORS = {
+  ember: "#473021",
+  onyx: "#1e2025",
+  silver: "#bec3c9",
+};
+export const SKIN_COLORS = {
+  sunlit: "#d7a279",
+  umber: "#805139",
+  porcelain: "#e8c9ad",
+};
+
+const key = z
+  .string()
+  .regex(
+    /^(Key[A-Z]|Digit[0-9]|Space|ShiftLeft|AltLeft|ControlLeft|Arrow(Up|Down|Left|Right))$/,
+  );
+export const bindingsSchema = z
+  .object({
+    forward: key,
+    backward: key,
+    left: key,
+    right: key,
+    sprint: key,
+    jump: key,
+    dodge: key,
+    walk: key.default("ControlLeft"),
+  })
+  .strict()
+  .refine(
+    (value) => new Set(Object.values(value)).size === Object.keys(value).length,
+    { message: "Each action needs its own key." },
+  );
+export const preferencesSchema = z
+  .object({
+    volume: z.number().int().min(0).max(100),
+    quality: z.enum(["low", "medium", "high"]),
+    reducedMotion: z.boolean(),
+    sensitivity: z.number().min(0.2).max(2),
+    bindings: bindingsSchema,
+  })
+  .strict();
+export type Preferences = z.infer<typeof preferencesSchema>;
+export const DEFAULT_PREFERENCES: Preferences = {
+  volume: 60,
+  quality: "medium",
+  reducedMotion: false,
+  sensitivity: 1,
+  bindings: {
+    forward: "KeyW",
+    backward: "KeyS",
+    left: "KeyD",
+    right: "KeyA",
+    sprint: "ShiftLeft",
+    jump: "Space",
+    dodge: "AltLeft",
+    walk: "ControlLeft",
+  },
+};
+
+export const loginSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().email().max(254),
+    password: z.string().min(1).max(128),
+  })
+  .strict();
+export const registerSchema = loginSchema.extend({
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(3)
+    .max(20)
+    .regex(
+      /^[a-z][a-z0-9_]*$/,
+      "Use letters, numbers and underscores; start with a letter.",
+    ),
+  password: z.string().min(10).max(128),
+});
+export const appearanceUpdateSchema = z
+  .object({
+    expectedRevision: z.number().int().nonnegative(),
+    appearance: appearanceSchema,
+  })
+  .strict();
+export const preferencesUpdateSchema = z
+  .object({
+    expectedRevision: z.number().int().nonnegative(),
+    preferences: preferencesSchema,
+  })
+  .strict();
+export interface PlayerProfile {
+  id: string;
+  username: string;
+  email: string;
+  createdAt: string;
+  appearance: Appearance;
+  preferences: Preferences;
+  appearanceRevision: number;
+  preferencesRevision: number;
+}
+export interface ApiEnvelope<T> {
+  data: T;
+  requestId: string;
+}
+export interface GameInput {
+  walk?: boolean;
+  doors?: number; // bitmask of doors the player has open
+  forward: number;
+  right: number;
+  sprint: boolean;
+  jump: boolean;
+  dodge: boolean;
+  yaw: number;
+}
+export const MOVE = {
+  walk: 3.6,
+  run: 5,
+  sprint: 8,
+  dodge: 12,
+  jump: 6.8,
+  gravity: -20,
+  bounds: 68,
+  maxStamina: 100,
+};
+export function movementVector(input: GameInput, stamina: number) {
+  const length = Math.hypot(input.forward, input.right) || 1;
+  const forward = input.forward / Math.max(1, length);
+  const right = input.right / Math.max(1, length);
+  const speed = input.walk
+    ? MOVE.walk
+    : input.sprint && stamina > 0
+      ? MOVE.sprint
+      : MOVE.run;
+  return {
+    x: (Math.sin(input.yaw) * forward - Math.cos(input.yaw) * right) * speed,
+    z: (Math.cos(input.yaw) * forward + Math.sin(input.yaw) * right) * speed,
+  };
+}
+
+export interface Obstacle {
+  id: string;
+  position: [number, number, number];
+  size: [number, number, number];
+}
+export * from "./buildings.ts";
+// world-space bounding box of each building (used to keep grass / props / trees clear of them)
+export const HOUSES = BUILDINGS.map((d) => {
+  const c = [
+      [d.foot.x0, d.foot.z0],
+      [d.foot.x1, d.foot.z1],
+    ].map(([x, z]) => toWorld(d, { x, z, y: 0, w: 0, h: 0, d: 0 })),
+    x0 = Math.min(c[0].x, c[1].x),
+    x1 = Math.max(c[0].x, c[1].x),
+    z0 = Math.min(c[0].z, c[1].z),
+    z1 = Math.max(c[0].z, c[1].z);
+  return {
+    id: d.id,
+    x: (x0 + x1) / 2,
+    z: (z0 + z1) / 2,
+    width: x1 - x0,
+    depth: z1 - z0,
+    height: d.floors * d.floorH,
+  };
+});
+export const ROCKS = [
+  [-7, 1, 13, 1.4],
+  [12, 1, 14, 1.8],
+  [-22, 1, 9, 2],
+  [20, 1, -21, 2.6],
+  [-9, 0.6, -13, 1.3],
+  [6, 0.5, -19, 1.1],
+  [-28, 1, -30, 3],
+  [30, 1, 4, 3],
+] as const;
+export const TREES = [
+  [-20, 6, 1.3],
+  [-24, -6, 1.4],
+  [-9, -17, 1.1],
+  [10, -23, 1.2],
+  [21, -13, 1.5],
+  [19, 8, 1.2],
+  [25, 18, 1.4],
+  [-20, 20, 1.5],
+  [-30, 24, 1.2],
+  [31, -29, 1.7],
+  [-28, -23, 1.3],
+  [8, 23, 1.1],
+] as const;
+// ---- decor: positions shared by the client meshes and the colliders ----
+export const DECOR = {
+  campfire: [9, 5],
+  crates: [
+    [11, 6.4],
+    [-5.6, -12],
+  ],
+  stalls: [
+    [18, 1, -Math.PI / 2],
+    [-8, -10, Math.PI / 2],
+  ],
+  lanternX: [-3, 3],
+  lanternZ: [28, 18, 8, -2, -12, -20],
+  crystals: [
+    [23, -22],
+    [-27, -27],
+    [-21, 15],
+  ],
+  waterfall: [-34, -60],
+  windmill: [26, -39],
+  sign: [-5, 7],
+} as const;
+const hash = (n: number) => {
+  const s = Math.sin(n * 12.9898) * 43758.5453;
+  return s - Math.floor(s);
+};
+const at = (x: number, z: number, yaw: number, boxes: number[][], id: string) =>
+  boxes.map((b, i) => {
+    const w = toWorld({ x, z, yaw } as never, { x: b[0], y: b[1], z: b[2], w: b[3], h: b[4], d: b[5] });
+    return {
+      id: `${id}-${i}`,
+      position: [w.x, w.y, w.z] as [number, number, number],
+      size: [w.w, w.h, w.d] as [number, number, number],
+    };
+  });
+export const CRATE_BOXES = [
+  [0, 0.45, 0, 0.9, 0.9, 0.9],
+  [1, 0.4, 0.2, 0.8, 0.8, 0.8],
+  [0.4, 1.25, 0.1, 0.7, 0.7, 0.7],
+];
+export const STALL_BOXES = [
+  [0, 0.55, 0.7, 3.2, 1.1, 0.9],
+  [-1.7, 1.2, -1, 0.16, 2.4, 0.16],
+  [1.7, 1.2, -1, 0.16, 2.4, 0.16],
+  [-1.7, 1.2, 1, 0.16, 2.4, 0.16],
+  [1.7, 1.2, 1, 0.16, 2.4, 0.16],
+];
+export const WATERFALL_BOXES = [
+  [0, 5, 0, 16, 10, 6],
+  [-9, 3, 1, 6, 6, 5],
+  [9, 3.5, 1, 6, 7, 5],
+  [-4, 10.4, -1, 9, 2.4, 4],
+];
+// ---- farm east of the village: crop fields, fences, hay, well, silo (barn is a Building) ----
+export const FARM = {
+  fields: [
+    { id: "wheat", crop: "wheat", x0: 34, x1: 48, z0: -10, z1: 4 },
+    { id: "corn", crop: "corn", x0: 34, x1: 48, z0: 8, z1: 22 },
+    { id: "cabbage", crop: "cabbage", x0: 34, x1: 48, z0: 26, z1: 40 },
+    { id: "pumpkin", crop: "pumpkin", x0: 51, x1: 65, z0: 18, z1: 32 },
+  ],
+  hay: [
+    [53, -3],
+    [55.2, -3.4],
+    [54, -5.2],
+  ],
+  scarecrows: [
+    [41, -3],
+    [41, 15],
+    [41, 33],
+    [58, 25],
+  ],
+  well: [49.5, 14],
+  silo: [60, -3.5],
+} as const;
+/** fence runs (axis aligned); each field has gaps in its north and south sides so you can walk in */
+export const FENCES = FARM.fields.flatMap((f) => {
+  const xm = (f.x0 + f.x1) / 2,
+    g = 1.4;
+  return [
+    { x0: f.x0, x1: xm - g, z0: f.z0, z1: f.z0 },
+    { x0: xm + g, x1: f.x1, z0: f.z0, z1: f.z0 },
+    { x0: f.x0, x1: xm - g, z0: f.z1, z1: f.z1 },
+    { x0: xm + g, x1: f.x1, z0: f.z1, z1: f.z1 },
+    { x0: f.x0, x1: f.x0, z0: f.z0, z1: f.z1 },
+    { x0: f.x1, x1: f.x1, z0: f.z0, z1: f.z1 },
+  ];
+});
+const FARM_OBSTACLES: Obstacle[] = [
+  ...FENCES.map((s, i) => ({
+    id: `fence-${i}`,
+    position: [(s.x0 + s.x1) / 2, 0.55, (s.z0 + s.z1) / 2] as [number, number, number],
+    size: [Math.max(0.12, s.x1 - s.x0), 1.1, Math.max(0.12, s.z1 - s.z0)] as [number, number, number],
+  })),
+  ...FARM.hay.flatMap((h, i) => at(h[0], h[1], 0, [[0, 0.5, 0, 1.6, 1, 1.2]], `hay${i}`)),
+  ...FARM.scarecrows.flatMap((s, i) => at(s[0], s[1], 0, [[0, 1, 0, 0.4, 2, 0.4]], `scarecrow${i}`)),
+  ...at(FARM.well[0], FARM.well[1], 0, [[0, 0.6, 0, 2, 1.2, 2]], "well"),
+  ...at(FARM.silo[0], FARM.silo[1], 0, [[0, 4.5, 0, 4.4, 9, 4.4]], "silo"),
+];
+const isClear = (x: number, z: number, margin: number) =>
+  !FARM.fields.some((f) => x > f.x0 - 3 && x < f.x1 + 3 && z > f.z0 - 3 && z < f.z1 + 3) &&
+  Math.abs(x) > 3.4 &&
+  !HOUSES.some((h) => Math.abs(x - h.x) < h.width / 2 + margin && Math.abs(z - h.z) < h.depth / 2 + margin) &&
+  !ROCKS.some((r) => Math.hypot(x - r[0], z - r[2]) < r[3] + margin) &&
+  !TREES.some((r) => Math.hypot(x - r[0], z - r[1]) < 1.5 + margin) &&
+  !DECOR.stalls.some((s) => Math.hypot(x - s[0], z - s[1]) < 3 + margin) &&
+  !DECOR.crates.some((c) => Math.hypot(x - c[0], z - c[1]) < 2.5 + margin) &&
+  !DECOR.crystals.some((c) => Math.hypot(x - c[0], z - c[1]) < 2 + margin) &&
+  Math.hypot(x - DECOR.campfire[0], z - DECOR.campfire[1]) > 2.5 + margin;
+/** low mossy stone slabs; short enough to hop onto (auto-step / jump) */
+export const SLABS = Array.from({ length: 34 }, (_, i) => {
+  const x = (hash(i + 300) - 0.5) * 90,
+    z = -20 + hash(i + 400) * 62,
+    w = 0.8 + hash(i + 5) * 1.4;
+  return { x, z, w, h: 0.3 + hash(i + 6) * 0.45 };
+}).filter((s) => isClear(s.x, s.z, 1.5));
+export const OBSTACLES: Obstacle[] = [
+  ...BUILDINGS.flatMap((d) => buildingObstacles(d)),
+  ...ROCKS.map((r, i) => ({
+    id: `rock-${i}`,
+    position: [r[0], r[1] * 0.6, r[2]] as [number, number, number],
+    size: [r[3] * 1.5, r[3] * 1.6, r[3] * 1.5] as [number, number, number],
+  })),
+  ...TREES.map((t, i) => ({
+    id: `tree-${i}`,
+    position: [t[0], 2, t[1]] as [number, number, number],
+    size: [0.75, 4, 0.75] as [number, number, number],
+  })),
+  ...SLABS.map((s, i) => ({
+    id: `slab-${i}`,
+    position: [s.x, s.h / 2, s.z] as [number, number, number],
+    size: [s.w, s.h, s.w * 0.8] as [number, number, number],
+  })),
+  ...at(DECOR.campfire[0], DECOR.campfire[1], 0, [[0, 0.3, 0, 1.8, 0.6, 1.8]], "campfire"),
+  ...DECOR.crates.flatMap((c, i) => at(c[0], c[1], 0, CRATE_BOXES, `crates${i}`)),
+  ...DECOR.stalls.flatMap((s, i) => at(s[0], s[1], s[2], STALL_BOXES, `stall${i}`)),
+  ...DECOR.lanternZ.flatMap((z) =>
+    DECOR.lanternX.flatMap((x) => at(x, z, 0, [[0, 1.4, 0, 0.2, 2.8, 0.2]], `lantern${x}_${z}`)),
+  ),
+  ...DECOR.crystals.flatMap((c, i) => at(c[0], c[1], 0, [[0, 0.8, 0, 1.4, 1.6, 1.4]], `crystal${i}`)),
+  ...at(DECOR.waterfall[0], DECOR.waterfall[1], 0, WATERFALL_BOXES, "cliff"),
+  ...at(DECOR.windmill[0], DECOR.windmill[1], 0, [[0, 3.5, 0, 4.6, 7, 4.6]], "windmill"),
+  ...at(DECOR.sign[0], DECOR.sign[1], 0, [[0, 1, 0, 0.3, 2, 0.3]], "sign"),
+  ...FARM_OBSTACLES,
+];
+export const SPAWN: [number, number, number] = [0, 1.1, 12];
+export const MAP_COLLIDERS: Obstacle[] = [
+  { id: "south-ground", position: [0, -0.5, 24], size: [144, 1, 96] },
+  { id: "north-ground", position: [0, -0.5, -53], size: [144, 1, 38] },
+  { id: "riverbed", position: [0, -1.2, -29], size: [144, 1, 10] },
+  // two shallow steps on each bank so you can walk out of the river
+  { id: "bank-south", position: [0, -0.525, -24.8], size: [144, 0.35, 1.6] },
+  { id: "bank-north", position: [0, -0.525, -33.2], size: [144, 0.35, 1.6] },
+  { id: "bridge-deck", position: [0, 0.08, -29], size: [5.2, 0.45, 10.4] },
+  { id: "bridge-west-rail", position: [-2.4, 0.8, -29], size: [0.32, 1, 10] },
+  { id: "bridge-east-rail", position: [2.4, 0.8, -29], size: [0.32, 1, 10] },
+  { id: "crystal-platform", position: [0, 0.3, -44], size: [4, 0.8, 4] },
+  ...OBSTACLES,
+];
+export const MANIFEST = {
+  version: CONTENT_VERSION,
+  protocolVersion: PROTOCOL_VERSION,
+  phase: 2,
+  map: {
+    id: "greenvalley",
+    name: "Greenvalley",
+    collisionVersion: "greenvalley-collision-v1",
+    bounds: MOVE.bounds,
+    spawn: SPAWN,
+    obstacles: OBSTACLES,
+    colliders: MAP_COLLIDERS,
+  },
+  character: {
+    id: "wayfarer-v1",
+    model: "/assets/wayfarer-v1.glb",
+    license: "Original project asset",
+    rig: "hierarchical-rigid-mesh-v1",
+    clips: ["Idle", "Walk", "Run", "Jump", "Dodge"],
+  },
+  cosmetics: {
+    capes: Object.keys(CAPE_COLORS),
+    hair: Object.keys(HAIR_COLORS),
+    skin: Object.keys(SKIN_COLORS),
+  },
+  capabilities: {
+    localExploration: false,
+    multiplayer: true,
+    inventory: false,
+    combat: false,
+  },
+} as const;

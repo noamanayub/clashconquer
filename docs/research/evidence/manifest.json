@@ -1,0 +1,42 @@
+{
+  "date_local": "2026-11-12",
+  "timezone": "Asia/Karachi",
+  "method": "Playwright visible-browser screenshots; not REA evidence",
+  "files": [
+    {
+      "file": "suroi-join-error.png",
+      "sha256": "188831d7086b3eebf67bc931d87ba5fac0736f8dd68f8a1559a4d794651d517d",
+      "captured_utc": "2026-11-12T13-29-53-340Z"
+    },
+    {
+      "file": "dojo-menu.png",
+      "sha256": "debd87162a39b46972b5915a05cd648235f4dbdcc7ff02c3d527e09da5578c44",
+      "captured_utc": "2026-11-12T13-13-41-008Z"
+    },
+    {
+      "file": "dojo-arena.png",
+      "sha256": "5b4ae1d2b619371b957f1f47eb4c8777a57144545287161632229fe5bcc8f669",
+      "captured_utc": "2026-11-12T13-22-45-395Z"
+    },
+    {
+      "file": "nanquim-entry.png",
+      "sha256": "28f97ca731e096cedd455ae3ee6ba1758d84827e261d9ae6b03b1983f06d7e2d",
+      "captured_utc": "2026-11-12T13-24-48-261Z"
+    },
+    {
+      "file": "suroi-menu.png",
+      "sha256": "c83ea70f87125f91477cf853dd8638434a67ceb915f884c50305a1a9706a52dd",
+      "captured_utc": "2026-11-12T13-25-45-200Z"
+    },
+    {
+      "file": "tribals-entry.png",
+      "sha256": "6b692cd75151113b92dce8fc625eea203d9ec4fddca6debdcf1fac5bfdd3c4ea",
+      "captured_utc": "2026-11-12T13-26-17-941Z"
+    },
+    {
+      "file": "tribals-loading.png",
+      "sha256": "3d0a314e82a8738871edf56864c88d64f70e2c5d0e569ee4cf775419b072d47b",
+      "captured_utc": "2026-11-12T13-35-02-375Z"
+    }
+  ]
+}
