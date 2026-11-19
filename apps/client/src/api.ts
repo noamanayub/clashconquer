@@ -14,17 +14,36 @@ export const setCsrf = (value: string) => {
   csrf = value;
 };
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, {
-    ...init,
-    credentials: "same-origin",
-    signal: init.signal ?? AbortSignal.timeout(12000),
-    headers: {
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...(init.method && init.method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
-      ...init.headers,
-    },
-  });
-  const body = await response.json();
+  const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000);
+  const safe = ["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase());
+  let response: Response | undefined;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      response = await fetch(`/api/v1${path}`, {
+        ...init,
+        credentials: "same-origin",
+        signal,
+        headers: {
+          ...(init.body ? { "Content-Type": "application/json" } : {}),
+          ...(init.method && init.method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
+          ...init.headers,
+        },
+      });
+      if (!safe || ![500, 502, 503, 504].includes(response.status) || attempt === 5) break;
+      await response.body?.cancel();
+    } catch (error) {
+      if (!safe || signal.aborted || attempt === 5) throw error;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => { clearTimeout(timer); reject(signal.reason); };
+      const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, Math.min(2000, 250 * 2 ** attempt));
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    });
+  }
+  if (!response) throw new ApiError("The game server is restarting. Try again shortly.", 503, "SERVER_UNAVAILABLE");
+  const body = await response.json().catch(() => null);
+  if (!body) throw new ApiError("The game server is temporarily unavailable. Try again shortly.", response.status, "SERVER_UNAVAILABLE");
   if (!response.ok)
     throw new ApiError(
       body.error?.message ?? "Request failed.",

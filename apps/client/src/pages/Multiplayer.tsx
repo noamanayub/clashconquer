@@ -23,6 +23,7 @@ import { Header, Footer, Notice, PageHeading, Spinner } from "../components/ui";
 import { useSession } from "../session";
 import { stashAdmission, type Admission } from "../network/connection";
 import { useRealm } from "../network/use-realm";
+import { ConnectedGame } from "../game/Game";
 
 function Shell({ children }: { children: ReactNode }) {
   return (
@@ -91,7 +92,8 @@ function RoomFields({
         </select>
       </label>
       <p className="muted">
-        Shrinking zone is off. Combat and survival matches are coming soon.
+        Shrinking zone is off for initial MVP. Private survival matches use
+        fresh isolated match loadouts.
       </p>
     </fieldset>
   );
@@ -305,10 +307,18 @@ export function Lobby() {
       );
     }
   };
-  if (!lobby && view.status === "joining")
+  if (!lobby && !view.survival && view.status === "joining")
     return <Spinner label="Gathering your company…" />;
   const host = lobby?.ownerId === profile!.id,
     me = lobby?.members.find((m) => m.id === profile!.id);
+  if (
+    view.survival &&
+    (view.survival.status === "ACTIVE" ||
+      view.survival.status === "SETTLING" ||
+      view.survival.status === "FINISHED")
+  ) {
+    return <ConnectedGame realm={{ connection, view }} isOwner={!!host} />;
+  }
   return (
     <Shell>
       <PageHeading
@@ -424,15 +434,27 @@ export function Lobby() {
               </form>
               <div className="realm-summary">
                 <button
+                  type="button"
                   className="button button-primary"
-                  disabled
+                  disabled={
+                    !host ||
+                    !lobby.startAvailable ||
+                    view.status !== "connected" ||
+                    lobby.matchStatus === "COUNTDOWN"
+                  }
+                  onClick={() => connection.command("lobby.start")}
                   aria-describedby="start-help"
                 >
-                  Start survival match
+                  {lobby.matchStatus === "COUNTDOWN"
+                    ? "Starting survival match…"
+                    : "Start survival match"}
                 </button>
                 <p className="muted" id="start-help">
-                  Survival matches are coming soon. Your company can gather in
-                  this lobby today.
+                  {lobby.matchStatus === "COUNTDOWN"
+                    ? "Rules frozen. Preparing isolated match loadouts and spawns…"
+                    : lobby.startAvailable
+                      ? "All adventurers are ready! The host can launch the survival match."
+                      : "At least 2 connected adventurers must mark Ready to start a private survival match."}
                 </p>
               </div>
             </section>

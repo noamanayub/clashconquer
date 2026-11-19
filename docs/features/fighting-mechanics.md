@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 4 starter 60 Hz 2D-plane arena combat (`punch`, `kick`, `block`, `dodge`, `jump` and `punch→punch→kick` combo) implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Phase 6 elemental energy moves remain planned.
+
 ## Purpose and player flow
 
 Deliver skill-based side-view combat using authoritative move timing.

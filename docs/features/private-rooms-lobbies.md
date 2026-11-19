@@ -2,7 +2,7 @@
 
 Status: proposed implementation specification. Delivery: [Phase 2](../phases/phase-02-multiplayer.md), [Phase 5](../phases/phase-05-survival-mvp.md).
 
-Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Later delivery slices below remain planned.
+Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Phase 5 match start countdown, frozen room rules and late-join spectator routing implemented and locally validated: [scope and evidence](../implementation/phase-05.md).
 
 ## Purpose and player flow
 

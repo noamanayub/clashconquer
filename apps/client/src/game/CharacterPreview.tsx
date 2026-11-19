@@ -1,13 +1,15 @@
 import { Suspense, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { type Group } from "three";
-import type { Appearance } from "@clash/shared";
+import type { Appearance, PublicEquippedItems } from "@clash/shared";
 import Avatar from "./Avatar";
 function Turntable({
   appearance,
+  equipment,
   reducedMotion,
 }: {
   appearance: Appearance;
+  equipment?: PublicEquippedItems;
   reducedMotion: boolean;
 }) {
   const group = useRef<Group>(null);
@@ -19,15 +21,21 @@ function Turntable({
   });
   return (
     <group ref={group}>
-      <Avatar appearance={appearance} animated={!reducedMotion} />
+      <Avatar
+        appearance={appearance}
+        equipment={equipment}
+        animated={!reducedMotion}
+      />
     </group>
   );
 }
 export default function CharacterPreview({
   appearance,
+  equipment,
   reducedMotion = false,
 }: {
   appearance: Appearance;
+  equipment?: PublicEquippedItems;
   reducedMotion?: boolean;
 }) {
   return (
@@ -51,6 +59,7 @@ export default function CharacterPreview({
       <Suspense fallback={null}>
         <Turntable
           appearance={appearance}
+          equipment={equipment}
           reducedMotion={
             reducedMotion ||
             window.matchMedia("(prefers-reduced-motion: reduce)").matches

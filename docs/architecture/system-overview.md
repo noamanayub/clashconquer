@@ -1,6 +1,6 @@
 # System overview
 
-Status: foundation client/API/shared code and an isolated local database are implemented; see [Phase 1 report](../implementation/phase-01.md). Phase 2 implements single-process realtime multiplayer; see [Phase 2 report](../implementation/phase-02.md). Later gameplay and distributed deployment architecture below remains proposed. No production deployment exists. Read [gameplay decisions](../requirements/gameplay-decisions.md) first.
+Status: foundation client/API/shared code and an isolated local database are implemented; see [Phase 1 report](../implementation/phase-01.md). Phase 2 implements single-process realtime multiplayer; see [Phase 2 report](../implementation/phase-02.md). Phase 3 implements authoritative resource gathering, 24-slot inventory, equipment loadouts and world vitals; see [Phase 3 report](../implementation/phase-03.md). Later gameplay and distributed deployment architecture below remains proposed. No production deployment exists. Read [gameplay decisions](../requirements/gameplay-decisions.md) first.
 
 ## Stack and boundaries
 

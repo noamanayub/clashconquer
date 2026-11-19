@@ -2,7 +2,7 @@
 
 Status: Phase 1 slice implemented and locally validated; later slices remain planned. See [evidence and limits](../implementation/phase-01.md). Delivery: [Phase 1](../phases/phase-01-foundation.md), [Phase 2](../phases/phase-02-multiplayer.md), [Phase 3](../phases/phase-03-core-systems.md), [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 5](../phases/phase-05-survival-mvp.md), [Phase 7](../phases/phase-07-release-and-scaling.md).
 
-Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Later delivery slices below remain planned.
+Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Phase 3 inventory, equipment and vitals persistence implemented and locally validated: [scope and evidence](../implementation/phase-03.md). Phase 4 10-second arena reconnect/forfeit recovery and durable outbox outcome reconciliation implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Phase 5 private survival disconnect elimination, spectator seat persistence and match loot expiry implemented and locally validated: [scope and evidence](../implementation/phase-05.md). Later delivery slices below remain planned.
 
 ## Purpose and player flow
 

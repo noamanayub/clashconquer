@@ -1,5 +1,11 @@
 import { WORLD_HALF, HUB_ROADS, HUB_STALLS, HUB_TREES, DISTRICTS, landmarkColliders } from "./hub.ts";
 export * from "./hub.ts";
+export * from "./inventory.ts";
+export * from "./combat.ts";
+export * from "./civic.ts";
+export * from "./npc-combat.ts";
+import { ITEM_DEFINITIONS, RESOURCE_NODES } from "./inventory.ts";
+import { MOVE_FRAME_DATA } from "./combat.ts";
 import { z } from "zod";
 import { BUILDINGS, buildingObstacles, toWorld } from "./buildings.ts";
 
@@ -113,6 +119,12 @@ export const preferencesUpdateSchema = z
     preferences: preferencesSchema,
   })
   .strict();
+export interface PlayerProgression {
+  xp: number;
+  level: number;
+  skillPoints: number;
+  revision: number;
+}
 export interface PlayerProfile {
   id: string;
   username: string;
@@ -122,12 +134,16 @@ export interface PlayerProfile {
   preferences: Preferences;
   appearanceRevision: number;
   preferencesRevision: number;
+  progression?: PlayerProgression;
 }
 export interface ApiEnvelope<T> {
   data: T;
   requestId: string;
 }
+export * from "./world-combat.ts";
+export * from "./elements.ts";
 export interface GameInput {
+  block?: boolean;
   walk?: boolean;
   doors?: number; // bitmask of doors the player has open
   forward: number;
@@ -414,7 +430,7 @@ export const MAP_COLLIDERS: Obstacle[] = [
 export const MANIFEST = {
   version: CONTENT_VERSION,
   protocolVersion: PROTOCOL_VERSION,
-  phase: 2,
+  phase: 5,
   map: {
     id: "greenvalley",
     name: "Greenvalley",
@@ -423,6 +439,16 @@ export const MANIFEST = {
     spawn: SPAWN,
     obstacles: OBSTACLES,
     colliders: MAP_COLLIDERS,
+    resourceNodes: RESOURCE_NODES,
+  },
+  items: Object.values(ITEM_DEFINITIONS),
+  moves: Object.values(MOVE_FRAME_DATA),
+  arena: {
+    id: "ember-arena-v1",
+    name: "Champions' Duel Arena",
+    bounds: 7.2,
+    roundSeconds: 60,
+    suddenDeathSeconds: 15,
   },
   character: {
     id: "wayfarer-v1",
@@ -439,7 +465,7 @@ export const MANIFEST = {
   capabilities: {
     localExploration: false,
     multiplayer: true,
-    inventory: false,
-    combat: false,
+    inventory: true,
+    combat: true,
   },
 } as const;

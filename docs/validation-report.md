@@ -10,11 +10,11 @@ The validator checks required documents, internal local links, exact original-so
 
 | Check | Result |
 |---|---|
-| Markdown files | 62 present and nonempty |
+| Markdown files | 65 present and nonempty |
 | Individual feature specifications | 29 with required implementation sections |
 | Development phase specifications | 8 with frontend/backend contracts, tests and exit gates |
 | Source coverage | 202 nonblank/non-heading source rows mapped; no missing or duplicate source lines |
-| Internal links | 720 checked; no missing local targets |
+| Internal links | 764 checked; no missing local targets |
 | Original requirements | Byte-for-byte SHA-256 matches attachment digest |
 | Research screenshots | 7 verified against retained SHA-256 manifest |
 
@@ -26,4 +26,4 @@ Reviewed both specified end-to-end flows against the state machine and decision 
 
 ## Evidence boundary
 
-Only the original requirement preservation, document structure, static traceability and research captures are validated in this task. The original documentation delivery had no game code. Phase 1 is now implemented and has separate [local implementation validation](implementation/phase-01.md). Phase 2 now has separate [multiplayer runtime evidence](implementation/phase-02.md). Phase 3 onward remains unexecuted. The REA tooling failure and incomplete reference runtime coverage remain documented in [research](research/README.md).
+Only the original requirement preservation, document structure, static traceability and research captures are validated in this task. The original documentation delivery had no game code. Phase 1 is now implemented and has separate [local implementation validation](implementation/phase-01.md). Phase 2 now has separate [multiplayer runtime evidence](implementation/phase-02.md). Phase 3 now has separate [core-systems runtime evidence](implementation/phase-03.md). Phase 4 now has separate [arena-fighting runtime evidence](implementation/phase-04.md). Phase 5 now has separate [survival-mvp runtime evidence](implementation/phase-05.md). Phase 6 onward remains unexecuted. The REA tooling failure and incomplete reference runtime coverage remain documented in [research](research/README.md).

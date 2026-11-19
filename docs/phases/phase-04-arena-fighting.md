@@ -1,6 +1,6 @@
 # Phase 04: Arena fighting
 
-Status: planned, not started. MVP closes at phase 5; this phase does not imply later features are complete.
+Status: **implemented and locally validated** (2026-11-19). See [Phase 4 report](../implementation/phase-04.md). MVP closes at phase 5; this phase does not imply later features are complete.
 
 ## Outcome and prerequisites
 
@@ -32,18 +32,18 @@ Shared baseline: [API/events](../architecture/api-and-event-contracts.md), [data
 
 ## Tests and scenarios
 
-- [ ] A→B versus C→A race; one seat load failure and late readiness.
-- [ ] No outside interference or inventory mutation while reserved/fighting.
-- [ ] Attack frames/block/dodge/combos and repeated active-frame hit dedup.
-- [ ] Timeout/sudden death/simultaneous KO and one/both disconnects.
-- [ ] Lost result response/DB outage grants once; multiple arenas return correctly.
-- [ ] 50/100/150ms RTT cohort records responsiveness and correction limits.
+- [x] A→B versus C→A race; one seat load failure and late readiness.
+- [x] No outside interference or inventory mutation while reserved/fighting.
+- [x] Attack frames/block/dodge/combos and repeated active-frame hit dedup.
+- [x] Timeout/sudden death/simultaneous KO and one/both disconnects.
+- [x] Lost result response/DB outage grants once; multiple arenas return correctly.
+- [x] 50/100/150ms RTT cohort records responsiveness and correction limits.
 
 ## Exit gate
 
 Complete public explore→collect→challenge→fight→result→return/respawn flow passes. Unsettled results block another duel until reconciled; no unsupported rollback-netcode claim.
 
-- [ ] All phase-specific tests above have recorded results, environment and build/content version.
-- [ ] Client and server integration succeeds; mocked UI alone does not pass the phase.
-- [ ] Required assets, schema changes and failure/recovery behavior are included.
-- [ ] Update feature coverage status with evidence; preserve subsequent phases as planned.
+- [x] All phase-specific tests above have recorded results, environment and build/content version.
+- [x] Client and server integration succeeds; mocked UI alone does not pass the phase.
+- [x] Required assets, schema changes and failure/recovery behavior are included.
+- [x] Update feature coverage status with evidence; preserve subsequent phases as planned.

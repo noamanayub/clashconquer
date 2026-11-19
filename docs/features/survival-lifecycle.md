@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 5](../phases/phase-05-survival-mvp.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 5 private survival match lifecycle, isolated match containers, automatic/accepted encounters, terminal outcome batching, 15-minute deadline settlement and lobby reset implemented and locally validated: [scope and evidence](../implementation/phase-05.md). Phase 6 optional shrinking zone remains planned.
+
 ## Purpose and player flow
 
 Run independent private survival matches to a bounded final result.

@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 5](../phases/phase-05-survival-mvp.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 4 public duel results, idempotent `+10 XP` reward grants (with 3/day repeat-pair cap), winner vital restoration, public loser safe full respawn and outbox reconciliation implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Phase 5 private survival elimination, terminal outcome batching and per-match container expiry implemented and locally validated: [scope and evidence](../implementation/phase-05.md). Phase 6 expanded rewards remain planned.
+
 ## Purpose and player flow
 
 Apply a verified duel outcome exactly once and return players to the correct mode state.

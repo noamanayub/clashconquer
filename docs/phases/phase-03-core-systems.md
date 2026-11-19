@@ -1,6 +1,6 @@
 # Phase 03: Core systems
 
-Status: planned, not started. MVP closes at phase 5; this phase does not imply later features are complete.
+Status: implemented and validated locally. See [implementation and evidence](../implementation/phase-03.md). MVP closes at phase 5; this phase does not imply later features are complete.
 
 ## Outcome and prerequisites
 
@@ -32,17 +32,17 @@ Shared baseline: [API/events](../architecture/api-and-event-contracts.md), [data
 
 ## Tests and scenarios
 
-- [ ] Two clients collect one node; lost ACK replay grants once.
-- [ ] Stack/split/equip preserves quantity and ownership.
-- [ ] Failed/full/stale operation makes no partial changes.
-- [ ] Another account/private scope cannot access saved public gear.
-- [ ] Item and vital state survives refresh and safe leave.
+- [x] Two clients collect one node; lost ACK replay grants once.
+- [x] Stack/split/equip preserves quantity and ownership.
+- [x] Failed/full/stale operation makes no partial changes.
+- [x] Another account/private scope cannot access saved public gear.
+- [x] Item and vital state survives refresh and safe leave.
 
 ## Exit gate
 
 Inventory and gathering are playable and transaction tests pass. Crafting/full rarity catalog remain phase 6; no arena combat claim yet.
 
-- [ ] All phase-specific tests above have recorded results, environment and build/content version.
-- [ ] Client and server integration succeeds; mocked UI alone does not pass the phase.
-- [ ] Required assets, schema changes and failure/recovery behavior are included.
-- [ ] Update feature coverage status with evidence; preserve subsequent phases as planned.
+- [x] All phase-specific tests above have recorded results, environment and build/content version.
+- [x] Client and server integration succeeds; mocked UI alone does not pass the phase.
+- [x] Required assets, schema changes and failure/recovery behavior are included.
+- [x] Update feature coverage status with evidence; preserve subsequent phases as planned.

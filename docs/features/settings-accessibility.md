@@ -2,6 +2,8 @@
 
 Status: Phase 1 slice implemented and locally validated; later slices remain planned. See [evidence and limits](../implementation/phase-01.md). Delivery: [Phase 1](../phases/phase-01-foundation.md), [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 7](../phases/phase-07-release-and-scaling.md).
 
+Phase 4 arena reduced-motion camera and accessible numeric combat meters implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Later delivery slices below remain planned.
+
 ## Purpose and player flow
 
 Keep menus operable and combat feedback legible across supported desktop setups.

@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 3](../phases/phase-03-core-systems.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 3 slice implemented and locally validated: [scope and evidence](../implementation/phase-03.md). Later delivery slices below remain planned.
+
 ## Purpose and player flow
 
 Present one authoritative item container with predictable ownership and capacity.

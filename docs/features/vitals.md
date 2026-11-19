@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 3](../phases/phase-03-core-systems.md), [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 3 slice implemented and locally validated: [scope and evidence](../implementation/phase-03.md). Phase 4 arena combat HP/stamina/energy, block stamina drain, guard break, winner pre-duel vital restore and loser full respawn implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Later delivery slices below remain planned.
+
 ## Purpose and player flow
 
 Make survival and action costs visible and server controlled.

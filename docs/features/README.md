@@ -1,6 +1,6 @@
 # Feature specifications
 
-Phase 1 slices are implemented and locally validated; [report](../implementation/phase-01.md). All remaining slices are proposed work. Phase links separate initial delivery from expansion. Shared contracts and cross-feature rules live in [architecture](../architecture/system-overview.md) and [decisions](../requirements/gameplay-decisions.md).
+Phase 1, Phase 2 and Phase 3 slices are implemented and locally validated; see [Phase 1](../implementation/phase-01.md), [Phase 2](../implementation/phase-02.md) and [Phase 3](../implementation/phase-03.md). All remaining slices are proposed work. Phase links separate initial delivery from expansion. Shared contracts and cross-feature rules live in [architecture](../architecture/system-overview.md) and [decisions](../requirements/gameplay-decisions.md).
 
 | Feature | Delivery phases |
 |---|---|
@@ -27,6 +27,7 @@ Phase 1 slices are implemented and locally validated; [report](../implementation
 | [Spectator mode and late joins](spectating.md) | 5 |
 | [Elemental abilities and magical items](elemental-abilities.md) | 6 |
 | [Friends, presence and invitations](friends-invitations.md) | 2, 6 |
+| [NPC residents, agreements, wanted stars and prison](npcs-justice.md) | Implemented expansion |
 | [Text chat, emotes and basic moderation](chat-emotes.md) | 6 |
 | [Matchmaking and regional admission](matchmaking.md) | 2, 6 |
 | [Statistics, leaderboards and achievements](statistics-rankings.md) | 5, 6 |

@@ -2,7 +2,7 @@
 
 Status: proposed implementation specification. Delivery: [Phase 2](../phases/phase-02-multiplayer.md), [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 7](../phases/phase-07-release-and-scaling.md).
 
-Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Later delivery slices below remain planned.
+Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Phase 4 authoritative 60 Hz arena state synchronization and location-epoch transitions implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Later delivery slices below remain planned.
 
 ## Purpose and player flow
 

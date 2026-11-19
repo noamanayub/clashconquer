@@ -36,11 +36,13 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_PREFERENCES,
+  INITIAL_VITALS,
   CAPE_COLORS,
   HAIR_COLORS,
   SKIN_COLORS,
   preferencesSchema,
   type Appearance,
+  type InventorySnapshot,
   type PlayerProfile,
   type Preferences,
 } from "@clash/shared";
@@ -56,6 +58,7 @@ import {
   SceneBoundary,
   Spinner,
 } from "./components/ui";
+import InventoryPanel from "./game/InventoryPanel";
 const CharacterPreview = lazy(() => import("./game/CharacterPreview"));
 const Rooms = lazy(() =>
   import("./pages/Multiplayer").then((m) => ({ default: m.Rooms })),
@@ -326,10 +329,16 @@ function Dashboard() {
               A new day. An unwritten story. Where will you go?
             </p>
           </div>
-          <Link className="button button-secondary" to="/character">
-            <UserRound size={16} />
-            Your character
-          </Link>
+          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+            <Link className="button button-secondary" to="/inventory">
+              <Shield size={16} />
+              Saved backpack
+            </Link>
+            <Link className="button button-secondary" to="/character">
+              <UserRound size={16} />
+              Your character
+            </Link>
+          </div>
         </div>
         <section className="world-banner">
           <div>
@@ -790,8 +799,8 @@ function Guide() {
             },
             {
               icon: Swords,
-              title: "A bigger story ahead",
-              text: "Explore a shared Greenvalley with up to ten adventurers. Create a private lobby and invite friends with a code or link. Gathering and arena battles are coming soon.",
+              title: "Gather, equip & survive",
+              text: "Approach resource nodes within 2.5m and press E to gather timber, stone, iron, weapons, armor and healing potions. Press I to manage your 24-slot backpack and combat loadout. Arena battles are coming next.",
             },
           ].map((item) => (
             <article key={item.title}>
@@ -805,6 +814,48 @@ function Guide() {
           Start exploring
           <ArrowRight size={17} />
         </Link>
+      </main>
+      <Footer />
+    </div>
+  );
+}
+function SavedInventoryScreen() {
+  const [inventory, setInventory] = useState<InventorySnapshot | null>(null);
+  const [error, setError] = useState("");
+  const load = () => {
+    setError("");
+    void api<InventorySnapshot>("/me/inventory")
+      .then(setInventory)
+      .catch((e) => setError(errorMessage(e)));
+  };
+  useEffect(load, []);
+  return (
+    <div className="app-shell">
+      <Header />
+      <main className="page-container">
+        <PageHeading
+          eyebrow="PUBLIC WORLD STORAGE"
+          title="Saved backpack & loadout."
+          description="Your persistent public inventory and equipped gear. Enter Greenvalley to gather resources, move stacks, equip gear, or drink healing potions."
+        />
+        {error && <Notice>{error}</Notice>}
+        {!inventory && !error && <Spinner label="Loading saved backpack…" />}
+        {inventory && (
+          <>
+            <InventoryPanel
+              inventory={inventory}
+              vitals={INITIAL_VITALS}
+              pending={false}
+            />
+            <div style={{ marginTop: "24px", display: "flex", gap: "12px" }}>
+              <Link className="button button-primary" to="/play">
+                <Compass size={17} />
+                Enter Greenvalley to manage items
+                <ArrowRight size={16} />
+              </Link>
+            </div>
+          </>
+        )}
       </main>
       <Footer />
     </div>
@@ -831,6 +882,14 @@ export default function App() {
           element={
             <Protected>
               <Character />
+            </Protected>
+          }
+        />
+        <Route
+          path="/inventory"
+          element={
+            <Protected>
+              <SavedInventoryScreen />
             </Protected>
           }
         />

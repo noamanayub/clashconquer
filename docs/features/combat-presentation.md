@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 4 side-view arena camera, dual-fighter numeric HUD, combat rig poses and reduced-motion camera behavior implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Phase 6 elemental VFX sets remain planned.
+
 ## Purpose and player flow
 
 Make fight state readable without allowing visuals to determine damage.

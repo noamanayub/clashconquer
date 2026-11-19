@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 5](../phases/phase-05-survival-mvp.md).
 
+Phase 5 eliminated and late-join spectator mode, 3-second delayed role-filtered world/arena projections and read-only command enforcement implemented and locally validated: [scope and evidence](../implementation/phase-05.md).
+
 ## Purpose and player flow
 
 Allow eliminated players to keep watching without influencing the match.

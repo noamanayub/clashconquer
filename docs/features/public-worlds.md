@@ -2,7 +2,7 @@
 
 Status: proposed implementation specification. Delivery: [Phase 2](../phases/phase-02-multiplayer.md), [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 6](../phases/phase-06-expansion.md).
 
-Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Later delivery slices below remain planned.
+Phase 2 slice implemented and locally validated: [scope and evidence](../implementation/phase-02.md). Phase 4 public world duel challenges, world absence during combat, winner return and loser safe full respawn implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Later delivery slices below remain planned.
 
 ## Purpose and player flow
 

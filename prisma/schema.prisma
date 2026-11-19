@@ -23,6 +23,13 @@ model User {
   receivedRequests FriendRequest[] @relation("receivedRequests")
   friendshipsA Friendship[] @relation("friendshipsA")
   friendshipsB Friendship[] @relation("friendshipsB")
+  inventoryContainers InventoryContainer[]
+  inventoryOperations InventoryOperation[]
+  resourceClaims ResourceNodeClaim[]
+  progression Progression?
+  rewardGrants RewardGrant[]
+  matchParticipants MatchParticipant[]
+  participantResults ParticipantResult[]
 }
 
 model Profile {
@@ -48,44 +55,317 @@ model AuthSession {
 }
 
 model WorldSave {
- userId String @id @db.Uuid
- user User @relation(fields:[userId],references:[id],onDelete:Cascade)
- position Json
- contentVersion String
- generation String
- updatedAt DateTime @updatedAt
+  userId String @id @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  position Json
+  vitals Json @default("{\"hp\":100,\"stamina\":100,\"energy\":100}")
+  inventoryRevision Int @default(0)
+  contentVersion String
+  generation String
+  updatedAt DateTime @updatedAt
 }
 
 model RoomConfig {
- id String @id
- ownerId String @db.Uuid
- owner User @relation(fields:[ownerId],references:[id],onDelete:Cascade)
- codeHash String @unique
- name String
- capacity Int
- encounter String
- zoneEnabled Boolean @default(false)
- revision Int @default(0)
- status String @default("lobby")
- createdAt DateTime @default(now())
+  id String @id
+  ownerId String @db.Uuid
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  codeHash String @unique
+  name String
+  capacity Int
+  encounter String
+  zoneEnabled Boolean @default(false)
+  revision Int @default(0)
+  status String @default("lobby")
+  createdAt DateTime @default(now())
 }
 
 model FriendRequest {
- id String @id @default(uuid()) @db.Uuid
- pairKey String @unique
- requesterId String @db.Uuid
- recipientId String @db.Uuid
- requester User @relation("sentRequests",fields:[requesterId],references:[id],onDelete:Cascade)
- recipient User @relation("receivedRequests",fields:[recipientId],references:[id],onDelete:Cascade)
- createdAt DateTime @default(now())
+  id String @id @default(uuid()) @db.Uuid
+  pairKey String @unique
+  requesterId String @db.Uuid
+  recipientId String @db.Uuid
+  requester User @relation("sentRequests", fields: [requesterId], references: [id], onDelete: Cascade)
+  recipient User @relation("receivedRequests", fields: [recipientId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
 }
 
 model Friendship {
- id String @id @default(uuid()) @db.Uuid
- pairKey String @unique
- userAId String @db.Uuid
- userBId String @db.Uuid
- userA User @relation("friendshipsA",fields:[userAId],references:[id],onDelete:Cascade)
- userB User @relation("friendshipsB",fields:[userBId],references:[id],onDelete:Cascade)
- createdAt DateTime @default(now())
+  id String @id @default(uuid()) @db.Uuid
+  pairKey String @unique
+  userAId String @db.Uuid
+  userBId String @db.Uuid
+  userA User @relation("friendshipsA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB User @relation("friendshipsB", fields: [userBId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+}
+
+model ItemDefinition {
+  id String @id
+  contentVersion String
+  name String
+  category String
+  rarity String
+  maxStack Int
+  equipmentSlot String?
+  stats Json
+  createdAt DateTime @default(now())
+  stacks ItemStack[]
+  claims ResourceNodeClaim[]
+}
+
+model InventoryContainer {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope String
+  scopeId String
+  revision Int @default(0)
+  locked Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  stacks ItemStack[]
+  equipment EquipmentSlot[]
+  @@unique([userId, scope, scopeId])
+}
+
+model ItemStack {
+  id String @id @default(uuid()) @db.Uuid
+  containerId String @db.Uuid
+  container InventoryContainer @relation(fields: [containerId], references: [id], onDelete: Cascade)
+  slot Int
+  definitionId String
+  definition ItemDefinition @relation(fields: [definitionId], references: [id])
+  quantity Int
+  upgradeLevel Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  equippedIn EquipmentSlot?
+  @@unique([containerId, slot])
+  @@unique([containerId, id])
+}
+
+model EquipmentSlot {
+  id String @id @default(uuid()) @db.Uuid
+  containerId String @db.Uuid
+  container InventoryContainer @relation(fields: [containerId], references: [id], onDelete: Cascade)
+  slot String
+  itemStackId String @unique @db.Uuid
+  itemStack ItemStack @relation(fields: [containerId, itemStackId], references: [containerId, id], onDelete: Cascade)
+  updatedAt DateTime @updatedAt
+  @@unique([containerId, slot])
+  @@unique([containerId, itemStackId])
+}
+
+model GroundDrop {
+  id           String    @id @default(uuid()) @db.Uuid
+  definitionId String
+  quantity     Int
+  upgradeLevel Int       @default(1)
+  x            Float
+  y            Float
+  z            Float
+  zone         String    @default("village")
+  expiresAt    DateTime?
+  droppedBy    String?
+  createdAt    DateTime  @default(now())
+}
+
+model InventoryOperation {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope String
+  scopeId String
+  requestId String @db.Uuid
+  operation String
+  resultingRevision Int
+  outcome Json
+  createdAt DateTime @default(now())
+  claims ResourceNodeClaim[]
+  @@unique([userId, scopeId, requestId])
+}
+
+model ResourceNodeClaim {
+  id String @id @default(uuid()) @db.Uuid
+  worldId String
+  nodeId String
+  claimEpoch Int
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operationId String @db.Uuid
+  operation InventoryOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  definitionId String
+  definition ItemDefinition @relation(fields: [definitionId], references: [id])
+  quantity Int
+  claimedAt DateTime @default(now())
+  respawnAt DateTime
+  @@unique([worldId, nodeId, claimEpoch])
+}
+
+model MoveDefinition {
+  id String @id
+  contentVersion String
+  startup Int
+  active Int
+  recovery Int
+  total Int
+  damage Int
+  reach Float
+  hitStun Int
+  staminaCost Int
+  invulnStart Int
+  invulnEnd Int
+  cancelStart Int
+  cancelEnd Int
+  createdAt DateTime @default(now())
+}
+
+model DuelTransfer {
+  duelId String @id @db.Uuid
+  parentId String
+  mode String
+  playerAId String @db.Uuid
+  playerBId String @db.Uuid
+  epoch String
+  loadoutSnapshot Json
+  loadoutVersion String
+  loadoutHash String
+  returnPositions Json
+  returnVitals Json
+  seedCommitment String
+  seedSecret String
+  state String
+  deadline DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  outcome DuelOutcome?
+}
+
+model DuelOutcome {
+  outcomeId String @id @db.Uuid
+  duelId String @unique @db.Uuid
+  transfer DuelTransfer @relation(fields: [duelId], references: [duelId], onDelete: Cascade)
+  parentId String
+  mode String
+  playerAId String @db.Uuid
+  playerBId String @db.Uuid
+  winnerId String? @db.Uuid
+  loserId String? @db.Uuid
+  reason String
+  roundSeconds Int
+  seedCommitment String
+  seedReveal String
+  summary Json
+  createdAt DateTime @default(now())
+  grants RewardGrant[]
+}
+
+model RewardGrant {
+  id String @id @default(uuid()) @db.Uuid
+  grantKey String @unique
+  outcomeId String @db.Uuid
+  outcome DuelOutcome @relation(fields: [outcomeId], references: [outcomeId], onDelete: Cascade)
+  recipientId String @db.Uuid
+  recipient User @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  rewardType String
+  amount Int
+  createdAt DateTime @default(now())
+}
+
+model Progression {
+  userId String @id @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  xp Int @default(0)
+  level Int @default(1)
+  skillPoints Int @default(0)
+  revision Int @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model OutboxEvent {
+  eventId String @id @db.Uuid
+  aggregateType String
+  aggregateId String
+  aggregateRevision Int @default(1)
+  destination String
+  status String @default("pending")
+  payload Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AppliedEvent {
+  id String @id @default(uuid()) @db.Uuid
+  consumerId String
+  eventId String @db.Uuid
+  appliedAt DateTime @default(now())
+  @@unique([consumerId, eventId])
+}
+
+model Match {
+  id String @id @db.Uuid
+  roomId String
+  status String
+  encounter String
+  zoneEnabled Boolean @default(false)
+  capacity Int
+  revision Int @default(0)
+  seedCommitment String
+  seedSecret String
+  startedAt DateTime @default(now())
+  deadlineAt DateTime
+  endedAt DateTime?
+  participants MatchParticipant[]
+  result MatchResult?
+}
+
+model MatchParticipant {
+  id String @id @default(uuid()) @db.Uuid
+  matchId String @db.Uuid
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  username String
+  role String
+  eliminationReason String?
+  eliminatedById String? @db.Uuid
+  eliminatedAt DateTime?
+  duelWins Int @default(0)
+  damageDealt Int @default(0)
+  joinedAt DateTime @default(now())
+  @@unique([matchId, userId])
+}
+
+model MatchResult {
+  id String @id @default(uuid()) @db.Uuid
+  matchId String @unique @db.Uuid
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  roomId String
+  status String
+  winnerId String? @db.Uuid
+  winnerUsername String?
+  reason String
+  durationSeconds Int
+  seedCommitment String
+  seedReveal String
+  createdAt DateTime @default(now())
+  participants ParticipantResult[]
+}
+
+model ParticipantResult {
+  id String @id @default(uuid()) @db.Uuid
+  matchResultId String @db.Uuid
+  matchResult MatchResult @relation(fields: [matchResultId], references: [id], onDelete: Cascade)
+  matchId String @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  username String
+  placement Int
+  role String
+  duelWins Int @default(0)
+  damageDealt Int @default(0)
+  eliminationReason String?
+  sourceOutcomeIds Json
+  createdAt DateTime @default(now())
+  @@unique([matchId, userId])
 }

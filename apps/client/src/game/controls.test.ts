@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PREFERENCES } from "@clash/shared";
-import { bindExplorationControls, requestGamePointer } from "./controls.ts";
+import { bindExplorationCombat, bindExplorationControls, requestGamePointer } from "./controls.ts";
 
 class Canvas extends EventTarget {
   tabIndex = -1;
@@ -9,12 +9,41 @@ class Canvas extends EventTarget {
   focus() { this.focused++; }
 }
 class Pointer extends EventTarget { pointerLockElement: EventTarget | null = null; }
+test("exploration attacks share one callback in captured and canvas fallback modes; UI clicks never attack", () => {
+  const pointer = new Pointer(), canvas = new Canvas();
+  let attacks = 0, guarded = false, blocked = false;
+  const dispose = bindExplorationCombat({ pointer, canvas, blocked: () => blocked, onAttack: () => attacks++, onGuard: (active) => { guarded = active; } });
+  send(pointer, "mousedown", { button: 0, target: canvas });
+  assert.equal(attacks, 0); assert.equal(guarded, false);
+  send(pointer, "mousedown", { button: 2, target: new EventTarget() });
+  assert.equal(attacks, 0);
+  assert.ok(send(pointer, "mousedown", { button: 2, target: canvas }).defaultPrevented);
+  assert.equal(attacks, 1, "canvas right-click works when pointer lock was rejected");
+  pointer.pointerLockElement = canvas;
+  send(pointer, "mousedown", { button: 2 }); assert.equal(attacks, 2);
+  send(pointer, "mousedown", { button: 0 }); assert.equal(guarded, true);
+  send(pointer, "mouseup", { button: 0 }); assert.equal(guarded, false);
+  blocked = true; send(pointer, "mousedown", { button: 2 }); assert.equal(attacks, 2);
+  dispose(); blocked = false; send(pointer, "mousedown", { button: 2 }); assert.equal(attacks, 2);
+});
 function send(target: EventTarget, type: string, data: Record<string, unknown> = {}) {
   const event = new Event(type, { cancelable: true });
   for (const [key, value] of Object.entries(data)) Object.defineProperty(event, key, { value });
   target.dispatchEvent(event);
   return event;
 }
+test("left hand actions are separate from the right attack and release clears blocking", () => {
+  const pointer = new Pointer(), canvas = new Canvas(); pointer.pointerLockElement = canvas;
+  let left = 0, right = 0, guarding = false;
+  const dispose = bindExplorationCombat({ pointer, canvas, blocked: () => false,
+    onAttack: () => right++, onGuard: (active) => { guarding = active; },
+    onLeftAction: () => { left++; guarding = true; } });
+  send(pointer, "mousedown", { button: 0 });
+  assert.equal(left, 1); assert.equal(right, 0); assert.equal(guarding, true);
+  send(pointer, "mouseup", { button: 0 }); assert.equal(guarding, false);
+  send(pointer, "mousedown", { button: 2 }); assert.equal(right, 1); assert.equal(left, 1);
+  dispose();
+});
 function fixture() {
   const keyboard = new EventTarget(), pointer = new Pointer(), canvas = new Canvas();
   const keys = new Set<string>(), look = { yaw: 0, pitch: 0 }, captures: boolean[] = [];

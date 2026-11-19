@@ -367,8 +367,11 @@ test(
           (m) => m.id === winner.id && m.ready,
         ),
       );
-      host.room.send("lobby.start", {});
-      await until(() => host.errors.includes("MODE_UNAVAILABLE"));
+      host.room.send("lobby.start", {
+        requestId: randomUUID(),
+        locationRevision: (host.snapshot() as LobbySnapshot).locationRevision,
+      });
+      await until(() => host.errors.includes("PLAYERS_NOT_READY"));
       assert.equal(
         (
           await request(accounts[0], "/friends/requests", "POST", {

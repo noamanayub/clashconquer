@@ -32,12 +32,23 @@ import {
   Vector3,
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { CAPE_COLORS, HAIR_COLORS, SKIN_COLORS, type Appearance } from "@clash/shared";
+import { CAPE_COLORS, HAIR_COLORS, SKIN_COLORS, ITEM_DEFINITIONS, DRINK_TIME_MS, isPotion, isShield, ELEMENT_COLORS, type Appearance, type PublicEquippedItems } from "@clash/shared";
 import { ATTACK_TIME, REACH_TIME, combat, reach } from "./doors";
 import { seated } from "./seats";
 import { gaitLeg, gaitPhaseDistance } from "./gait";
 
-export type AnimationName = "Idle" | "Walk" | "Run" | "Jump" | "Dodge";
+export type AnimationName =
+  | "Idle"
+  | "Walk"
+  | "Run"
+  | "Jump"
+  | "Dodge"
+  | "Punch"
+  | "Kick"
+  | "Block"
+  | "Hit"
+  | "KO"
+  | "Victory";
 
 // =============================================================================================
 // Procedural hero with natural human proportions. The body (torso, neck, arms, legs) is ONE smooth
@@ -311,7 +322,25 @@ function faceTexture(skin: string, hairHex: string, iris: string, closed: boolea
 
 // ---- materials (cached per look) ----
 type Mats = Record<
-  "skin" | "face" | "hair" | "leather" | "cloth" | "shirt" | "metal" | "gold" | "boot" | "red" | "cape" | "blade" | "flame" | "flapLeather" | "flapCloth",
+  | "skin"
+  | "face"
+  | "hair"
+  | "leather"
+  | "cloth"
+  | "shirt"
+  | "metal"
+  | "gold"
+  | "boot"
+  | "red"
+  | "cape"
+  | "blade"
+  | "flame"
+  | "woodBlade"
+  | "stoneBlade"
+  | "gemBlade"
+  | "tonic"
+  | "flapLeather"
+  | "flapCloth",
   MeshStandardMaterial
 >;
 const matCache = new Map<string, Mats>();
@@ -337,6 +366,10 @@ function getMats(a: Appearance): Mats {
     cape: std("#ffffff", capeTexture(CAPE_COLORS[a.cape], FLAME[a.cape]), 0.9, 0, { side: DoubleSide, alphaTest: 0.5 }),
     blade: std("#f4f6fa", tex("metal"), 0.3, 0.9),
     flame: std("#ff8a2a", null, 0.4, 0, { emissive: "#ff6a10", emissiveIntensity: 1.6 }),
+    woodBlade: std("#a67443", tex("leather"), 0.78, 0.05),
+    stoneBlade: std("#8f968d", tex("metal"), 0.85, 0.1),
+    gemBlade: std("#3be8b0", null, 0.2, 0.35, { emissive: "#00d4aa", emissiveIntensity: 0.9 }),
+    tonic: std("#be343b", null, 0.18, 0.15),
     flapLeather: std("#7a4c2c", tex("leather"), 0.8, 0, { side: DoubleSide }),
     flapCloth: std("#4a423f", tex("cloth"), 0.95, 0, { side: DoubleSide }),
   };
@@ -557,6 +590,16 @@ function parts(): PartSet {
       ])],
       ["red", merged([G(new TorusGeometry(0.07, 0.022, 8, 18), [0, 0.505, 0.004], [PI / 2, 0, 0])])],
     ],
+    // ---- equipped vanguard cuirass breastplate ----
+    cuirass: [
+      ["metal", merged([
+        G(new CylinderGeometry(0.186, 0.16, 0.35, 18), [0, 0.27, 0.005], [0, 0, 0], [1.03, 1, 0.67]),
+      ])],
+      ["gold", merged([
+        G(new BoxGeometry(0.28, 0.025, 0.02), [0, 0.41, 0.12]),
+        G(new BoxGeometry(0.04, 0.26, 0.018), [0, 0.28, 0.126]),
+      ])],
+    ],
     // ---- head ----
     head: [["face", merged([headGeometry()])], ["skin", merged([
       G(new SphereGeometry(0.03, 8, 6), [-0.113, 0.125, -0.005], [0, 0, 0], [0.4, 1.1, 0.75]),
@@ -598,12 +641,57 @@ function parts(): PartSet {
       ])],
       ["gold", merged([G(new BoxGeometry(0.042, 0.025, 0.012), [0, 0.065, 0.038])])],
     ],
-    // ---- sword ----
+    // ---- swords (exact material per weapon type) ----
+    woodenSword: [
+      ["woodBlade", merged([G(new BoxGeometry(0.072, 0.7, 0.018), [0, 0.45, 0]), G(new ConeGeometry(0.036, 0.11, 4), [0, 0.86, 0], [0, PI / 4, 0], [1, 1, 0.5]), G(new BoxGeometry(0.2, 0.038, 0.044), [0, 0.09, 0])])],
+      ["leather", merged([G(new CylinderGeometry(0.022, 0.022, 0.17, 8), [0, -0.02, 0])])],
+    ],
+    stoneSword: [
+      ["stoneBlade", merged([G(new BoxGeometry(0.078, 0.71, 0.022), [0, 0.45, 0]), G(new ConeGeometry(0.039, 0.12, 4), [0, 0.87, 0], [0, PI / 4, 0], [1, 1, 0.55])])],
+      ["woodBlade", merged([G(new BoxGeometry(0.21, 0.038, 0.046), [0, 0.09, 0])])],
+      ["leather", merged([G(new CylinderGeometry(0.022, 0.022, 0.17, 8), [0, -0.02, 0])])],
+    ],
     sword: [
       ["blade", merged([G(new BoxGeometry(0.07, 0.72, 0.016), [0, 0.46, 0]), G(new ConeGeometry(0.035, 0.12, 4), [0, 0.88, 0], [0, PI / 4, 0], [1, 1, 0.5])])],
       ["flame", merged([G(new BoxGeometry(0.01, 0.72, 0.022), [0.039, 0.46, 0]), G(new BoxGeometry(0.01, 0.64, 0.022), [-0.039, 0.42, 0])])],
       ["gold", merged([G(new BoxGeometry(0.21, 0.036, 0.045), [0, 0.09, 0]), G(new SphereGeometry(0.032, 8, 6), [0, -0.13, 0])])],
       ["leather", merged([G(new CylinderGeometry(0.021, 0.021, 0.17, 8), [0, -0.02, 0])])],
+    ],
+    gemSword: [
+      ["gemBlade", merged([G(new BoxGeometry(0.074, 0.74, 0.018), [0, 0.47, 0]), G(new ConeGeometry(0.038, 0.14, 4), [0, 0.91, 0], [0, PI / 4, 0], [1, 1, 0.55])])],
+      ["gold", merged([G(new BoxGeometry(0.22, 0.038, 0.046), [0, 0.09, 0]), G(new SphereGeometry(0.034, 8, 6), [0, -0.13, 0])])],
+      ["leather", merged([G(new CylinderGeometry(0.021, 0.021, 0.17, 8), [0, -0.02, 0])])],
+    ],
+    // ---- left-hand shields ----
+    woodenShield: [
+      ["woodBlade", merged([G(new CylinderGeometry(0.22, 0.22, 0.035, 16), [0, 0, 0], [0, 0, PI / 2])])],
+      ["metal", merged([G(new TorusGeometry(0.22, 0.014, 6, 18), [0, 0, 0], [0, PI / 2, 0]), G(new SphereGeometry(0.05, 10, 8), [-0.02, 0, 0])])],
+    ],
+    ironShield: [
+      ["metal", merged([G(new BoxGeometry(0.04, 0.48, 0.34), [0, 0, 0])])],
+      ["gold", merged([G(new BoxGeometry(0.046, 0.42, 0.04), [0, 0, 0]), G(new BoxGeometry(0.046, 0.04, 0.28), [0, 0.06, 0])])],
+    ],
+    // ---- helmets ----
+    leatherHelmet: [
+      ["leather", merged([G(new SphereGeometry(0.148, 16, 12, 0, PI * 2, 0, PI * 0.58), [0, 0.135, -0.01], [-0.1, 0, 0])])],
+    ],
+    ironHelmet: [
+      ["metal", merged([G(new SphereGeometry(0.152, 16, 12, 0, PI * 2, 0, PI * 0.6), [0, 0.135, -0.01], [-0.08, 0, 0]), G(new BoxGeometry(0.03, 0.1, 0.025), [0, 0.12, 0.142])])],
+      ["gold", merged([G(new TorusGeometry(0.148, 0.012, 6, 20), [0, 0.16, -0.005], [PI / 2 - 0.08, 0, 0])])],
+    ],
+    // ---- leather tunic & pants ----
+    leatherTunic: [
+      ["leather", merged([G(new CylinderGeometry(0.145, 0.135, 0.34, 14), [0, 0.25, 0], [0, 0, 0], [1.35, 1, 0.92])])],
+    ],
+    guardUniform: [
+      ["red", merged([G(new CylinderGeometry(0.148, 0.138, 0.35, 14), [0, 0.25, 0], [0, 0, 0], [1.36, 1, 0.94])])],
+      ["metal", merged([G(new BoxGeometry(0.38, 0.08, 0.22), [0, 0.39, 0])])],
+    ],
+    leatherThigh: [
+      ["leather", merged([G(new CylinderGeometry(0.089, 0.074, 0.33, 12), [0, -0.19, 0], [0, 0, 0], [1, 1, 1.08])])],
+    ],
+    ironThigh: [
+      ["metal", merged([G(new CylinderGeometry(0.092, 0.078, 0.31, 12), [0, -0.19, 0], [0, 0, 0], [1, 1, 1.1])])],
     ],
   };
   return PARTS;
@@ -717,7 +805,7 @@ class Cloth {
         nrm[k + 2] = nzv / l;
       }
     // Verlet history must use a constant timestep to avoid energy spikes at changing FPS.
-    const h = 1 / 120;
+    const h = 1 / 60;
     this.accumulator += Math.min(dt, 1 / 30);
     const steps = Math.floor((this.accumulator + 1e-9) / h);
     this.accumulator = Math.max(0, this.accumulator - steps * h);
@@ -748,7 +836,7 @@ class Cloth {
         prev[k + 1] = pos[k + 1] = a.y;
         prev[k + 2] = pos[k + 2] = a.z;
       }
-      for (let it = 0; it < 5; it++) {
+      for (let it = 0; it < 3; it++) {
         for (let l = 0; l < this.rest.length; l++) {
           const a = this.links[l * 2], b = this.links[l * 2 + 1],
             ka = a * 3, kb = b * 3,
@@ -839,7 +927,8 @@ function buildRig(shared: Mats, a: Appearance) {
   if (!closedTex) closedFaces.set(ckey, (closedTex = faceTexture(SKIN_COLORS[a.skin], HAIR_COLORS[a.hair], IRIS[a.skin], true)));
   const mats: Mats = { ...shared, face: faceMat };
   const root = new Group();
-  root.scale.setScalar(S);
+  // mirrored on x so the rig's "R" arm (weapon) is the character's right, matching first person and right-click
+  root.scale.set(-S, S, S);
   const pivot = grp(root, [0, 0.93, 0]),
     hips = grp(pivot),
     chest = grp(hips, [0, 0.06, 0]),
@@ -879,10 +968,85 @@ function buildRig(shared: Mats, a: Appearance) {
     root.add(mesh);
     mesh.bind(skeleton);
   }
-  const sword = grp(chest, [0.09, 0.08, -0.19]); // worn over the cape, not through it
-  sword.rotation.z = 0.62;
-  sword.rotation.x = 0.1;
-  addParts(sword, "sword", mats);
+  const cuirass = grp(chest, [0, 0, 0]);
+  addParts(cuirass, "cuirass", mats);
+  cuirass.visible = false;
+  const leatherTunic = grp(chest, [0, 0, 0]);
+  addParts(leatherTunic, "leatherTunic", mats);
+  leatherTunic.visible = false;
+  const guardUniform = grp(chest, [0, 0, 0]);
+  addParts(guardUniform, "guardUniform", mats);
+  guardUniform.visible = false;
+  const leatherHelmet = grp(head, [0, 0, 0]);
+  addParts(leatherHelmet, "leatherHelmet", mats);
+  leatherHelmet.visible = false;
+  const ironHelmet = grp(head, [0, 0, 0]);
+  addParts(ironHelmet, "ironHelmet", mats);
+  ironHelmet.visible = false;
+  const leatherPantsL = grp(lL.thigh, [0, 0, 0]);
+  const leatherPantsR = grp(lR.thigh, [0, 0, 0]);
+  addParts(leatherPantsL, "leatherThigh", mats);
+  addParts(leatherPantsR, "leatherThigh", mats);
+  leatherPantsL.visible = false;
+  leatherPantsR.visible = false;
+  const ironPantsL = grp(lL.thigh, [0, 0, 0]);
+  const ironPantsR = grp(lR.thigh, [0, 0, 0]);
+  addParts(ironPantsL, "ironThigh", mats);
+  addParts(ironPantsR, "ironThigh", mats);
+  ironPantsL.visible = false;
+  ironPantsR.visible = false;
+  const woodenShield = grp(aL.hand, [-0.08, 0.05, 0.02]);
+  addParts(woodenShield, "woodenShield", mats);
+  woodenShield.visible = false;
+  const ironShield = grp(aL.hand, [-0.08, 0.05, 0.02]);
+  addParts(ironShield, "ironShield", mats);
+  ironShield.visible = false;
+  const sword = grp(aR.hand, [0, -0.04, 0.02]); // equipped weapon always held in the right hand
+  sword.rotation.set(PI, 0, 0); // blade continues the forearm
+  const woodenSword = grp(sword, [0, 0, 0]);
+  addParts(woodenSword, "woodenSword", mats);
+  const stoneSword = grp(sword, [0, 0, 0]);
+  addParts(stoneSword, "stoneSword", mats);
+  const ironSword = grp(sword, [0, 0, 0]);
+  addParts(ironSword, "sword", mats);
+  const gemSword = grp(sword, [0, 0, 0]);
+  addParts(gemSword, "gemSword", mats);
+  sword.visible = false;
+  const elementMaterials: MeshStandardMaterial[] = [];
+  const tinted = (original: Object3D, parent: Object3D, color: string) => {
+    const copy = original.clone(true); parent.add(copy);
+    copy.traverse((object) => { if (object instanceof Mesh && object.material instanceof MeshStandardMaterial) {
+      const material = object.material.clone(); material.color.set(color); material.emissive.set(color); material.emissiveIntensity = 0.32;
+      elementMaterials.push(material); object.material = material;
+    } });
+    copy.visible = false; return copy;
+  };
+  const fireSword = tinted(gemSword, sword, ELEMENT_COLORS.fire), lightningSword = tinted(gemSword, sword, ELEMENT_COLORS.lightning);
+  const fireShield = tinted(ironShield, aL.hand, ELEMENT_COLORS.fire), lightningShield = tinted(ironShield, aL.hand, ELEMENT_COLORS.lightning);
+  const leftSword = sword.clone(true);
+  aL.hand.add(leftSword); leftSword.position.set(0, -0.04, 0.02); leftSword.rotation.set(Math.PI, 0, 0);
+  const [leftWoodenSword, leftStoneSword, leftIronSword, leftGemSword, leftFireSword, leftLightningSword] = leftSword.children;
+  // back slot: the bag if one is equipped, otherwise one spare sword or shield from the inventory
+  const back = grp(chest, [0.09, 0.08, -0.19]);
+  back.rotation.set(0.1, 0, 0.62);
+  const backSword = sword.clone(true); back.add(backSword); backSword.position.set(0, 0, 0); backSword.rotation.set(0, 0, 0);
+  const backShields = grp(chest, [0, 0.22, -0.2]);
+  backShields.rotation.y = PI / 2; // shield face points away from the back
+  const backShield = (s: Object3D) => { const c = s.clone(true); backShields.add(c); c.position.set(0, 0, 0); return c; };
+  const backWoodenShield = backShield(woodenShield), backIronShield = backShield(ironShield), backFireShield = backShield(fireShield), backLightningShield = backShield(lightningShield);
+  const bag = grp(chest, [0, 0.2, -0.2]);
+  const bagBody = new Mesh(new BoxGeometry(0.3, 0.34, 0.14), mats.leather); bag.add(bagBody);
+  const bagFlap = new Mesh(new BoxGeometry(0.31, 0.12, 0.15), mats.leather); bagFlap.position.set(0, 0.13, -0.006); bag.add(bagFlap);
+  const bagBuckle = new Mesh(new BoxGeometry(0.05, 0.05, 0.02), mats.gold); bagBuckle.position.set(0, 0.07, -0.08); bag.add(bagBuckle);
+  bag.visible = false;
+  const potion = grp(aL.hand, [0, 0.01, 0.03]);
+  const potionMaterial = mats.tonic.clone(); elementMaterials.push(potionMaterial);
+  const bottle = new Mesh(new SphereGeometry(0.075, 12, 10), potionMaterial);
+  bottle.scale.set(0.8, 1, 0.8); potion.add(bottle);
+  const neck = new Mesh(new CylinderGeometry(0.022, 0.032, 0.09, 10), mats.metal);
+  neck.position.y = 0.09; potion.add(neck);
+  const cork = new Mesh(new CylinderGeometry(0.025, 0.025, 0.025, 8), mats.leather);
+  cork.position.y = 0.145; potion.add(cork); potion.visible = false;
   // collision proxies for the cloth
   const proxy = (parent: Object3D, pos: V3, r: number) => ({ o: grp(parent, pos), r });
   const colliders = [
@@ -893,7 +1057,7 @@ function buildRig(shared: Mats, a: Appearance) {
     proxy(lL.knee, [0, -0.26, 0], 0.08), proxy(lR.knee, [0, -0.26, 0], 0.08),
     proxy(aL.shoulder, [0, -0.08, 0], 0.085), proxy(aR.shoulder, [0, -0.08, 0], 0.085),
     // the sword is solid for the cloth too: the cape drapes around it instead of passing through
-    ...[0.0, 0.2, 0.4, 0.6, 0.78].map((y) => proxy(sword, [0, y, 0], 0.05)),
+    ...[0.0, 0.2, 0.4, 0.6, 0.78].map((y) => proxy(back, [0, y, 0], 0.05)),
   ];
   // cloth pieces
   const cape = new Cloth(7, 11, (j) => 0.36 + j * 0.022, 0.94, S, mats.cape),
@@ -932,7 +1096,52 @@ function buildRig(shared: Mats, a: Appearance) {
     root.add(mesh);
     return mesh;
   });
-  return { root, pivot, hips, chest, head, hair, sword, faceMat, openTex, closedTex, aL, aR, lL, lR, colliders, cape, flapF, flapB, scarf, capeA, flapFA, flapBA, scarfA, soleCorners, contact, backPlane, footShadows };
+  return {
+    root,
+    pivot,
+    hips,
+    chest,
+    head,
+    hair,
+    sword,
+    backSword, backWoodenShield, backIronShield, backFireShield, backLightningShield, bag,
+    leftSword, leftWoodenSword, leftStoneSword, leftIronSword, leftGemSword, leftFireSword, leftLightningSword, fireSword, lightningSword, fireShield, lightningShield, elementMaterials, potionMaterial, potion, potionCork: cork,
+    woodenSword,
+    stoneSword,
+    ironSword,
+    gemSword,
+    woodenShield,
+    ironShield,
+    leatherHelmet,
+    ironHelmet,
+    leatherTunic,
+    guardUniform,
+    cuirass,
+    leatherPantsL,
+    leatherPantsR,
+    ironPantsL,
+    ironPantsR,
+    faceMat,
+    openTex,
+    closedTex,
+    aL,
+    aR,
+    lL,
+    lR,
+    colliders,
+    cape,
+    flapF,
+    flapB,
+    scarf,
+    capeA,
+    flapFA,
+    flapBA,
+    scarfA,
+    soleCorners,
+    contact,
+    backPlane,
+    footShadows,
+  };
 }
 
 // ---- animation ----
@@ -940,14 +1149,40 @@ const K = ["tL", "tR", "kL", "kR", "sLx", "sLz", "sRx", "sRz", "eL", "eR", "chX"
 type Pose = Record<(typeof K)[number], number>;
 const zero = (): Pose => Object.fromEntries(K.map((k) => [k, 0])) as Pose;
 const sm = (x: number) => x * x * (3 - 2 * x);
+const drinkPose = {
+  down: new Vector3(0, -1, 0), up: new Vector3(0, 1, 0), wrist: new Vector3(0, 0.5, 0.24),
+  direction: new Vector3(), bend: new Vector3(), elbow: new Vector3(), lower: new Vector3(),
+  shoulderQ: new Quaternion(), elbowQ: new Quaternion(), handQ: new Quaternion(), parentQ: new Quaternion(),
+};
+function drinkingArm(arm: { shoulder: Object3D; elbow: Object3D; hand: Object3D }, blend: number) {
+  const p = drinkPose;
+  p.direction.copy(p.wrist).sub(arm.shoulder.position);
+  const distance = p.direction.length(), upperLength = 0.29, lowerLength = 0.26;
+  p.direction.normalize();
+  const along = (upperLength ** 2 - lowerLength ** 2 + distance ** 2) / (2 * distance);
+  p.bend.copy(p.down).addScaledVector(p.direction, -p.down.dot(p.direction)).normalize();
+  p.elbow.copy(arm.shoulder.position).addScaledVector(p.direction, along).addScaledVector(p.bend, Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2)));
+  p.lower.copy(p.wrist).sub(p.elbow).normalize();
+  p.elbow.sub(arm.shoulder.position).normalize();
+  p.shoulderQ.setFromUnitVectors(p.down, p.elbow);
+  p.lower.applyQuaternion(p.parentQ.copy(p.shoulderQ).invert());
+  p.elbowQ.setFromUnitVectors(p.down, p.lower);
+  arm.shoulder.quaternion.slerp(p.shoulderQ, blend);
+  arm.elbow.quaternion.slerp(p.elbowQ, blend);
+  p.parentQ.copy(arm.shoulder.quaternion).multiply(arm.elbow.quaternion).invert();
+  p.handQ.setFromUnitVectors(p.up, p.direction.set(0, 0.7, -0.7).normalize()).premultiply(p.parentQ);
+  arm.hand.quaternion.identity().slerp(p.handQ, blend);
+}
 
 export default function Avatar({
   appearance,
+  equipment,
   animation = "Idle",
   animated = true,
   reaching = false,
 }: {
   appearance: Appearance;
+  equipment?: PublicEquippedItems;
   animation?: AnimationName;
   animated?: boolean;
   reaching?: boolean; // local player: door reach on E, sword swing / guard on the mouse buttons
@@ -955,6 +1190,7 @@ export default function Avatar({
   const mats = useMemo(() => getMats(appearance), [appearance]),
     rig = useMemo(() => buildRig(mats, appearance), [mats, appearance]),
     outer = useRef<Group>(null),
+    barrier = useRef<Mesh>(null),
     st = useRef({
       cur: zero(),
       time: Math.random() * 10,
@@ -977,21 +1213,87 @@ export default function Avatar({
       bank: 0,
     });
   useEffect(() => {
+    const w = equipment?.weapon ?? null;
+    rig.sword.visible = w !== null && ITEM_DEFINITIONS[w].category === "weapon";
+    rig.woodenSword.visible = w === "wooden_sword";
+    rig.stoneSword.visible = w === "stone_sword";
+    rig.ironSword.visible = w === "sword";
+    rig.gemSword.visible = w === "gem_sword";
+    rig.fireSword.visible = w === "fire_sword"; rig.lightningSword.visible = w === "lightning_sword";
+
+    const off = equipment?.offhand ?? null;
+    rig.leftSword.visible = off !== null && ITEM_DEFINITIONS[off].category === "weapon";
+    rig.leftWoodenSword.visible = off === "wooden_sword";
+    rig.leftStoneSword.visible = off === "stone_sword";
+    rig.leftIronSword.visible = off === "sword";
+    rig.leftGemSword.visible = off === "gem_sword";
+    rig.leftFireSword.visible = off === "fire_sword"; rig.leftLightningSword.visible = off === "lightning_sword";
+    rig.fireShield.visible = off === "fire_shield"; rig.lightningShield.visible = off === "lightning_shield";
+    rig.potionMaterial.color.set(off && ITEM_DEFINITIONS[off].element ? ELEMENT_COLORS[ITEM_DEFINITIONS[off].element!] : "#be343b");
+    rig.potion.visible = isPotion(off);
+    rig.woodenShield.visible = off === "wooden_shield";
+    rig.ironShield.visible = off === "iron_shield";
+
+    const b = equipment?.back ?? null;
+    rig.bag.visible = b !== null && ITEM_DEFINITIONS[b].category === "bag";
+    rig.bag.scale.setScalar(b === "leather_satchel" ? 0.8 : b === "royal_pack" ? 1.12 : 1);
+    rig.backSword.visible = b !== null && ITEM_DEFINITIONS[b].category === "weapon";
+    for (const [i, id] of ["wooden_sword", "stone_sword", "sword", "gem_sword", "fire_sword", "lightning_sword"].entries())
+      rig.backSword.children[i]!.visible = b === id;
+    rig.backWoodenShield.visible = b === "wooden_shield"; rig.backIronShield.visible = b === "iron_shield";
+    rig.backFireShield.visible = b === "fire_shield"; rig.backLightningShield.visible = b === "lightning_shield";
+
+    const helm = equipment?.helmet ?? null;
+    rig.leatherHelmet.visible = helm === "leather_helmet";
+    rig.ironHelmet.visible = helm === "iron_helmet";
+
+    const ch = equipment?.chest ?? null;
+    rig.leatherTunic.visible = ch === "leather_tunic";
+    rig.guardUniform.visible = ch === "guard_uniform";
+    rig.cuirass.visible = ch === "chest_armor";
+
+    const p = equipment?.pants ?? null;
+    const isLeatherPants = p === "leather_pants";
+    const isIronPants = p === "iron_pants";
+    rig.leatherPantsL.visible = isLeatherPants;
+    rig.leatherPantsR.visible = isLeatherPants;
+    rig.ironPantsL.visible = isIronPants;
+    rig.ironPantsR.visible = isIronPants;
+  }, [rig, equipment]);
+  useEffect(() => {
     const parent = outer.current;
     if (!parent) return;
-    parent.add(rig.root, rig.cape.mesh, rig.flapF.mesh, rig.flapB.mesh, rig.scarf.mesh);
+    // Starter character wears normal cloth shirt & pants without dress flaps, cape, or scarf
+    rig.cape.mesh.visible = false;
+    rig.flapF.mesh.visible = false;
+    rig.flapB.mesh.visible = false;
+    rig.scarf.mesh.visible = false;
+    parent.add(rig.root);
     return () => {
-      parent.remove(rig.root, rig.cape.mesh, rig.flapF.mesh, rig.flapB.mesh, rig.scarf.mesh);
+      parent.remove(rig.root);
     };
   }, [rig]);
   useEffect(
     () => () => {
       [rig.cape, rig.flapF, rig.flapB, rig.scarf].forEach((c) => c.geo.dispose());
+      rig.elementMaterials.forEach((m) => m.dispose());
       rig.footShadows.forEach((mesh) => { mesh.geometry.dispose(); mesh.material.dispose(); });
     },
     [rig],
   );
-  const world = useRef({ inv: new Matrix4(), tmp: new Vector3(), airflow: new Vector3(), q: new Quaternion(), spheres: [] as { p: Vector3; r: number }[] });
+  const world = useRef({
+    inv: new Matrix4(),
+    invQ: new Quaternion(),
+    tmp: new Vector3(),
+    lv: new Vector3(),
+    airflow: new Vector3(),
+    q: new Quaternion(),
+    spheres: Array.from({ length: 18 }, () => ({ p: new Vector3(), r: 0 })),
+    capeAnchors: Array.from({ length: 7 }, () => new Vector3()),
+    flapFAnchors: Array.from({ length: 3 }, () => new Vector3()),
+    flapBAnchors: Array.from({ length: 3 }, () => new Vector3()),
+    scarfAnchors: Array.from({ length: 2 }, () => new Vector3()),
+  });
   useEffect(() => {
     if (st.current.anim !== animation) {
       st.current.anim = animation;
@@ -1020,7 +1322,8 @@ export default function Avatar({
     s.lastPos.copy(wp);
     s.vy += (s.vel.y - s.vy) * Math.min(1, dt * 12);
     out.getWorldQuaternion(world.current.q);
-    const lv = s.vel.clone().applyQuaternion(world.current.q.clone().invert());
+    world.current.invQ.copy(world.current.q).invert();
+    const lv = world.current.lv.copy(s.vel).applyQuaternion(world.current.invQ);
     // ---- target pose ----
     const t: Pose = zero(),
       a = s.anim,
@@ -1095,6 +1398,35 @@ export default function Avatar({
       t.tL = -1.7; t.tR = -1.7; t.kL = 2.1; t.kR = 2.1;
       t.sLx = -1.2; t.sRx = -1.2; t.sLz = -0.4; t.sRz = 0.4; t.eL = -1.9; t.eR = -1.9;
       t.chX = 0.5; t.hdX = 0.4;
+    } else if (a === "Punch") {
+      t.sRx = -1.65; t.eR = -0.15; t.sLx = -0.95; t.eL = -1.45;
+      t.chY = -0.36; t.chX = 0.14;
+      t.tL = -0.28; t.kL = 0.38; t.tR = 0.22; t.kR = 0.25;
+      t.bob = -0.04;
+    } else if (a === "Kick") {
+      t.tR = -1.48; t.kR = 0.22; t.tL = 0.14; t.kL = 0.24;
+      t.chX = -0.18; t.chY = 0.28;
+      t.sLx = -0.82; t.sRx = -0.52; t.eL = -1.1; t.eR = -0.9;
+      t.bob = -0.02;
+    } else if (a === "Block") {
+      t.sLx = -1.25; t.sRx = -1.35; t.sLz = 0.25; t.sRz = -0.28;
+      t.eL = -1.55; t.eR = -1.5; t.chX = 0.12;
+      t.tL = -0.32; t.kL = 0.52; t.tR = -0.22; t.kR = 0.42;
+      t.bob = -0.07;
+    } else if (a === "Hit") {
+      t.chX = -0.34; t.hdX = -0.38;
+      t.sLx = -0.6; t.sRx = -0.6; t.sLz = -0.45; t.sRz = 0.45;
+      t.tL = -0.25; t.kL = 0.45; t.tR = -0.15; t.kR = 0.35;
+      t.bob = -0.05;
+    } else if (a === "KO") {
+      t.tL = -1.25; t.kL = 1.85; t.tR = -1.15; t.kR = 1.75;
+      t.chX = 0.55; t.hdX = 0.45;
+      t.sLx = -0.35; t.sRx = -0.35; t.eL = -0.4; t.eR = -0.4;
+      t.bob = -0.38;
+    } else if (a === "Victory") {
+      t.sRx = -2.85; t.sRz = 0.2; t.eR = -0.2;
+      t.sLx = -0.4; t.sLz = -0.25; t.eL = -0.6;
+      t.chX = -0.08; t.hdX = -0.12;
     }
     // ---- smooth toward the target pose ----
     const k = 1 - Math.exp(-dt * (a === "Dodge" ? 30 : 14)),
@@ -1185,30 +1517,24 @@ export default function Avatar({
         R.aR.shoulder.rotation.set(-1.35 * kk + c.sRx * (1 - kk), 0.18 * kk, c.sRz);
         R.aR.elbow.rotation.x = -0.25 * kk + c.eR * (1 - kk);
       }
-      // sword: drawn into the right hand while swinging or guarding, back on the back otherwise
       const at = (performance.now() - combat.attack) / 1000,
         swinging = at >= 0 && at < ATTACK_TIME;
       s.guard += ((combat.defend && !swinging ? 1 : 0) - s.guard) * (1 - Math.exp(-dt * 16));
-      const armed = swinging || s.guard > 0.05;
-      if (armed !== (R.sword.parent === R.aR.hand)) {
-        if (armed) {
-          R.aR.hand.add(R.sword);
-          R.sword.position.set(0, -0.04, 0.02);
-          R.sword.rotation.set(PI, 0, 0); // blade continues the forearm
-        } else {
-          R.chest.add(R.sword);
-          R.sword.position.set(0.09, 0.08, -0.19);
-          R.sword.rotation.set(0.1, 0, 0.62);
-        }
-      }
       const mix = (from: number, to: number, w: number) => from + (to - from) * w;
       if (swinging) {
         // overhead wind-up, fast downward cut, then recover
         const w = Math.min(1, at / 0.1, (ATTACK_TIME - at) / 0.2),
           u = sm(Math.max(0, Math.min(1, (at - 0.15) / 0.13)));
-        R.aR.shoulder.rotation.set(mix(c.sRx, -2.7 + 2.1 * u, w), 0, mix(c.sRz, 0.15, w));
-        R.aR.elbow.rotation.x = mix(c.eR, -1.3 + 1.15 * u, w);
-        R.chest.rotation.y += (0.25 - 0.55 * u) * w;
+        const leftAttack = combat.attackHand === "offhand";
+        const attackingArm = leftAttack ? R.aL : R.aR;
+        attackingArm.shoulder.rotation.set(mix(leftAttack ? c.sLx : c.sRx, -2.7 + 2.1 * u, w), 0, mix(leftAttack ? c.sLz : c.sRz, leftAttack ? -0.15 : 0.15, w));
+        attackingArm.elbow.rotation.x = mix(leftAttack ? c.eL : c.eR, -1.3 + 1.15 * u, w);
+        if (!(leftAttack ? R.leftSword.visible : R.sword.visible)) {
+          const punch = Math.sin(Math.PI * Math.min(1, at / 0.32));
+          attackingArm.shoulder.rotation.x = mix(leftAttack ? c.sLx : c.sRx, -1.55, punch);
+          attackingArm.elbow.rotation.x = mix(-1.3, -0.15, punch);
+        }
+        R.chest.rotation.y += (leftAttack ? -1 : 1) * (0.25 - 0.55 * u) * w;
         R.chest.rotation.x += 0.12 * u * w;
       } else if (s.guard > 0.001) {
         // guard: sword raised upright across the body, off hand up, slight crouch
@@ -1218,6 +1544,20 @@ export default function Avatar({
         R.aL.shoulder.rotation.set(mix(c.sLx, -1.1, g), 0, mix(c.sLz, 0.2, g));
         R.aL.elbow.rotation.x = mix(c.eL, -1.5, g);
         R.chest.rotation.x += 0.1 * g;
+      }
+      const drinking = (performance.now() - combat.drink) / DRINK_TIME_MS;
+      if (drinking >= 0 && drinking < 1) {
+        const lift = sm(Math.min(1, drinking / 0.28)) * sm(Math.min(1, (1 - drinking) / 0.25));
+        R.potion.visible = true;
+        R.potionCork.visible = drinking < 0.2 || drinking > 0.85;
+        drinkingArm(R.aL, lift);
+        R.head.rotation.x -= 0.13 * lift;
+        R.potion.rotation.x = 0;
+      } else {
+        R.aL.hand.rotation.set(0, 0, 0);
+        R.potion.rotation.x = 0;
+        R.potion.visible = isPotion(equipment?.offhand);
+        R.potionCork.visible = true;
       }
       // seated: hips on the seat surface (root origin = the seat's floor), shins hang down,
       // thighs tilt up on low seats (campfire logs) so the feet stay on the ground
@@ -1254,34 +1594,55 @@ export default function Avatar({
     R.root.updateWorldMatrix(true, true);
     const w = world.current;
     w.inv.copy(out.matrixWorld).invert();
-    w.spheres.length = 0;
-    for (const col of R.colliders) {
-      const v = new Vector3();
-      col.o.getWorldPosition(v);
-      w.spheres.push({ p: v, r: col.r * S * 1.02 });
+    for (let i = 0; i < R.colliders.length; i++) {
+      const col = R.colliders[i]!;
+      col.o.getWorldPosition(w.spheres[i]!.p);
+      w.spheres[i]!.r = col.r * S * 1.02;
     }
-    const anchor = (list: Vector3[], from: Object3D) => list.map((v) => from.localToWorld(v.clone()));
+    const anchorInto = (list: Vector3[], from: Object3D, outArr: Vector3[]) => {
+      for (let i = 0; i < list.length; i++) {
+        outArr[i]!.copy(list[i]!).applyMatrix4(from.matrixWorld);
+      }
+      return outArr;
+    };
     // the cape trails further when running / jumping (stronger drag + flutter)
     const speed = Math.min(1, s.vel.length() / 8),
       airborne = a === "Jump" ? 1 : 0;
     R.backPlane.point.set(0, 0, -0.19).applyMatrix4(R.chest.matrixWorld);
     R.backPlane.normal.set(0, 0, -1).transformDirection(R.chest.matrixWorld);
     // Air pressure trails the hem behind movement; turns sweep it sideways.
-    (w.airflow ??= new Vector3()).set(
+    w.airflow.set(
       Math.sin(s.time * 1.7) * 0.65 - Math.max(-4, Math.min(4, lv.x * 0.8 + turn * 0.45)),
       speed * 0.8,
       -(1.8 + speed * 12 + airborne * 2),
     ).applyQuaternion(w.q);
-    R.cape.update(dt, w.inv, anchor(R.capeA, R.chest), w.spheres, s.time, {
+    R.cape.update(dt, w.inv, anchorInto(R.capeA, R.chest, w.capeAnchors), w.spheres, s.time, {
       gravity: -9.5 - airborne * 2,
       wind: 1.2 + speed * 2.4,
       drag: 0.02,
       damp: 0.975,
       airflow: w.airflow,
     }, R.backPlane, R.chest.matrixWorld);
-    R.flapF.update(dt, w.inv, anchor(R.flapFA, R.hips), w.spheres, s.time, { gravity: -9, wind: 0.5 + speed * 2, drag: 0.05, damp: 0.98 });
-    R.flapB.update(dt, w.inv, anchor(R.flapBA, R.hips), w.spheres, s.time, { gravity: -9, wind: 0.5 + speed * 2, drag: 0.05, damp: 0.98 });
-    R.scarf.update(dt, w.inv, anchor(R.scarfA, R.chest), w.spheres, s.time, { gravity: -7, wind: 1 + speed * 1.5, drag: 0.03, damp: 0.985 });
+    R.flapF.update(dt, w.inv, anchorInto(R.flapFA, R.hips, w.flapFAnchors), w.spheres, s.time, { gravity: -9, wind: 0.5 + speed * 2, drag: 0.05, damp: 0.98 });
+    R.flapB.update(dt, w.inv, anchorInto(R.flapBA, R.hips, w.flapBAnchors), w.spheres, s.time, { gravity: -9, wind: 0.5 + speed * 2, drag: 0.05, damp: 0.98 });
+    R.scarf.update(dt, w.inv, anchorInto(R.scarfA, R.chest, w.scarfAnchors), w.spheres, s.time, { gravity: -7, wind: 1 + speed * 1.5, drag: 0.03, damp: 0.985 });
+    if (barrier.current) {
+      barrier.current.visible = (a === "Block" || s.guard > 0.12) && isShield(equipment?.offhand);
+    }
   });
-  return <group ref={outer} />;
+  return (
+    <group ref={outer}>
+      <mesh ref={barrier} position={[0, 1.05, 0]} visible={false}>
+        <sphereGeometry args={[1.05, 22, 16]} />
+        <meshStandardMaterial
+          color="#60efff"
+          emissive="#0ea5e9"
+          emissiveIntensity={1.5}
+          transparent
+          opacity={0.24}
+          depthWrite={false}
+        />
+      </mesh>
+    </group>
+  );
 }

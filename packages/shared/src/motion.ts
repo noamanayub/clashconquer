@@ -4,11 +4,14 @@ export const WORLD_HZ = 30;
 export const WORLD_DT = 1 / WORLD_HZ;
 export type MotionAnimation = "Idle" | "Walk" | "Run" | "Jump" | "Dodge";
 export interface MotionState {
+  knockbackX?: number;
+  knockbackZ?: number;
   x: number;
   y: number;
   z: number;
   vertical: number;
   stamina: number;
+  maxStamina?: number;
   grounded: boolean;
   tick: number;
   spentTick: number;
@@ -72,8 +75,9 @@ export function stepMotion(
     dt = WORLD_DT;
   const moving = input.forward !== 0 || input.right !== 0;
   const sprint =
-    input.sprint && !input.walk && moving && !s.exhausted && s.stamina > 0;
+    input.sprint && !input.walk && !input.block && moving && !s.exhausted && s.stamina > 0;
   let velocity = movementVector({ ...input, sprint }, s.stamina);
+  if (input.block) { velocity.x *= 0.45; velocity.z *= 0.45; s.spentTick = s.tick; }
   if (sprint) {
     s.stamina = Math.max(0, s.stamina - 14 * dt);
     s.spentTick = s.tick;
@@ -105,7 +109,10 @@ export function stepMotion(
   if (dodging)
     velocity = { x: s.dodgeX * MOVE.dodge, z: s.dodgeZ * MOVE.dodge };
   if (!sprint && !dodging && s.tick - s.spentTick > WORLD_HZ)
-    s.stamina = Math.min(100, s.stamina + 10 * dt);
+    s.stamina = Math.min(s.maxStamina ?? 100, s.stamina + 10 * dt);
+  velocity.x += s.knockbackX ?? 0; velocity.z += s.knockbackZ ?? 0;
+  s.knockbackX = Math.abs(s.knockbackX ?? 0) < 0.05 ? 0 : (s.knockbackX ?? 0) * Math.exp(-12 * dt);
+  s.knockbackZ = Math.abs(s.knockbackZ ?? 0) < 0.05 ? 0 : (s.knockbackZ ?? 0) * Math.exp(-12 * dt);
   s.vertical = Math.max(-25, s.vertical + MOVE.gravity * dt);
   const result = collide({
     x: velocity.x * dt,

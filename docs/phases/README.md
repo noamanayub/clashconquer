@@ -1,6 +1,6 @@
 # Development phases
 
-Build vertical slices: each phase includes client, authoritative backend, persistence/content and integration tests. A UI-only phase is not complete. Phase 1 is implemented and locally validated; see [report](../implementation/phase-01.md). Phase 2 is implemented and locally validated; see [report](../implementation/phase-02.md). Phases 3-8 remain planned.
+Build vertical slices: each phase includes client, authoritative backend, persistence/content and integration tests. A UI-only phase is not complete. Phase 1 is implemented and locally validated; see [report](../implementation/phase-01.md). Phase 2 is implemented and locally validated; see [report](../implementation/phase-02.md). Phase 3 is implemented and locally validated; see [report](../implementation/phase-03.md). Phase 4 is implemented and locally validated; see [report](../implementation/phase-04.md). Phase 5 (closing the 2–10-player MVP) is implemented and locally validated; see [report](../implementation/phase-05.md). Phases 6-8 remain planned.
 
 The initial playable MVP closes at phase 5 with 2–10 simultaneous players, one map/arena, gathering/inventory, public respawn and private elimination. Phase 6 expands content; phase 7 proves release quality and capacity; phase 8 is a future mode. Security and profiling begin in phase 1.
 

@@ -5,14 +5,24 @@ import { z } from "zod";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import {
   appearanceSchema,
+  BASE_INVENTORY_SLOTS,
   CONTENT_VERSION,
+  EMPTY_EQUIPPED_ITEMS,
+  EMPTY_PUBLIC_EQUIPMENT,
+  INITIAL_VITALS, loadoutVitalLimits,
+  MAX_ENERGY,
   MOVE,
   OBSTACLES,
   SPAWN,
   type Appearance,
+  type DuelLocationState,
+  type InventorySnapshot,
+  type PlayerProgression,
+  type PlayerVitals,
 } from "@clash/shared";
 import {
   RECONNECT_SECONDS,
+  type ArenaResultEvent,
   type CurrentSession,
   type PrivateRoomConfig,
   type RoomSummary,
@@ -22,10 +32,13 @@ import type { Config } from "../config.js";
 import { digest, token } from "../security.js";
 import { HttpError } from "../http-error.js";
 import { initializePhysics } from "./physics.js";
+import { InventoryService } from "./inventory.js";
 import { LobbyRoom, PublicWorldRoom, type SessionRoom } from "./rooms.js";
 type SeatReservation = Awaited<ReturnType<typeof matchMaker.joinById>>;
 
 export interface Lease {
+  civic?: import("@clash/shared").CivicSave;
+  penaltyUntil?: number | null;
   userId: string;
   authSessionId: string;
   authExpiresAt: number;
@@ -45,6 +58,18 @@ export interface Lease {
   lastInputSeq: number;
   lastQueuedSeq: number;
   inputs: WorldInput[];
+  vitals: PlayerVitals;
+  inventory: InventorySnapshot;
+  progression: PlayerProgression;
+  locationState: DuelLocationState;
+  duelId: string | null;
+  unsettledDuelId: string | null;
+  returnImmuneUntil: number | null;
+  lastArenaResult: ArenaResultEvent | null;
+  lastConsumeAt: number;
+  mutationQueue: Promise<void>;
+  seatCounted?: boolean;
+  lastSavedKey?: string;
   client?: Client;
   closing?: Promise<void>;
 }
@@ -53,26 +78,38 @@ const positionSchema = z.object({
   y: z.number().min(-1).max(8),
   z: z.number().min(-MOVE.bounds).max(MOVE.bounds),
 });
+const vitalsSchema = z.object({
+  hp: z.number().min(1).max(100000),
+  stamina: z.number().min(0).max(100000),
+  energy: z.number().min(0).max(MAX_ENERGY),
+});
 export class MultiplayerService {
   readonly rooms = new Map<string, SessionRoom>();
+  readonly publicShardIds: string[] = [];
+  private readonly roomOccupancy = new Map<string, number>();
   readonly leases = new Map<string, Lease>();
   readonly tickets = new Map<string, Lease>();
   readonly codes = new Map<string, string>();
   readonly presence = new Map<string, number>();
   readonly creationKey = token();
+  readonly inventory: InventoryService;
   private gameServer?: Server;
   private timer?: NodeJS.Timeout;
   private validating = false;
+  private lastSessionSweepAt = 0;
   private publicAdmission: Promise<unknown> = Promise.resolve();
   private stopping = false;
   readonly graceSeconds = RECONNECT_SECONDS;
   constructor(
     readonly prisma: PrismaClient,
     readonly config: Config,
-  ) {}
+  ) {
+    this.inventory = new InventoryService(prisma);
+  }
   async start() {
     if (this.gameServer) return;
     await initializePhysics();
+    await this.inventory.ensureCatalog();
     await this.prisma.roomConfig.updateMany({
       where: { status: "lobby" },
       data: { status: "closed" },
@@ -128,6 +165,8 @@ export class MultiplayerService {
             ? null
             : (l.reconnectUntil ?? l.ticketUntil),
           locationRevision: l.generation,
+          locationState: l.locationState,
+          duelId: l.duelId,
         };
   }
   list(userId: string): RoomSummary[] {
@@ -136,16 +175,19 @@ export class MultiplayerService {
       .map((r) => ({
         roomId: r.roomId,
         mode: r.mode,
-        name: r.mode === "public" ? "Greenvalley" : r.config!.name,
+        name:
+          r.mode === "public"
+            ? (r as PublicWorldRoom).shardNumber > 1
+              ? `Greenvalley #${(r as PublicWorldRoom).shardNumber}`
+              : "Greenvalley"
+            : r.config!.name,
         population: this.occupancy(r.roomId),
         capacity: r.maxClients,
         region: "local",
       }));
   }
   occupancy(roomId: string) {
-    return [...this.leases.values()].filter(
-      (l) => !l.revoked && l.roomId === roomId,
-    ).length;
+    return this.roomOccupancy.get(roomId) ?? 0;
   }
   private ensureAvailable(userId: string) {
     if (!this.gameServer || this.stopping)
@@ -227,14 +269,30 @@ export class MultiplayerService {
           );
         return await this.reserveSeat(lease, target.roomId);
       }
-      // Serialize shard allocation so simultaneous first joins cannot create duplicate empty shards.
+      // Serialize shard allocation so each public lobby fills to capacity before spilling to the next.
       const admission = this.publicAdmission.then(async () => {
-        let target = [...this.rooms.values()].find(
-          (r) => r.mode === "public" && this.occupancy(r.roomId) < r.maxClients,
-        );
+        let target: SessionRoom | undefined;
+        for (const shardId of this.publicShardIds) {
+          const candidate = this.rooms.get(shardId);
+          if (
+            candidate &&
+            candidate.mode === "public" &&
+            this.occupancy(shardId) < candidate.maxClients
+          ) {
+            target = candidate;
+            break;
+          }
+        }
         if (!target) {
-          const room = await matchMaker.createRoom("public_world", {});
+          const shardNumber = this.publicShardIds.length + 1;
+          const room = await matchMaker.createRoom("public_world", {
+            capacity: this.config.PUBLIC_SHARD_CAPACITY,
+            shardNumber,
+          });
           target = this.rooms.get(room.roomId);
+          if (target && !this.publicShardIds.includes(target.roomId)) {
+            this.publicShardIds.push(target.roomId);
+          }
         }
         if (!target)
           throw new HttpError(
@@ -286,6 +344,27 @@ export class MultiplayerService {
       lastInputSeq: 0,
       lastQueuedSeq: 0,
       inputs: [],
+      vitals: { ...INITIAL_VITALS },
+      inventory: {
+        containerId: "",
+        scope: "PUBLIC",
+        scopeId: "public",
+        revision: 0,
+        capacity: BASE_INVENTORY_SLOTS,
+        locked: false,
+        items: [],
+        equipment: { ...EMPTY_EQUIPPED_ITEMS },
+        publicEquipment: { ...EMPTY_PUBLIC_EQUIPMENT },
+        stats: { attack: 10, defense: 0 },
+      },
+      progression: { xp: 0, level: 1, skillPoints: 0, revision: 0 },
+      locationState: "WORLD",
+      duelId: null,
+      unsettledDuelId: null,
+      returnImmuneUntil: null,
+      lastArenaResult: null,
+      lastConsumeAt: 0,
+      mutationQueue: Promise.resolve(),
     };
     this.leases.set(userId, lease);
     try {
@@ -333,6 +412,8 @@ export class MultiplayerService {
         "That room is full, including reserved reconnect seats.",
       );
     lease.roomId = roomId;
+    lease.seatCounted = true;
+    this.roomOccupancy.set(roomId, (this.roomOccupancy.get(roomId) ?? 0) + 1);
     this.tickets.set(lease.ticket, lease);
     try {
       const reservation = await matchMaker.joinById(roomId, {
@@ -348,6 +429,12 @@ export class MultiplayerService {
       };
     } catch (error) {
       this.tickets.delete(lease.ticket);
+      if (lease.seatCounted) {
+        lease.seatCounted = false;
+        const nextOcc = Math.max(0, (this.roomOccupancy.get(roomId) ?? 1) - 1);
+        if (nextOcc === 0) this.roomOccupancy.delete(roomId);
+        else this.roomOccupancy.set(roomId, nextOcc);
+      }
       if (error instanceof HttpError) throw error;
       throw new HttpError(
         409,
@@ -398,16 +485,63 @@ export class MultiplayerService {
       y: SPAWN[1],
       z: SPAWN[2] + Math.floor(index / 2) * 2,
     };
-    const saved = await this.prisma.worldSave.upsert({
-      where: { userId: lease.userId },
-      create: {
-        userId: lease.userId,
-        position: spawn,
-        contentVersion: CONTENT_VERSION,
-        generation: lease.generation,
-      },
-      update: { generation: lease.generation },
-    });
+    const [saved, inventory, progression] = await Promise.all([
+      this.prisma.worldSave.upsert({
+        where: { userId: lease.userId },
+        create: {
+          userId: lease.userId,
+          position: spawn,
+          vitals: {
+            hp: INITIAL_VITALS.hp,
+            stamina: INITIAL_VITALS.stamina,
+            energy: INITIAL_VITALS.energy,
+          },
+          inventoryRevision: 0,
+          contentVersion: CONTENT_VERSION,
+          generation: lease.generation,
+        },
+        update: { generation: lease.generation },
+      }),
+      this.inventory.getOrCreateSnapshot(lease.userId, "PUBLIC", "public"),
+      this.prisma.progression.upsert({
+        where: { userId: lease.userId },
+        create: {
+          userId: lease.userId,
+          xp: 0,
+          level: 1,
+          skillPoints: 0,
+          revision: 0,
+        },
+        update: {},
+      }),
+    ]);
+    lease.inventory = inventory;
+    lease.progression = {
+      xp: progression.xp,
+      level: progression.level,
+      skillPoints: progression.skillPoints,
+      revision: progression.revision,
+    };
+    const limits = loadoutVitalLimits(inventory.stats);
+    const parsedVitals = vitalsSchema.safeParse(saved.vitals);
+    const { civicSaveSchema, freshCivicSave } = await import("@clash/shared");
+    const civic = civicSaveSchema.safeParse((saved.vitals as { civic?: unknown })?.civic);
+    lease.civic = civic.success ? civic.data : freshCivicSave();
+    const rawPenalty = (saved.vitals as { penaltyUntil?: unknown })?.penaltyUntil;
+    lease.penaltyUntil =
+      typeof rawPenalty === "number" && rawPenalty > Date.now()
+        ? rawPenalty
+        : null;
+    lease.vitals = parsedVitals.success
+      ? {
+          hp: Math.min(limits.maxHp, Math.round(parsedVitals.data.hp)),
+          maxHp: limits.maxHp,
+          stamina: Math.min(limits.maxStamina, parsedVitals.data.stamina),
+          maxStamina: limits.maxStamina,
+          energy: Math.round(parsedVitals.data.energy),
+          maxEnergy: MAX_ENERGY,
+        }
+      : { ...INITIAL_VITALS, ...limits };
     const parsed = positionSchema.safeParse(saved.position);
     if (saved.contentVersion !== CONTENT_VERSION || !parsed.success)
       return spawn;
@@ -422,14 +556,70 @@ export class MultiplayerService {
       return spawn;
     return parsed.data;
   }
+  async loadCivic(lease: Lease) {
+    const { civicSaveSchema, freshCivicSave } = await import("@clash/shared");
+    const saved = await this.prisma.worldSave.findUnique({ where: { userId: lease.userId } });
+    const parsed = civicSaveSchema.safeParse((saved?.vitals as { civic?: unknown } | undefined)?.civic);
+    lease.civic = parsed.success ? parsed.data : freshCivicSave();
+  }
+  async saveCivic(lease: Lease) {
+    const saved = await this.prisma.worldSave.findUnique({ where: { userId: lease.userId } });
+    const vitals = saved?.vitals && typeof saved.vitals === "object" && !Array.isArray(saved.vitals) ? saved.vitals : { hp: 100, stamina: 100, energy: 100 };
+    await this.prisma.worldSave.upsert({
+      where: { userId: lease.userId },
+      create: { userId: lease.userId, position: { x: 0, y: 1.1, z: 12 }, vitals: { ...vitals, civic: lease.civic! }, contentVersion: CONTENT_VERSION, generation: lease.generation },
+      update: { vitals: { ...vitals, civic: lease.civic! } },
+    });
+  }
   async savePosition(
     lease: Lease,
-    position: { x: number; y: number; z: number },
+    position: { x: number; y: number; z: number; stamina?: number },
+    vitals?: Partial<PlayerVitals>,
   ) {
+    const limits = loadoutVitalLimits(lease.inventory.stats);
+    const currentVitals = lease.vitals ?? INITIAL_VITALS;
+    const hp = Math.max(
+      1,
+      Math.min(limits.maxHp, Math.round(vitals?.hp ?? currentVitals.hp)),
+    );
+    const stamina = Math.max(
+      0,
+      Math.min(
+              Math.round(
+          vitals?.stamina ??
+            (typeof position.stamina === "number"
+              ? position.stamina
+              : currentVitals.stamina),
+        ),
+      ),
+    );
+    const energy = Math.max(
+      0,
+      Math.min(MAX_ENERGY, Math.round(vitals?.energy ?? currentVitals.energy)),
+    );
+    if (lease.vitals) {
+      lease.vitals = {
+        ...lease.vitals,
+        ...limits,
+        hp,
+        stamina,
+        energy,
+      };
+    }
     await this.prisma.worldSave.updateMany({
       where: { userId: lease.userId, generation: lease.generation },
       data: {
         position: { x: position.x, y: position.y, z: position.z },
+        vitals: {
+          hp,
+          stamina,
+          energy,
+          ...(lease.civic ? { civic: lease.civic } : {}),
+          ...(lease.penaltyUntil && lease.penaltyUntil > Date.now()
+            ? { penaltyUntil: lease.penaltyUntil }
+            : {}),
+        },
+        inventoryRevision: lease.inventory?.revision ?? 0,
         contentVersion: CONTENT_VERSION,
       },
     });
@@ -449,6 +639,15 @@ export class MultiplayerService {
   }
   async release(lease: Lease) {
     this.tickets.delete(lease.ticket);
+    if (lease.seatCounted && lease.roomId) {
+      lease.seatCounted = false;
+      const nextOcc = Math.max(
+        0,
+        (this.roomOccupancy.get(lease.roomId) ?? 1) - 1,
+      );
+      if (nextOcc === 0) this.roomOccupancy.delete(lease.roomId);
+      else this.roomOccupancy.set(lease.roomId, nextOcc);
+    }
     if (this.leases.get(lease.userId) === lease)
       this.leases.delete(lease.userId);
     lease.revoked = true;
@@ -495,6 +694,9 @@ export class MultiplayerService {
   }
   async roomClosed(room: SessionRoom) {
     this.rooms.delete(room.roomId);
+    this.roomOccupancy.delete(room.roomId);
+    const idx = this.publicShardIds.indexOf(room.roomId);
+    if (idx !== -1) this.publicShardIds.splice(idx, 1);
     if (room.mode === "lobby") {
       this.codes.delete(digest((room as LobbyRoom).code));
       await this.prisma.roomConfig.updateMany({
@@ -504,16 +706,18 @@ export class MultiplayerService {
     }
   }
   private async sweep() {
+    const now = Date.now();
     for (const [id, until] of this.presence)
-      if (until < Date.now()) this.presence.delete(id);
+      if (until < now) this.presence.delete(id);
     for (const l of [...this.leases.values()])
       if (
         !l.connected &&
         l.reconnectUntil === null &&
-        l.ticketUntil < Date.now()
+        l.ticketUntil < now
       )
         await this.leave(l.userId);
-    if (this.validating) return;
+    if (this.validating || now - this.lastSessionSweepAt < 15_000) return;
+    this.lastSessionSweepAt = now;
     this.validating = true;
     try {
       const leases = [...this.leases.values()];

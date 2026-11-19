@@ -15,7 +15,7 @@ export const view = { indoor: null as string | null, floor: 0 };
 export const reach = { start: -10, dx: 0, dz: 1 };
 export const REACH_TIME = 0.9;
 /** local sword stance: right mouse swings (attack = swing start), left mouse held = guard */
-export const combat = { attack: -10, defend: false };
+export const combat = { attack: -10000, attackHand: "weapon" as "weapon" | "offhand", drink: -10000, defend: false };
 export const ATTACK_TIME = 0.55;
 export function nearestDoor(x: number, y: number, z: number, yaw?: number, max = 1.6) {
   let best: (typeof DOORS)[number] | null = null,

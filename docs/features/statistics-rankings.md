@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 5](../phases/phase-05-survival-mvp.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 5 verified match results (`MatchResult`, `ParticipantResult`, `GET /api/v1/matches/:id/results` and `GET /api/v1/me/history`) implemented and locally validated: [scope and evidence](../implementation/phase-05.md). Phase 6 seasonal Elo leaderboards and achievement grants remain planned.
+
 ## Purpose and player flow
 
 Show trustworthy performance history without rewarding unverified client claims.

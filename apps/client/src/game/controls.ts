@@ -2,6 +2,32 @@ import type { Preferences } from "@clash/shared";
 
 type FocusCanvas = EventTarget & { tabIndex: number; focus: (options?: FocusOptions) => void };
 type PointerHost = EventTarget & { pointerLockElement: EventTarget | null };
+export function bindExplorationCombat(options: {
+  pointer: PointerHost; canvas: EventTarget; blocked: () => boolean;
+  onAttack: () => void; onGuard: (active: boolean) => void;
+  onLeftAction?: () => void;
+}) {
+  const press = (event: Event) => {
+    const mouse = event as MouseEvent;
+    if (options.blocked()) return;
+    const captured = options.pointer.pointerLockElement === options.canvas;
+    // Explicit right-clicks on the canvas also work with drag-to-look / rejected pointer lock.
+    if (!captured && !(mouse.button === 2 && mouse.target === options.canvas)) return;
+    if (mouse.button === 0) { if (options.onLeftAction) options.onLeftAction(); else options.onGuard(true); }
+    if (mouse.button === 2) { mouse.preventDefault(); options.onAttack(); }
+  };
+  const release = (event: Event) => { if ((event as MouseEvent).button === 0) options.onGuard(false); };
+  const noMenu = (event: Event) => event.preventDefault();
+  options.pointer.addEventListener("mousedown", press);
+  options.pointer.addEventListener("mouseup", release);
+  options.canvas.addEventListener("contextmenu", noMenu);
+  return () => {
+    options.pointer.removeEventListener("mousedown", press);
+    options.pointer.removeEventListener("mouseup", release);
+    options.canvas.removeEventListener("contextmenu", noMenu);
+    options.onGuard(false);
+  };
+}
 export function focusGameCanvas(canvas: FocusCanvas) {
   canvas.tabIndex = 0;
   canvas.focus({ preventScroll: true });

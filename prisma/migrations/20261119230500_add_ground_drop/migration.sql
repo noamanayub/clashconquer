@@ -1,0 +1,14 @@
+CREATE TABLE "GroundDrop" (
+  "id" UUID NOT NULL,
+  "definitionId" TEXT NOT NULL,
+  "quantity" INTEGER NOT NULL,
+  "upgradeLevel" INTEGER NOT NULL DEFAULT 1,
+  "x" DOUBLE PRECISION NOT NULL,
+  "y" DOUBLE PRECISION NOT NULL,
+  "z" DOUBLE PRECISION NOT NULL,
+  "zone" TEXT NOT NULL DEFAULT 'village',
+  "expiresAt" TIMESTAMP(3),
+  "droppedBy" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "GroundDrop_pkey" PRIMARY KEY ("id")
+);

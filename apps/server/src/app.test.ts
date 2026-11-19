@@ -172,14 +172,14 @@ test("phase 1 account, session, CSRF, revision and persistence flow", async () =
   response = await app.inject({ url: "/api/v1/me", cookies: priorSession });
   assert.equal(response.statusCode, 401);
 });
-test("manifest honestly exposes the phase 2 capabilities", async () => {
+test("manifest honestly exposes the phase 4 capabilities", async () => {
   const response = await app.inject({ url: "/api/v1/content/manifest" });
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json().data.capabilities, {
     localExploration: false,
     multiplayer: true,
-    inventory: false,
-    combat: false,
+    inventory: true,
+    combat: true,
   });
   const asset = response.json().data.assets[0];
   const bytes = readFileSync("apps/client/public/assets/wayfarer-v1.glb");

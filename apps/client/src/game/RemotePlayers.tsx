@@ -62,7 +62,11 @@ function RemotePlayer({
   }, -50);
   return (
     <group ref={group}>
-      <Avatar appearance={player.appearance} animation={animation} />
+      <Avatar
+        appearance={player.appearance}
+        equipment={player.equipment}
+        animation={animation}
+      />
     </group>
   );
 }

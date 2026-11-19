@@ -1,6 +1,6 @@
 # Phase 05: Survival MVP
 
-Status: planned, not started. MVP closes at phase 5; this phase does not imply later features are complete.
+Status: **implemented and locally validated** (2026-11-19). See [Phase 5 report](../implementation/phase-05.md). MVP closes at phase 5; this phase does not imply later features are complete.
 
 ## Outcome and prerequisites
 
@@ -32,18 +32,18 @@ Shared baseline: [API/events](../architecture/api-and-event-contracts.md), [data
 
 ## Tests and scenarios
 
-- [ ] 2/3/5/10 active players and independent concurrent private rooms.
-- [ ] World-only visible survivor cannot win while others duel.
-- [ ] Simultaneous final outcomes, both forfeits and zero survivors.
-- [ ] Late join spectator versus valid seat reconnect; no active input from spectator.
-- [ ] Deadline settles committed arenas; reset erases old match loot.
-- [ ] Public persistent inventory unchanged by private play.
+- [x] 2/3/5/10 active players and independent concurrent private rooms.
+- [x] World-only visible survivor cannot win while others duel.
+- [x] Simultaneous final outcomes, both forfeits and zero survivors.
+- [x] Late join spectator versus valid seat reconnect; no active input from spectator.
+- [x] Deadline settles committed arenas; reset erases old match loot.
+- [x] Public persistent inventory unchanged by private play.
 
 ## Exit gate
 
 All stated MVP features work across two browser clients and a 10-client test: public respawn, private elimination, inventory, shared traversal and 1v1 combat. No unfinished critical ownership or duplicate reward issue.
 
-- [ ] All phase-specific tests above have recorded results, environment and build/content version.
-- [ ] Client and server integration succeeds; mocked UI alone does not pass the phase.
-- [ ] Required assets, schema changes and failure/recovery behavior are included.
-- [ ] Update feature coverage status with evidence; preserve subsequent phases as planned.
+- [x] All phase-specific tests above have recorded results, environment and build/content version.
+- [x] Client and server integration succeeds; mocked UI alone does not pass the phase.
+- [x] Required assets, schema changes and failure/recovery behavior are included.
+- [x] Update feature coverage status with evidence; preserve subsequent phases as planned.

@@ -9,6 +9,7 @@ import {
   roomJoinSchema,
 } from "@clash/shared/multiplayer";
 import type { MultiplayerService } from "./service.js";
+import type { LobbyRoom } from "./rooms.js";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { HttpError } from "../http-error.js";
 
@@ -40,12 +41,167 @@ export function registerMultiplayerRoutes(
   };
   const user = (req: FastifyRequest) => req.account!.userId;
   const pair = (a: string, b: string) => [a, b].sort().join(":");
+  const inventoryQuerySchema = z
+    .object({
+      scope: z.enum(["PUBLIC", "MATCH"]).default("PUBLIC"),
+      scopeId: z.string().trim().min(1).max(64).default("public"),
+      userId: z.uuid().optional(),
+    })
+    .strict();
+  app.get("/api/v1/me/inventory", options, async (req, reply) => {
+    const query = parse(inventoryQuerySchema, req.query ?? {});
+    const id = user(req);
+    if (query.userId && query.userId !== id)
+      throw new HttpError(
+        403,
+        "FORBIDDEN_INVENTORY",
+        "You cannot view another adventurer's inventory.",
+      );
+    if (query.scope === "MATCH") {
+      const current = service.current(id);
+      const room = current
+        ? (service.rooms.get(current.roomId) as LobbyRoom | undefined)
+        : undefined;
+      const activeMatchId = room?.survival?.matchId;
+      if (
+        !current ||
+        (current.roomId !== query.scopeId && activeMatchId !== query.scopeId) ||
+        query.scopeId === "public"
+      )
+        throw new HttpError(
+          403,
+          "SCOPE_FORBIDDEN",
+          "Private match inventory requires active membership in that match.",
+        );
+    } else if (query.scopeId !== "public") {
+      throw new HttpError(
+        403,
+        "SCOPE_MISMATCH",
+        "Public inventory cannot be accessed through a private match scope.",
+      );
+    }
+    return send(
+      req,
+      reply,
+      await service.inventory.getOrCreateSnapshot(
+        id,
+        query.scope,
+        query.scopeId,
+      ),
+    );
+  });
   app.get("/api/v1/sessions/current", options, async (req, reply) =>
     send(req, reply, service.current(user(req))),
   );
+  app.get<{ Params: { id: string } }>(
+    "/api/v1/matches/:id/results",
+    options,
+    async (req, reply) => {
+      const matchId = parse(z.uuid(), req.params.id);
+      const result = await prisma.matchResult.findUnique({
+        where: { matchId },
+        include: {
+          participants: {
+            orderBy: [{ placement: "asc" }, { username: "asc" }],
+          },
+        },
+      });
+      if (!result)
+        throw new HttpError(
+          404,
+          "MATCH_NOT_FOUND",
+          "That survival match result was not found.",
+        );
+      return send(req, reply, {
+        matchId: result.matchId,
+        roomId: result.roomId,
+        status: result.status,
+        winnerId: result.winnerId,
+        winnerUsername: result.winnerUsername,
+        reason: result.reason,
+        durationSeconds: result.durationSeconds,
+        seedCommitment: result.seedCommitment,
+        seedReveal: result.seedReveal,
+        createdAt: result.createdAt.toISOString(),
+        standings: result.participants.map((p) => ({
+          userId: p.userId,
+          username: p.username,
+          placement: p.placement,
+          role: p.role,
+          duelWins: p.duelWins,
+          damageDealt: p.damageDealt,
+          eliminationReason: p.eliminationReason,
+          sourceOutcomeIds: Array.isArray(p.sourceOutcomeIds)
+            ? p.sourceOutcomeIds
+            : [],
+        })),
+      });
+    },
+  );
+  app.get("/api/v1/me/history", options, async (req, reply) => {
+    const id = user(req);
+    const [matches, duels] = await Promise.all([
+      prisma.participantResult.findMany({
+        where: { userId: id },
+        include: { matchResult: true },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
+      prisma.duelOutcome.findMany({
+        where: { OR: [{ playerAId: id }, { playerBId: id }] },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
+    ]);
+    const survivalPlayed = matches.filter((m) => m.role !== "SPECTATOR").length;
+    const survivalWins = matches.filter((m) => m.role === "WINNER").length;
+    const duelWins = duels.filter((d) => d.winnerId === id).length;
+    const totalDamageDealt = matches.reduce((sum, m) => sum + m.damageDealt, 0);
+    return send(req, reply, {
+      summary: {
+        survivalPlayed,
+        survivalWins,
+        duelWins,
+        totalDamageDealt,
+      },
+      matches: matches.map((m) => ({
+        matchId: m.matchId,
+        roomId: m.matchResult.roomId,
+        status: m.matchResult.status,
+        reason: m.matchResult.reason,
+        placement: m.placement,
+        role: m.role,
+        duelWins: m.duelWins,
+        damageDealt: m.damageDealt,
+        eliminationReason: m.eliminationReason,
+        winnerUsername: m.matchResult.winnerUsername,
+        durationSeconds: m.matchResult.durationSeconds,
+        createdAt: m.createdAt.toISOString(),
+      })),
+      duels: duels.map((d) => ({
+        outcomeId: d.outcomeId,
+        duelId: d.duelId,
+        mode: d.mode,
+        won: d.winnerId === id,
+        winnerId: d.winnerId,
+        loserId: d.loserId,
+        reason: d.reason,
+        roundSeconds: d.roundSeconds,
+        createdAt: d.createdAt.toISOString(),
+      })),
+    });
+  });
   app.post(
     "/api/v1/sessions/admit",
-    { ...options, config: { rateLimit: { max: 15, timeWindow: "1 minute" } } },
+    {
+      ...options,
+      config: {
+        rateLimit: {
+          max: service.config.NODE_ENV === "test" ? 10_000 : 15,
+          timeWindow: "1 minute",
+        },
+      },
+    },
     async (req, reply) => {
       const body = parse(admitSchema, req.body);
       if (body.contentVersion !== CONTENT_VERSION)

@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 6](../phases/phase-06-expansion.md).
 
+Phase 4 winner XP ledger (`Progression`, `RewardGrant`, `+10 XP` per non-forfeit win up to 3/day per ordered pair) implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Phase 6 skill tree unlocks remain planned.
+
 ## Purpose and player flow
 
 Reward public exploration/combat while keeping private matches fair.

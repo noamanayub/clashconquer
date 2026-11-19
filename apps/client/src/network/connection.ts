@@ -1,14 +1,38 @@
 import { Client, type SeatReservation, type Room } from "@colyseus/sdk";
 import {
+  BASE_INVENTORY_SLOTS,
   CONTENT_VERSION,
+  EMPTY_EQUIPPED_ITEMS,
+  EMPTY_PUBLIC_EQUIPMENT,
+  INITIAL_VITALS,
   PROTOCOL_VERSION,
+  type ArenaControlInput,
+  type DuelLocationState,
+  type EquipmentSlotName,
   type GameInput,
+  type GroundDropView,
+  type InventorySnapshot,
+  type ItemId,
+  type PlayerProgression,
+  type PlayerVitals,
+  type WorldNodeState,
 } from "@clash/shared";
 import type {
+  ArenaInputCommand,
+  ArenaResultEvent,
+  ArenaSnapshot,
+  CommandAck,
+  CommandError,
   CurrentSession,
+  DuelOfferedEvent,
+  DuelPrepareEvent,
   LobbySnapshot,
+  LocationChangedEvent,
+  MatchResultEvent,
   PublicPlayer,
   RoomSnapshot,
+  SpectatorProjection,
+  SurvivalState,
   WorldInput,
   WorldSnapshot,
 } from "@clash/shared/multiplayer";
@@ -26,11 +50,37 @@ interface ResumeRecord {
   mode: "public" | "lobby";
   token: string;
 }
+export interface InventoryNotice {
+  kind: "error" | "success" | "info";
+  text: string;
+  at: number;
+}
 export interface ConnectionView {
+  civic: import("@clash/shared").CivicSnapshot | null;
+  tradeTarget: string | null;
+  civicNotice: string;
   status: "joining" | "connected" | "reconnecting" | "left" | "error";
   message: string;
   population: number;
+  capacity: number;
   players: PublicPlayer[];
+  vitals: PlayerVitals;
+  inventory: InventorySnapshot;
+  progression: PlayerProgression;
+  locationState: DuelLocationState;
+  penaltyUntil: number | null;
+  activeChallenge: DuelOfferedEvent | null;
+  prepare: DuelPrepareEvent | null;
+  arena: ArenaSnapshot | null;
+  arenaResult: ArenaResultEvent | null;
+  returnImmuneUntil: number | null;
+  survival: SurvivalState | null;
+  spectatorProjection: SpectatorProjection | null;
+  matchResult: MatchResultEvent | null;
+  nodes: WorldNodeState[];
+  groundDrops: GroundDropView[];
+  pendingRequestId: string | null;
+  inventoryNotice: InventoryNotice | null;
   lobby: LobbySnapshot | null;
   rtt: number | null;
 }
@@ -38,6 +88,18 @@ export interface RemoteFrame {
   receivedAt: number;
   snapshot: WorldSnapshot;
 }
+const EMPTY_INVENTORY: InventorySnapshot = {
+  containerId: "",
+  scope: "PUBLIC",
+  scopeId: "public",
+  revision: 0,
+  capacity: BASE_INVENTORY_SLOTS,
+  locked: false,
+  items: [],
+  equipment: { ...EMPTY_EQUIPPED_ITEMS },
+  publicEquipment: { ...EMPTY_PUBLIC_EQUIPMENT },
+  stats: { attack: 10, defense: 0 },
+};
 const storageKey = "cc_realtime";
 let pendingAdmission: Admission | null = null;
 export function stashAdmission(admission: Admission) {
@@ -52,16 +114,39 @@ export class RealmConnection {
   latest: WorldSnapshot | null = null;
   frames: RemoteFrame[] = [];
   nextInputSeq = 1;
+  nextArenaInputSeq = 1;
   private listeners = new Set<() => void>();
   private active = true;
   private timer?: ReturnType<typeof setInterval>;
   private fingerprint = "";
   private epoch = "";
+  private readySentForDuelId = "";
   private view: ConnectionView = {
+    civic: null,
+    tradeTarget: null,
+    civicNotice: "",
     status: "joining",
     message: "Opening the realm…",
     population: 0,
+    capacity: 10,
     players: [],
+    vitals: { ...INITIAL_VITALS },
+    inventory: EMPTY_INVENTORY,
+    progression: { xp: 0, level: 1, skillPoints: 0, revision: 0 },
+    locationState: "WORLD",
+    activeChallenge: null,
+    prepare: null,
+    arena: null,
+    arenaResult: null,
+    returnImmuneUntil: null,
+    penaltyUntil: null,
+    survival: null,
+    spectatorProjection: null,
+    matchResult: null,
+    nodes: [],
+    groundDrops: [],
+    pendingRequestId: null,
+    inventoryNotice: null,
     lobby: null,
     rtt: null,
   };
@@ -81,6 +166,12 @@ export class RealmConnection {
     this.view = { ...this.view, ...patch };
     for (const listener of this.listeners) listener();
   }
+  clearInventoryNotice = () => {
+    if (this.view.inventoryNotice) this.update({ inventoryNotice: null });
+  };
+  dismissArenaResult = () => {
+    if (this.view.arenaResult) this.update({ arenaResult: null });
+  };
   private store() {
     if (!this.room) return;
     sessionStorage.setItem(
@@ -102,7 +193,7 @@ export class RealmConnection {
       } catch {
         sessionStorage.removeItem(storageKey);
       }
-      let room: Room<unknown, unknown>;
+      let room: Room<unknown, unknown> | null = null;
       const cached = pendingAdmission;
       if (
         cached &&
@@ -120,24 +211,28 @@ export class RealmConnection {
         stored?.userId === this.userId &&
         stored.roomId === current.roomId
       ) {
-        let failure: unknown;
         let resumed: Room<unknown, unknown> | null = null;
-        for (let i = 0; i < 4 && this.active; i++) {
+        for (let i = 0; i < 3 && this.active; i++) {
           try {
             resumed = await this.client.reconnect<unknown>(stored.token);
             break;
-          } catch (error) {
-            failure = error;
-            await new Promise((resolve) => setTimeout(resolve, 250));
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, 200));
           }
         }
-        if (!resumed) throw failure ?? new Error("Reconnect failed");
-        room = resumed;
-      } else {
-        if (current)
-          throw new Error(
-            "You already have a session in another tab. Leave it before opening another.",
-          );
+        if (resumed) {
+          room = resumed;
+        } else {
+          // Stale or expired reconnection token (e.g. after server restart): clear & re-admit cleanly.
+          sessionStorage.removeItem(storageKey);
+          await api("/sessions/leave", { method: "POST" }).catch(() => {});
+        }
+      } else if (current) {
+        throw new Error(
+          "You already have a session in another tab. Leave it before opening another.",
+        );
+      }
+      if (!room) {
         sessionStorage.removeItem(storageKey);
         const admission = await api<Admission>("/sessions/admit", {
           method: "POST",
@@ -171,12 +266,104 @@ export class RealmConnection {
             rtt: Math.max(0, Math.round(performance.now() - sent)),
           });
       });
-      room.onMessage("command.error", (value: { message?: string }) =>
+      room.onMessage("command.error", (value: CommandError) =>
         this.update({
+          pendingRequestId:
+            !value.requestId || value.requestId === this.view.pendingRequestId
+              ? null
+              : this.view.pendingRequestId,
           message: value.message ?? "That action could not be completed.",
+          inventoryNotice: {
+            kind: "error",
+            text: value.message ?? "That action could not be completed.",
+            at: Date.now(),
+          },
         }),
       );
-      room.onMessage("command.ack", () => this.update({ message: "" }));
+      room.onMessage("command.ack", (value: CommandAck) =>
+        this.update({
+          pendingRequestId:
+            !value?.requestId || value.requestId === this.view.pendingRequestId
+              ? null
+              : this.view.pendingRequestId,
+          message: "",
+        }),
+      );
+      room.onMessage("duel.offered", (value: DuelOfferedEvent) => {
+        this.update({ activeChallenge: value });
+      });
+      room.onMessage("civic.trade", (value: { targetId: string }) => this.update({ tradeTarget: value.targetId, civicNotice: "" }));
+      room.onMessage("civic.notice", (value: string) => this.update({ civicNotice: value }));
+      room.onMessage(
+        "duel.declined",
+        (value: { challengeId: string; byUsername: string }) => {
+          this.update({
+            activeChallenge: null,
+            inventoryNotice: {
+              kind: "info",
+              text: `${value.byUsername} declined the duel challenge.`,
+              at: Date.now(),
+            },
+          });
+        },
+      );
+      room.onMessage("duel.prepare", (value: DuelPrepareEvent) => {
+        this.update({
+          activeChallenge: null,
+          prepare: value,
+          locationState: "TRANSFERRING",
+        });
+        this.confirmArenaReady(value.duelId);
+      });
+      room.onMessage(
+        "duel.aborted",
+        (value: { duelId: string; reason: string }) => {
+          this.readySentForDuelId = "";
+          this.update({
+            prepare: null,
+            arena: null,
+            locationState: "WORLD",
+            inventoryNotice: {
+              kind: "error",
+              text: value.reason,
+              at: Date.now(),
+            },
+          });
+        },
+      );
+      room.onMessage("location.changed", (value: LocationChangedEvent) => {
+        this.epoch = value.locationRevision;
+        if (value.mode === "arena") {
+          this.nextArenaInputSeq = 1;
+          this.update({
+            locationState: "ARENA",
+            prepare: null,
+            activeChallenge: null,
+          });
+        } else {
+          this.readySentForDuelId = "";
+          this.frames = [];
+          this.update({
+            locationState: "WORLD",
+            arena: null,
+            prepare: null,
+          });
+        }
+      });
+      room.onMessage("arena.result", (value: ArenaResultEvent) => {
+        this.update({
+          arenaResult: value,
+          arena: null,
+          prepare: null,
+        });
+      });
+      room.onMessage("match.result", (value: MatchResultEvent) => {
+        this.update({
+          matchResult: value,
+          arena: null,
+          prepare: null,
+        });
+      });
       room.onMessage("session.revoked", (value: { reason?: string }) => {
         sessionStorage.removeItem(storageKey);
         this.update({
@@ -188,6 +375,7 @@ export class RealmConnection {
       room.onDrop(() =>
         this.update({
           status: "reconnecting",
+          pendingRequestId: null,
           message: "Connection interrupted. Your seat is held for 30 seconds.",
         }),
       );
@@ -199,6 +387,7 @@ export class RealmConnection {
         });
         this.update({
           status: "reconnecting",
+          pendingRequestId: null,
           message: "Restoring the latest server state…",
         });
       });
@@ -207,6 +396,7 @@ export class RealmConnection {
           sessionStorage.removeItem(storageKey);
           this.update({
             status: "left",
+            pendingRequestId: null,
             message: "The session ended or your reconnect window expired.",
           });
         }
@@ -255,7 +445,7 @@ export class RealmConnection {
       return;
     }
     if (snapshot.kind === "world") {
-      if (this.epoch !== snapshot.locationRevision) {
+      if (this.epoch !== snapshot.locationRevision || this.latest?.civic?.zone !== snapshot.civic?.zone) {
         this.epoch = snapshot.locationRevision;
         this.frames = [];
         this.nextInputSeq = snapshot.lastProcessedInputSeq + 1;
@@ -263,12 +453,32 @@ export class RealmConnection {
       this.latest = snapshot;
       this.frames.push({ receivedAt: performance.now(), snapshot });
       if (this.frames.length > 8) this.frames.shift();
-      const signature = snapshot.players
+      const playerSig = snapshot.players
         .map(
           (p) =>
-            `${p.id}:${p.connected}:${p.appearance.cape}:${p.appearance.hair}:${p.appearance.skin}`,
+            `${p.id}:${p.connected}:${p.appearance.cape}:${p.appearance.hair}:${p.appearance.skin}:${p.hp}:${p.wantedStars ?? 0}:${p.equipment?.weapon ?? ""}:${p.equipment?.offhand ?? ""}:${p.equipment?.chest ?? ""}`,
         )
         .join("|");
+      const nodeSig = (snapshot.nodes ?? [])
+        .map((n) => `${n.id}:${n.available ? 1 : 0}`)
+        .join("|");
+      const invRevision = snapshot.inventory?.revision ?? 0;
+      const progRevision = snapshot.progression?.revision ?? 0;
+      const challengeSig = snapshot.activeChallenge?.challengeId ?? "";
+      const prepSig = snapshot.prepare?.duelId ?? "";
+      const locState = snapshot.locationState ?? "WORLD";
+      const survivalSig = snapshot.survival
+        ? `${snapshot.survival.status}:${snapshot.survival.aliveCount}:${snapshot.survival.activeArenaCount}:${snapshot.survival.role}:${snapshot.survival.spectatingTargetId ?? ""}:${snapshot.survival.matchResult?.matchId ?? ""}`
+        : "";
+      const specSig = snapshot.spectatorProjection
+        ? `${snapshot.spectatorProjection.mode}:${snapshot.spectatorProjection.targetId ?? ""}:${snapshot.spectatorProjection.arenaState?.frame ?? 0}`
+        : "";
+      const vitalsSig = `${snapshot.vitals?.hp ?? 100}:${Math.round(snapshot.vitals?.stamina ?? 100)}:${snapshot.vitals?.energy ?? 100}`;
+      const civicSig = snapshot.civic ? JSON.stringify({ ...snapshot.civic, npcs: snapshot.civic.npcs.map(({ x: _x, z: _z, facing: _facing, ...npc }) => npc) }) : "";
+      const signature = `${playerSig}#${nodeSig}#${invRevision}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${specSig}#${vitalsSig}#${civicSig}`;
+      if (snapshot.prepare && this.readySentForDuelId !== snapshot.prepare.duelId) {
+        this.confirmArenaReady(snapshot.prepare.duelId);
+      }
       if (
         signature !== this.fingerprint ||
         this.view.status !== "connected" ||
@@ -279,15 +489,59 @@ export class RealmConnection {
           status: "connected",
           message: "",
           population: snapshot.population,
+          capacity: snapshot.capacity ?? 10,
           players: snapshot.players,
+          vitals: snapshot.vitals ?? { ...INITIAL_VITALS },
+          inventory: snapshot.inventory ?? EMPTY_INVENTORY,
+          progression: snapshot.progression ?? this.view.progression,
+          locationState: locState,
+          activeChallenge: snapshot.activeChallenge ?? null,
+          prepare: snapshot.prepare ?? null,
+          arena: locState === "WORLD" ? null : this.view.arena,
+          returnImmuneUntil: snapshot.returnImmuneUntil ?? null,
+          penaltyUntil: snapshot.penaltyUntil ?? null,
+          survival: snapshot.survival ?? null,
+          spectatorProjection: snapshot.spectatorProjection ?? null,
+          matchResult: snapshot.survival?.matchResult ?? this.view.matchResult,
+          nodes: snapshot.nodes ?? [],
+          groundDrops: snapshot.groundDrops ?? [],
+          civic: snapshot.civic ?? null,
+          ...(this.view.civic?.zone !== snapshot.civic?.zone ? { tradeTarget: null } : {}),
         });
       }
-    } else if (snapshot.kind === "lobby")
+    } else if (snapshot.kind === "arena") {
+      if (this.epoch !== snapshot.locationRevision) {
+        this.epoch = snapshot.locationRevision;
+        const selfFighter = snapshot.state.fighters.find(
+          (f) => f.userId === this.userId,
+        );
+        this.nextArenaInputSeq = (selfFighter?.lastProcessedInputSeq ?? 0) + 1;
+      }
+      this.update({
+        status: "connected",
+        message: "",
+        locationState: "ARENA",
+        prepare: null,
+        activeChallenge: null,
+        arena: snapshot,
+      });
+    } else if (snapshot.kind === "lobby") {
+      this.epoch = snapshot.locationRevision;
       this.update({
         status: "connected",
         population: snapshot.members.length,
         lobby: snapshot,
+        matchResult: snapshot.matchResult ?? null,
+        ...(snapshot.matchStatus === "LOBBY"
+          ? {
+              survival: null,
+              spectatorProjection: null,
+              arena: null,
+              arenaResult: null,
+            }
+          : {}),
       });
+    }
   }
   sendInput(input: GameInput): WorldInput | null {
     if (
@@ -308,16 +562,288 @@ export class RealmConnection {
     this.room.send("world.input", command);
     return command;
   }
+  civicCommand(action: import("@clash/shared").CivicCommand["action"], targetId: string, phase: import("@clash/shared").CivicCommand["phase"] = "complete", requestId = crypto.randomUUID(), offerId?: import("@clash/shared").CivicCommand["offerId"], hand?: "weapon" | "offhand") {
+    if (!this.room || this.view.status !== "connected" || !this.latest) return;
+    this.room.send("civic.command", { action, targetId, phase, requestId, ...(offerId ? { offerId } : {}), ...(hand ? { hand } : {}), locationRevision: this.latest.locationRevision });
+  }
+  closeTrade = () => this.update({ tradeTarget: null });
+  clearCivicNotice = () => this.update({ civicNotice: "" });
+  interact(entityId: string): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("world.interact", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      entityId,
+      expectedInventoryRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  moveInventoryItem(
+    fromSlot: number,
+    toSlot: number,
+    quantity: number,
+  ): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("inventory.move", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      fromSlot,
+      toSlot,
+      quantity,
+      expectedRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  setEquipment(
+    equipmentSlot: EquipmentSlotName,
+    itemInstanceId: string | null,
+  ): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("equipment.set", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      equipmentSlot,
+      itemInstanceId,
+      expectedRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  craftItems(cells: readonly (ItemId | null)[]): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("inventory.craft", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      cells: [...cells],
+      expectedRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  combineItems(targetStackId: string, sourceStackId: string): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("inventory.combine", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      targetStackId,
+      sourceStackId,
+      expectedRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  dropItem(stackId: string, quantity: number): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("inventory.drop", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      stackId,
+      quantity,
+      expectedRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  pickupGroundDrop(dropId: string): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("ground.pickup", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      dropId,
+    });
+    return requestId;
+  }
+  consumeItem(stackId: string): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("item.consume", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      stackId,
+      expectedRevision: this.view.inventory.revision,
+    });
+    return requestId;
+  }
+  challengePlayer(targetUserId: string): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("duel.challenge", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      targetUserId,
+    });
+    return requestId;
+  }
+  respondChallenge(challengeId: string, accept: boolean): string | null {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.update({ pendingRequestId: requestId, inventoryNotice: null });
+    this.room.send("duel.respond", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: this.latest.locationRevision,
+      challengeId,
+      accept,
+    });
+    return requestId;
+  }
+  confirmArenaReady(duelId: string): string | null {
+    const rev = this.epoch || this.latest?.locationRevision;
+    if (!rev || !this.room || !this.room.connection.isOpen) return null;
+    this.readySentForDuelId = duelId;
+    const requestId = crypto.randomUUID();
+    this.room.send("arena.ready", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: rev,
+      duelId,
+      contentVersion: CONTENT_VERSION,
+    });
+    return requestId;
+  }
+  sendArenaInput(
+    duelId: string,
+    input: ArenaControlInput,
+  ): ArenaInputCommand | null {
+    const arena = this.view.arena;
+    if (
+      this.view.status !== "connected" ||
+      !arena ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const selfFighter = arena.state.fighters.find(
+      (f) => f.userId === this.userId,
+    );
+    if (
+      selfFighter &&
+      this.nextArenaInputSeq - selfFighter.lastProcessedInputSeq > 24
+    )
+      return null;
+    const command: ArenaInputCommand = {
+      protocolVersion: PROTOCOL_VERSION,
+      locationRevision: arena.locationRevision,
+      duelId,
+      inputSeq: this.nextArenaInputSeq++,
+      input,
+    };
+    this.room.send("arena.input", command);
+    return command;
+  }
+  selectSpectateTarget(participantId: string): string | null {
+    const rev = this.epoch || this.latest?.locationRevision;
+    if (
+      this.view.status !== "connected" ||
+      !rev ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.room.send("spectate.select", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: rev,
+      participantId,
+    });
+    return requestId;
+  }
   command(
-    type: "lobby.ready" | "lobby.configure" | "lobby.start",
+    type: "lobby.ready" | "lobby.configure" | "lobby.start" | "lobby.reset",
     payload: Record<string, unknown> = {},
   ) {
-    if (this.view.status !== "connected" || !this.view.lobby) return;
+    const rev =
+      this.epoch ||
+      this.view.lobby?.locationRevision ||
+      this.latest?.locationRevision;
+    if (this.view.status !== "connected" || !rev) return;
     this.update({ message: "" });
     this.room?.send(type, {
       ...payload,
       requestId: crypto.randomUUID(),
-      locationRevision: this.view.lobby.locationRevision,
+      locationRevision: rev,
     });
   }
   async leave() {

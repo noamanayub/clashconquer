@@ -2,6 +2,8 @@
 
 Status: proposed implementation specification. Delivery: [Phase 4](../phases/phase-04-arena-fighting.md), [Phase 5](../phases/phase-05-survival-mvp.md).
 
+Phase 4 public 1v1 challenge, atomic reservation, locked loadout snapshot and 10s readiness handshake implemented and locally validated: [scope and evidence](../implementation/phase-04.md). Phase 5 private automatic encounters (`3.0 m` / `1.0 s` proximity and final-two pairing) implemented and locally validated: [scope and evidence](../implementation/phase-05.md).
+
 ## Purpose and player flow
 
 Move exactly two eligible players safely from a live world to one isolated fight.

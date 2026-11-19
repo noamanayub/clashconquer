@@ -1,6 +1,6 @@
 # API and event contracts
 
-Phase 2 wire implementation and deviations from later-phase envelopes are recorded in the [runtime contract](../implementation/phase-02.md).
+Phase 2 and Phase 3 wire implementations and deviations from later-phase envelopes are recorded in the [Phase 2 runtime contract](../implementation/phase-02.md) and [Phase 3 runtime contract](../implementation/phase-03.md).
 
 These are proposed application interfaces, not reference-game network discoveries. Implement schemas and exported TypeScript types in shared contracts. HTTP handles identity and durable reads; authoritative realtime room commands handle active gameplay mutations. Never let both pathways independently mutate active inventory.
 

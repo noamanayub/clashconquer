@@ -72,7 +72,10 @@ export function buildApp(config: Config) {
   const dummyHash = hashPassword("This password cannot be used to log in");
   app.decorateRequest("account", null);
   app.register(cookie);
-  app.register(rateLimit, { max: 180, timeWindow: "1 minute" });
+  app.register(rateLimit, {
+    max: config.NODE_ENV === "test" ? 10_000 : 180,
+    timeWindow: "1 minute",
+  });
   app.addHook("onClose", async () => {
     await multiplayer.close();
     await prisma.$disconnect();
@@ -148,7 +151,7 @@ export function buildApp(config: Config) {
   const publicProfile = async (userId: string) => {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      include: { profile: true },
+      include: { profile: true, progression: true },
     });
     if (!user?.profile) throw unauthorized();
     return {
@@ -160,6 +163,14 @@ export function buildApp(config: Config) {
       preferences: preferencesSchema.parse(user.profile.preferences),
       appearanceRevision: user.profile.appearanceRevision,
       preferencesRevision: user.profile.preferencesRevision,
+      progression: user.progression
+        ? {
+            xp: user.progression.xp,
+            level: user.progression.level,
+            skillPoints: user.progression.skillPoints,
+            revision: user.progression.revision,
+          }
+        : { xp: 0, level: 1, skillPoints: 0, revision: 0 },
     };
   };
   const authenticate = async (request: FastifyRequest) => {
@@ -245,7 +256,7 @@ export function buildApp(config: Config) {
 
   app.get("/api/v1/health", async (request, reply) => {
     await prisma.$queryRaw`SELECT 1`;
-    return send(request, reply, { status: "ok", phase: 2 });
+    return send(request, reply, { status: "ok", phase: 5 });
   });
   app.get("/api/v1/content/manifest", async (request, reply) =>
     send(request, reply, { ...MANIFEST, assets: assetCatalog.assets }),
@@ -257,7 +268,14 @@ export function buildApp(config: Config) {
   });
   app.post(
     "/api/v1/auth/register",
-    { config: { rateLimit: { max: 8, timeWindow: "15 minutes" } } },
+    {
+      config: {
+        rateLimit: {
+          max: config.NODE_ENV === "test" ? 10_000 : 8,
+          timeWindow: "15 minutes",
+        },
+      },
+    },
     async (request, reply) => {
       const body = parse(registerSchema, request.body);
       const passwordHash = await hashPassword(body.password);

@@ -763,6 +763,9 @@ function wallBlocksReach(wall: Box, from: number[], to: number[]) {
   }
   return entry <= exit;
 }
+export function hasWallLineOfSight(from: [number, number, number], to: [number, number, number]) {
+  return !INTERACTION_WALLS.some((wall) => wallBlocksReach(wall, from, to));
+}
 export function canReachDoor(door: DoorDef, x: number, y: number, z: number, yaw?: number, max = 1.6) {
   if (Math.abs(y - (door.y0 + 1)) > 0.8) return false;
   const dx = door.x - x, dz = door.z - z, distance = Math.hypot(dx, dz);
@@ -772,7 +775,7 @@ export function canReachDoor(door: DoorDef, x: number, y: number, z: number, yaw
   if (Math.abs(tangent) > Math.min(door.w / 2 + 0.05, 0.9)) return false;
   if (yaw !== undefined && distance > 0.35 &&
     (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / distance < 0.35) return false;
-  return !INTERACTION_WALLS.some((wall) => wallBlocksReach(wall, [x, y, z], [door.x, door.y0 + 1.2, door.z]));
+  return hasWallLineOfSight([x, y, z], [door.x, door.y0 + 1.2, door.z]);
 }
 /** Which enclosed building (and floor) contains this point, for the indoor camera. */
 export function buildingAt(x: number, y: number, z: number) {

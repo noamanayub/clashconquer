@@ -2,7 +2,7 @@
 
 ## Proposed records
 
-Use PostgreSQL with Prisma and explicit migrations in implementation. The foundation User/Profile/AuthSession migration is applied locally; later tables remain proposed. Version-lock the ORM before writing code; use its supported transaction API. Transaction concept reference: [Prisma transactions](https://www.prisma.io/docs/orm/fundamentals/transactions).
+Use PostgreSQL with Prisma and explicit migrations in implementation. The foundation (`User`, `Profile`, `AuthSession`), multiplayer (`WorldSave`, `RoomConfig`, `FriendRequest`, `Friendship`) and core-systems (`ItemDefinition`, `InventoryContainer`, `ItemStack`, `EquipmentSlot`, `InventoryOperation`, `ResourceNodeClaim`) migrations are applied locally; later tables remain proposed. Version-lock the ORM before writing code; use its supported transaction API. Transaction concept reference: [Prisma transactions](https://www.prisma.io/docs/orm/fundamentals/transactions).
 
 | Record | Key fields / constraints | First phase |
 |---|---|---|

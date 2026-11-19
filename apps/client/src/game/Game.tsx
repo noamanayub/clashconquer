@@ -4,6 +4,7 @@ import { Physics } from "@react-three/rapier";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
+  Backpack,
   Compass,
   Footprints,
   Heart,
@@ -11,20 +12,54 @@ import {
   Maximize,
   Settings,
   Shield,
+  Skull,
+  Sparkles,
+  Swords,
   Volume2,
   VolumeX,
   Wind,
 } from "lucide-react";
-import { CONTENT_VERSION, HOUSES, MANIFEST, WORLD_HALF, HUB_ROADS, HUB_CROSSROADS, DISTRICTS, FARM, districtAt } from "@clash/shared";
+import {
+  CHALLENGE_RANGE,
+  CONTENT_VERSION,
+  HOUSES,
+  ITEM_DEFINITIONS,
+  LEGENDARY_CHESTS, LEGENDARY_LOOT,
+  JAIL_BEDS,
+  JAIL_BOXES,
+  civicLineOfSight,
+  JAIL_CHESTS,
+  JAIL_DOORS,
+  MANIFEST,
+  WORLD_HALF,
+  HUB_ROADS,
+  HUB_CROSSROADS,
+  DISTRICTS,
+  FARM,
+  districtAt,
+  effectiveItemStats,
+  isCastleGuardian,
+  nearestResourceNode,
+  npcFightsBack,
+} from "@clash/shared";
 import { useSession } from "../session";
 import { api, errorMessage } from "../api";
 import { Modal, Notice, Spinner } from "../components/ui";
 import { SettingsForm } from "../App";
 import { WORLD_DT } from "@clash/shared/motion";
 import { useRealm } from "../network/use-realm";
+import type { ConnectionView, RealmConnection } from "../network/connection";
 import RemotePlayers from "./RemotePlayers";
 import World from "./World";
 import Player, { type PlayerState } from "./Player";
+import ResourceNodes from "./ResourceNodes";
+import InventoryPanel from "./InventoryPanel";
+import ArenaView from "./ArenaView";
+import Residents from "./Residents";
+import CivicEffects from "./CivicEffects";
+import Jail from "./Jail";
+import PrisonMap from "./PrisonMap";
+import CivicHud from "./CivicHud";
 import { useAmbience } from "./audio";
 import { focusGameCanvas, requestGamePointer } from "./controls";
 import { isDoorOpen, nearestDoor } from "./doors";
@@ -44,12 +79,23 @@ export default function Game() {
         </Link>
       </main>
     );
-  return <ConnectedGame />;
+  return <PublicConnectedGame />;
 }
-function ConnectedGame() {
+function PublicConnectedGame() {
+  const { profile } = useSession();
+  const realm = useRealm(profile!.id, "public");
+  return <ConnectedGame realm={realm} />;
+}
+export function ConnectedGame({
+  realm,
+  isOwner = false,
+}: {
+  realm: { connection: RealmConnection; view: ConnectionView };
+  isOwner?: boolean;
+}) {
   const { profile } = useSession();
   const navigate = useNavigate();
-  const { connection, view } = useRealm(profile!.id, "public");
+  const { connection, view } = realm;
   const labels = useRef(new Map<string, HTMLDivElement>());
   const leave = async () => {
     try {
@@ -63,6 +109,7 @@ function ConnectedGame() {
     [sceneReady, setSceneReady] = useState(false),
     [error, setError] = useState(""),
     [settings, setSettings] = useState(false),
+    [inventoryOpen, setInventoryOpen] = useState(false),
     [locked, setLocked] = useState(false),
     [sound, setSound] = useState(false),
     [focusLost, setFocusLost] = useState(false),
@@ -101,19 +148,46 @@ function ConnectedGame() {
   useEffect(load, [load]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.code === "Escape" && !settings && !document.pointerLockElement)
+      if (event.code === "Escape" && mapOpen) { setMapOpen(false); return; }
+      if (
+        event.code === "Escape" &&
+        !settings &&
+        !inventoryOpen &&
+        !document.pointerLockElement
+      )
         setSettings(true);
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [settings]);
-  // G: open / close the full world map
+  }, [settings, inventoryOpen, mapOpen]);
+  // I: open / close the 24-slot backpack and equipment loadout modal
+  useEffect(() => {
+    const toggleInventory = (event: KeyboardEvent) => {
+      if (
+        event.code !== "KeyI" ||
+        event.repeat ||
+        settings ||
+        contextLost ||
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
+      )
+        return;
+      event.preventDefault();
+      connection.clearInventoryNotice();
+      setInventoryOpen((open) => !open);
+    };
+    window.addEventListener("keydown", toggleInventory);
+    return () => window.removeEventListener("keydown", toggleInventory);
+  }, [settings, contextLost, connection]);
+  // M: open / close the full world map
   useEffect(() => {
     const toggle = (event: KeyboardEvent) => {
       if (
-        event.code !== "KeyG" ||
+        event.code !== "KeyM" ||
         event.repeat ||
         settings ||
+        inventoryOpen ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement
@@ -123,7 +197,52 @@ function ConnectedGame() {
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, [settings]);
+  }, [settings, inventoryOpen]);
+  // F: challenge nearest nearby player to a 1v1 duel; Y/N: respond to incoming challenge
+  useEffect(() => {
+    const onDuelHotkey = (event: KeyboardEvent) => {
+      if (
+        event.repeat ||
+        settings ||
+        inventoryOpen ||
+        contextLost ||
+        view.locationState !== "WORLD" ||
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
+      )
+        return;
+      if (
+        view.activeChallenge &&
+        view.activeChallenge.targetUserId === profile!.id
+      ) {
+        if (event.code === "KeyY") {
+          event.preventDefault();
+          connection.respondChallenge(view.activeChallenge.challengeId, true);
+          return;
+        }
+        if (event.code === "KeyN") {
+          event.preventDefault();
+          connection.respondChallenge(view.activeChallenge.challengeId, false);
+          return;
+        }
+      }
+
+    };
+    window.addEventListener("keydown", onDuelHotkey);
+    return () => window.removeEventListener("keydown", onDuelHotkey);
+  }, [
+    settings,
+    inventoryOpen,
+    contextLost,
+    view.locationState,
+    view.activeChallenge,
+    view.players,
+    player.x,
+    player.z,
+    profile,
+    connection,
+  ]);
   useEffect(() => {
     const blur = () => setFocusLost(true);
     const focus = () => setFocusLost(false);
@@ -189,6 +308,87 @@ function ConnectedGame() {
     );
   const key = (action: keyof typeof prefs.bindings) =>
     prefs.bindings[action].replace("Key", "").replace("Left", "");
+  const inJailZone = view.civic?.zone === "jail";
+  const legendaryNodes = LEGENDARY_CHESTS.filter((c) => c.zone === (inJailZone ? "jail" : "village")).map((c) => ({ ...c, definitionId: "fire_stone" as const, quantity: 6, kind: "chest" as const, legendary: true, loot: LEGENDARY_LOOT, available: view.civic?.legendaryChests?.find((s) => s.id === c.id)?.opened === false, opened: view.civic?.legendaryChests?.find((s) => s.id === c.id)?.opened !== false, respawnAt: null }));
+  const zoneNodes = [...legendaryNodes, ...view.nodes.filter((n) =>
+    inJailZone ? n.id.startsWith("jail-node-") : !n.id.startsWith("jail-node-"),
+  )];
+  const activeNode = nearestResourceNode(
+    zoneNodes,
+    player.x,
+    player.y,
+    player.z,
+    undefined,
+    !inJailZone,
+  );
+  const nearestPeer = view.players
+    .filter((p) => p.id !== profile!.id && p.connected && !p.inDuel)
+    .map((p) => ({
+      peer: p,
+      distance: Math.hypot(p.x - player.x, p.z - player.z),
+    }))
+    .filter((entry) => entry.distance <= CHALLENGE_RANGE)
+    .sort((a, b) => a.distance - b.distance)[0]?.peer ?? null;
+  const vitals = view.vitals;
+  const inventory = view.inventory;
+  const progression = view.progression;
+  const survival = view.survival;
+  const isSpectator = !!survival && survival.role !== "ALIVE";
+  if (view.locationState === "ARENA" && view.arena) {
+    return (
+      <ArenaView
+        arena={view.arena}
+        connection={connection}
+        userId={profile!.id}
+        preferences={prefs}
+      />
+    );
+  }
+  if (
+    isSpectator &&
+    view.spectatorProjection?.mode === "arena" &&
+    view.spectatorProjection.arenaState
+  ) {
+    return (
+      <div style={{ position: "relative" }}>
+        <ArenaView
+          arena={{
+            kind: "arena",
+            protocolVersion: 2,
+            roomId: connection.room?.roomId ?? "spectator",
+            duelId: view.spectatorProjection.arenaState.duelId,
+            serverTick: view.spectatorProjection.arenaState.frame,
+            serverTime: Date.now(),
+            locationRevision: connection.latest?.locationRevision ?? "",
+            userId: profile!.id,
+            state: view.spectatorProjection.arenaState,
+          }}
+          connection={connection}
+          userId={profile!.id}
+          preferences={prefs}
+        />
+        <div
+          role="status"
+          className="hud-panel"
+          style={{
+            position: "absolute",
+            top: 86,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "8px 18px",
+            zIndex: 50,
+            border: "1px solid rgba(255,183,3,0.75)",
+          }}
+        >
+          SPECTATING ARENA ({Math.round(survival.spectatorDelayMs / 1000)}S
+          DELAY) · FOLLOWING{" "}
+          <strong>
+            {view.spectatorProjection.targetUsername ?? "CONTESTANT"}
+          </strong>
+        </div>
+      </div>
+    );
+  }
   return (
     <main
       className="game-shell"
@@ -201,12 +401,20 @@ function ConnectedGame() {
       data-server-z={player.serverZ}
       data-pending-inputs={player.pendingInputs}
       data-network={view.status}
+      data-location-state={view.locationState}
+      data-hp={vitals.hp}
+      data-xp={progression.xp}
+      data-level={progression.level}
+      data-inventory-revision={inventory.revision}
+      data-inventory-count={inventory.items.length}
+      data-active-node={activeNode?.id ?? ""}
+      data-nearest-peer={nearestPeer?.id ?? ""}
     >
       <h1 className="sr-only">Explore Greenvalley</h1>
       <div
         className="game-canvas"
         onClick={(event) => {
-          if (!settings && !contextLost) {
+          if (!settings && !inventoryOpen && !contextLost) {
             setSound(true);
             setFocusLost(false);
             const canvas = event.currentTarget.querySelector("canvas");
@@ -219,11 +427,11 @@ function ConnectedGame() {
         }}
       >
         <Canvas
-          shadows="percentage"
+          shadows={prefs.quality !== "low"}
           dpr={
             prefs.quality === "low"
               ? 1
-              : [1, prefs.quality === "high" ? 1.75 : 1.25]
+              : [1, prefs.quality === "high" ? 1.5 : 1.15]
           }
           camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 380 }}
           gl={{
@@ -234,14 +442,48 @@ function ConnectedGame() {
             gl.domElement.addEventListener("webglcontextlost", (event) => {
               event.preventDefault();
               setSettings(false);
+              setInventoryOpen(false);
               setContextLost(true);
             });
           }}
           aria-label="Playable 3D fantasy village"
         >
           <Suspense fallback={null}>
-            <Physics timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
-              <World quality={prefs.quality} reducedMotion={prefs.reducedMotion} />
+            <Physics key={view.civic?.zone ?? "village"} timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
+              {view.civic?.zone === "jail" ? (
+                <Jail
+                  unlockedDoors={view.civic.unlockedJailDoors}
+                  lootedChests={view.civic.lootedJailChests}
+                />
+              ) : (
+                <World
+                  quality={prefs.quality}
+                  reducedMotion={prefs.reducedMotion}
+                />
+              )}
+              <Residents connection={connection} npcs={view.civic?.npcs ?? []} labels={labels.current} />
+              <CivicEffects connection={connection} civic={view.civic} />
+              <ResourceNodes
+                nodes={zoneNodes}
+                activeNodeId={activeNode?.id ?? null}
+                reducedMotion={prefs.reducedMotion}
+              />
+              {view.groundDrops.map((drop) => (
+                <group key={drop.id} position={[drop.x, Math.max(0.25, drop.y - 0.8), drop.z]}>
+                  <mesh castShadow>
+                    <dodecahedronGeometry args={[0.24, 0]} />
+                    <meshStandardMaterial
+                      color={drop.expiresAt ? "#ff8c42" : "#5eead4"}
+                      emissive={drop.expiresAt ? "#d95d16" : "#14b8a6"}
+                      emissiveIntensity={1.4}
+                    />
+                  </mesh>
+                  <mesh position={[0, 0.55, 0]}>
+                    <octahedronGeometry args={[0.1, 0]} />
+                    <meshStandardMaterial color="#fde68a" emissive="#f59e0b" emissiveIntensity={1.8} />
+                  </mesh>
+                </group>
+              ))}
               <SceneReady onReady={onReady} />
               <RemotePlayers
                 players={view.players}
@@ -251,8 +493,9 @@ function ConnectedGame() {
               <Player
                 connection={connection}
                 appearance={profile!.appearance}
+                equipment={inventory.publicEquipment}
                 preferences={prefs}
-                blocked={settings || contextLost}
+                blocked={settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || (inJailZone && mapOpen)}
                 onState={onState}
                 onCapture={onCapture}
               />
@@ -260,22 +503,150 @@ function ConnectedGame() {
           </Suspense>
         </Canvas>
       </div>
+      <CivicHud connection={connection} view={view} blocked={settings || inventoryOpen || contextLost || isSpectator || (inJailZone && mapOpen)} />
+      <div className="player-labels" aria-label="Village residents">
+        {(view.civic?.npcs ?? [])
+          .filter((npc) => {
+            if (npc.health <= 0) return false;
+            const inFight = view.civic?.attackTargets.includes(npc.id);
+            const dist = Math.hypot(npc.x - player.x, npc.z - player.z);
+            return dist <= (inFight ? 24 : 6);
+          })
+          .map((npc) => {
+            const inFight = view.civic?.attackTargets.includes(npc.id);
+            const isFightingNow =
+              npc.fightingPlayer ||
+              npc.activity === "Fighting back" ||
+              inFight;
+            const isSkeleton = isCastleGuardian(npc.id);
+            const hasWantedStars =
+              (view.civic?.stars ?? 0) > 0 &&
+              (view.civic?.concealedUntil ?? 0) <= Date.now();
+            const isGuard =
+              npc.job === "warrior" ||
+              npc.job === "magician" ||
+              npc.job === "jail_guard";
+            const alwaysAggressive =
+              isSkeleton ||
+              npc.id.startsWith("chamber-") ||
+              (isGuard && hasWantedStars);
+            const canFightBack = npcFightsBack(npc.job);
+            const labelColor = !canFightBack
+              ? "#4da6ff"
+              : alwaysAggressive || isFightingNow
+                ? "#ff453a"
+                : "#ffd60a";
+            return (
+              <div
+                className="resident-nameplate"
+                key={npc.id}
+                style={{ borderColor: labelColor }}
+                ref={(node) => {
+                  if (node) labels.current.set(npc.id, node);
+                  else labels.current.delete(npc.id);
+                }}
+              >
+                {inFight && (
+                  <span
+                    title="In fighting mode"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      color: "#ff3b30",
+                      fontWeight: 700,
+                    }}
+                  >
+                    <Swords size={14} color="#ff3b30" />
+                  </span>
+                )}
+                <strong style={{ color: labelColor }}>
+                  {npc.name}
+                  {npc.level ? ` · Lv.${npc.level}` : ""}
+                  {npc.friend ? " · Friend" : ""}
+                </strong>
+                <small>
+                  {npc.job} · {npc.activity}
+                </small>
+                <progress
+                  value={npc.health}
+                  max={npc.hp}
+                  aria-label={`${npc.name} health`}
+                />
+                <span>
+                  {npc.health} / {npc.hp}
+                </span>
+              </div>
+            );
+          })}
+      </div>
       <div className="player-labels" aria-label="Nearby players">
         {view.players
-          .filter((p) => p.id !== profile!.id)
-          .map((p) => (
-            <div
-              className="player-nameplate"
-              key={p.id}
-              ref={(node) => {
-                if (node) labels.current.set(p.id, node);
-                else labels.current.delete(p.id);
-              }}
-            >
-              {p.username}
-              {!p.connected && " ? reconnecting"}
-            </div>
-          ))}
+          .filter((p) => {
+            if (p.id === profile!.id) return false;
+            const inFight = view.civic?.attackTargets.includes(p.id);
+            const isWanted = (p.wantedStars ?? 0) >= 2;
+            const dist = Math.hypot(p.x - player.x, p.z - player.z);
+            return dist <= (inFight || isWanted ? 24 : 6);
+          })
+          .map((p) => {
+            const inFight = view.civic?.attackTargets.includes(p.id);
+            const isWanted = (p.wantedStars ?? 0) >= 2;
+            return (
+              <div
+                className="player-nameplate"
+                key={p.id}
+                style={{ borderColor: "rgba(76, 217, 100, 0.6)" }}
+                ref={(node) => {
+                  if (node) labels.current.set(p.id, node);
+                  else labels.current.delete(p.id);
+                }}
+              >
+                {isWanted && (
+                  <span
+                    title="Wanted — Free combat (no F needed)"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      marginRight: 4,
+                      color: "#ff3b30",
+                    }}
+                  >
+                    <Skull size={15} color="#ff3b30" />
+                  </span>
+                )}
+                {inFight && !isWanted && (
+                  <span
+                    title="In fighting mode"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      marginRight: 4,
+                      color: "#ff3b30",
+                    }}
+                  >
+                    <Swords size={14} color="#ff3b30" />
+                  </span>
+                )}
+                <strong style={{ color: "#4cd964" }}>{p.username}</strong>
+                {!!p.wantedStars && (
+                  <span className="wanted-nameplate">
+                    {" "}
+                    {"\u2605".repeat(p.wantedStars)}
+                  </span>
+                )}
+                {view.civic?.friends.includes(p.id) && (
+                  <small> Friend · protected</small>
+                )}
+                <progress
+                  max={p.maxHp}
+                  value={p.hp}
+                  aria-label={`${p.username} health`}
+                />
+                {!p.connected && " · reconnecting"}
+              </div>
+            );
+          })}
       </div>
       {view.status === "reconnecting" && (
         <div className="network-banner" role="status">
@@ -294,19 +665,47 @@ function ConnectedGame() {
         </div>
         <div>
           <strong>{profile!.username}</strong>
-          <span className="hud-class">WAYFARER · PUBLIC EXPLORATION</span>
+          <span className="hud-class">
+            {(() => {
+              const weaponId = inventory.publicEquipment.weapon;
+              const weaponStack = inventory.equipment.weapon
+                ? inventory.items.find((i) => i.id === inventory.equipment.weapon)
+                : null;
+              const weaponBonus = weaponId
+                ? effectiveItemStats(
+                    ITEM_DEFINITIONS[weaponId],
+                    weaponStack?.upgradeLevel ?? 1,
+                  ).attack
+                : 0;
+              const dmgText =
+                weaponBonus > 0
+                  ? `DMG 10 + ${weaponBonus} (${inventory.stats.attack})`
+                  : `DMG ${inventory.stats.attack}`;
+              return (
+                <>
+                  LV {progression.level} ({progression.xp} XP) · {dmgText} · DEF{" "}
+                  {inventory.stats.defense} · BAG {inventory.items.length}/
+                  {inventory.capacity}
+                  {view.penaltyUntil && view.penaltyUntil > Date.now()
+                    ? ` · PENALTY -25% (${Math.ceil((view.penaltyUntil - Date.now()) / 60_000)}m)`
+                    : ""}
+                </>
+              );
+            })()}
+          </span>
           <div
             className="stat-bar health"
             role="meter"
             aria-label="Health"
-            aria-valuenow={100}
+            aria-valuenow={vitals.hp}
             aria-valuemin={0}
-            aria-valuemax={100}
+            aria-valuemax={vitals.maxHp}
           >
-            <span style={{ width: "100%" }} />
+            <span style={{ width: `${(vitals.hp / vitals.maxHp) * 100}%` }} />
             <label>
               <Heart size={10} />
-              100 / 100
+              {vitals.hp} / {vitals.maxHp}
+              {vitals.hp <= 30 ? " · LOW" : ""}
             </label>
           </div>
           <div
@@ -315,12 +714,53 @@ function ConnectedGame() {
             aria-label="Stamina"
             aria-valuenow={Math.round(player.stamina)}
             aria-valuemin={0}
-            aria-valuemax={100}
+            aria-valuemax={vitals.maxStamina}
           >
             <span style={{ width: `${player.stamina}%` }} />
             <label>
               <Wind size={10} />
-              {Math.round(player.stamina)} / 100
+              {Math.round(player.stamina)} / {vitals.maxStamina}
+            </label>
+          </div>
+          <div
+            className="stat-bar energy"
+            role="meter"
+            aria-label="Energy"
+            aria-valuenow={vitals.energy}
+            aria-valuemin={0}
+            aria-valuemax={vitals.maxEnergy}
+          >
+            <span
+              style={{
+                width: `${(vitals.energy / vitals.maxEnergy) * 100}%`,
+                background: "#4c86b8",
+              }}
+            />
+            <label>
+              <Sparkles size={9} />
+              {vitals.energy} / {vitals.maxEnergy}
+            </label>
+          </div>
+          <div
+            className="stat-bar xp"
+            role="meter"
+            aria-label="Level and Experience"
+            aria-valuenow={progression.xp % 100}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            style={{
+              background: "rgba(32, 24, 52, 0.72)",
+              borderColor: "rgba(182, 146, 255, 0.45)",
+            }}
+          >
+            <span
+              style={{
+                width: `${progression.xp % 100}%`,
+                background: "linear-gradient(90deg, #8b5cf6, #38bdf8)",
+              }}
+            />
+            <label>
+              LV {progression.level} · {progression.xp % 100}/100 XP ({progression.xp} total)
             </label>
           </div>
         </div>
@@ -328,7 +768,7 @@ function ConnectedGame() {
       <div className="world-location">
         <Compass size={20} />
         <span>
-          {districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}<small>THE EMBER KINGDOM ? EXPLORATION LOBBY</small>
+          {view.civic?.zone === "jail" ? "GREYKEEP PENITENTIARY" : districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}<small>THE EMBER KINGDOM · EXPLORATION LOBBY</small>
         </span>
       </div>
       <div className="game-tools">
@@ -340,6 +780,16 @@ function ConnectedGame() {
           aria-label="Leave world"
         >
           <ArrowLeft size={19} />
+        </button>
+        <button
+          className="hud-button"
+          aria-label="Open inventory"
+          onClick={() => {
+            connection.clearInventoryNotice();
+            setInventoryOpen(true);
+          }}
+        >
+          <Backpack size={19} />
         </button>
         <button
           className="hud-button"
@@ -356,10 +806,13 @@ function ConnectedGame() {
           <Settings size={19} />
         </button>
       </div>
-      <aside
-        className={`minimap hud-panel${mapOpen ? " map-open" : ""}`}
-        aria-label={mapOpen ? "Greenvalley world map" : "Greenvalley minimap"}
-      >
+      {view.civic?.zone === "jail" ? (
+        <PrisonMap civic={view.civic} player={player} inventory={inventory} expanded={mapOpen} onToggle={() => setMapOpen((open) => !open)} />
+      ) : (
+        <aside
+          className={`minimap hud-panel${mapOpen ? " map-open" : ""}`}
+          aria-label={mapOpen ? "Greenvalley world map" : "Greenvalley minimap"}
+        >
         <svg
           viewBox={`${-WORLD_HALF} ${-WORLD_HALF} ${WORLD_HALF * 2} ${WORLD_HALF * 2}`}
           role="img"
@@ -402,34 +855,307 @@ function ConnectedGame() {
               ? "Greenvalley village" : "Kingdom roads")}
         </p>
       </aside>
-      {!locked && !settings && !contextLost && (
+      )}
+      {!locked && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && (
         <div className="capture-hint">
           <span className="mouse-symbol" />
           <strong>Click or drag to look around</strong>
-          <span>WASD to move · Esc to release camera</span>
+          <span>WASD to move · E to gather · I for backpack · Esc to release</span>
+        </div>
+      )}
+      {view.inventoryNotice && !inventoryOpen && (
+        <div
+          role={view.inventoryNotice.kind === "error" ? "alert" : "status"}
+          className="network-banner"
+        >
+          {view.inventoryNotice.text}
+        </div>
+      )}
+      {survival && (
+        <div
+          role="region"
+          aria-label="Survival Match Status"
+          data-survival-status={survival.status}
+          data-survival-alive={survival.aliveCount}
+          data-survival-role={survival.role}
+          className="hud-panel"
+          style={{
+            position: "absolute",
+            top: 18,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "10px 20px",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 6,
+            zIndex: 30,
+            border: "1px solid rgba(255, 106, 0, 0.65)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <strong style={{ color: "#ffe2a3" }}>
+              SURVIVAL · {survival.aliveCount} ALIVE
+            </strong>
+            {survival.activeArenaCount > 0 && (
+              <span style={{ fontSize: 12, color: "#6fd8ff" }}>
+                {survival.activeArenaCount} ACTIVE{" "}
+                {survival.activeArenaCount === 1 ? "ARENA" : "ARENAS"}
+              </span>
+            )}
+            <span style={{ fontSize: 12, opacity: 0.85 }}>
+              {survival.frozenConfig.encounter === "automatic"
+                ? "AUTO ENCOUNTERS (3M)"
+                : "ACCEPTED CHALLENGES"}
+            </span>
+          </div>
+          {survival.finalDuelWarningEndsAt && (
+            <div style={{ fontSize: 12, color: "#ffb703", fontWeight: 700 }}>
+              FINAL 2 SURVIVORS — AUTOMATIC FINAL DUEL STARTING…
+            </div>
+          )}
+          {isSpectator && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                color: "#ffb4a2",
+              }}
+            >
+              <span>
+                {survival.role === "ELIMINATED" ? "ELIMINATED · " : ""}
+                SPECTATING ({Math.round(survival.spectatorDelayMs / 1000)}S
+                DELAY):
+              </span>
+              {survival.participants
+                .filter((p) => p.role === "ALIVE")
+                .map((p) => (
+                  <button
+                    key={p.userId}
+                    type="button"
+                    className={
+                      p.userId === survival.spectatingTargetId
+                        ? "button button-primary"
+                        : "button button-quiet"
+                    }
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => connection.selectSpectateTarget(p.userId)}
+                  >
+                    <strong style={{ color: "#4cd964" }}>{p.username}</strong>
+                  </button>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+      {view.activeChallenge && (
+        <div
+          role="dialog"
+          aria-label="1v1 Duel Challenge"
+          className="hud-panel"
+          style={{
+            position: "absolute",
+            top: 90,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "14px 20px",
+            display: "flex",
+            alignItems: "center",
+            gap: 14,
+            zIndex: 35,
+            border: "1px solid rgba(255, 183, 3, 0.7)",
+          }}
+        >
+          <Swords size={20} />
+          {view.activeChallenge.targetUserId === profile!.id ? (
+            <>
+              <span>
+                <strong>{view.activeChallenge.challengerUsername}</strong>{" "}
+                challenged you to a 1v1 Arena Duel!
+              </span>
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() =>
+                  connection.respondChallenge(
+                    view.activeChallenge!.challengeId,
+                    true,
+                  )
+                }
+              >
+                Accept (Y)
+              </button>
+              <button
+                type="button"
+                className="button button-quiet"
+                onClick={() =>
+                  connection.respondChallenge(
+                    view.activeChallenge!.challengeId,
+                    false,
+                  )
+                }
+              >
+                Decline (N)
+              </button>
+            </>
+          ) : (
+            <span>
+              Challenge sent to{" "}
+              <strong>{view.activeChallenge.targetUsername}</strong> · waiting
+              for response…
+            </span>
+          )}
+        </div>
+      )}
+      {view.prepare && (
+        <div
+          role="status"
+          aria-label="Arena Preparation"
+          className="hud-panel"
+          style={{
+            position: "absolute",
+            top: 90,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "14px 22px",
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            zIndex: 35,
+            border: "1px solid rgba(111, 216, 255, 0.75)",
+          }}
+        >
+          <Swords size={20} />
+          <span>
+            Entering Arena vs <strong>{view.prepare.opponent.username}</strong>{" "}
+            · Loadout Locked (ATK {view.prepare.stats.attack} / DEF{" "}
+            {view.prepare.stats.defense})
+          </span>
         </div>
       )}
       {(() => {
-        // same priority as the E key in Player: stand up, then doors, then seats
-        const door = player.seated ? null : nearestDoor(player.x, player.y, player.z, player.yaw);
-        const action = player.seated
-          ? "Stand up"
-          : door
-            ? `${isDoorOpen(door.index) ? "Close" : "Open"} door`
-            : player.grounded && findSeat(player.x, player.y, player.z)
-              ? "Sit"
-              : null;
+        // same priority as the E key in Player: resource nodes within 2.5m, then stand up, then doors, then seats
+        const inJail = view.civic?.zone === "jail";
+        const door =
+          inJail || activeNode || player.seated
+            ? null
+            : nearestDoor(player.x, player.y, player.z, player.yaw);
+        const nodeDef = activeNode
+          ? ITEM_DEFINITIONS[activeNode.definitionId]
+          : null;
+        const canStackExisting =
+          !!activeNode &&
+          !!nodeDef &&
+          inventory.items.some(
+            (i) =>
+              i.definitionId === activeNode.definitionId &&
+              i.quantity + activeNode.quantity <= nodeDef.maxStack,
+          );
+        const legendarySlotsNeeded = activeNode?.legendary ? LEGENDARY_LOOT.reduce((slots, loot) => {
+          const def = ITEM_DEFINITIONS[loot.definitionId];
+          const room = inventory.items.filter((i) => i.definitionId === loot.definitionId).reduce((sum, i) => sum + def.maxStack - i.quantity, 0);
+          return slots + Math.ceil(Math.max(0, loot.quantity - room) / def.maxStack);
+        }, 0) : 0;
+        const bagFullForNode = activeNode?.legendary
+          ? inventory.items.length + legendarySlotsNeeded > inventory.capacity
+          : !!activeNode && inventory.items.length >= inventory.capacity && !canStackExisting;
+        const claimsTag =
+          activeNode?.kind === "chest" &&
+          "maxClaims" in activeNode &&
+          activeNode.maxClaims &&
+          activeNode.maxClaims > 1 &&
+          "remainingClaims" in activeNode &&
+          activeNode.remainingClaims !== undefined
+            ? ` [${activeNode.remainingClaims}/${activeNode.maxClaims} left]`
+            : "";
+        const now = Date.now();
+        const cooldownNode = !activeNode
+          ? view.nodes.find(
+              (n) =>
+                n.infinite &&
+                !n.available &&
+                n.cooldownUntil &&
+                n.cooldownUntil > now &&
+                Math.hypot(n.x - player.x, n.z - player.z) <= 2.5,
+            ) ?? null
+          : null;
+        const cooldownSec = cooldownNode?.cooldownUntil
+          ? Math.max(1, Math.ceil((cooldownNode.cooldownUntil - now) / 1000))
+          : 0;
+        const jailChest =
+          view.civic?.zone === "jail"
+            ? JAIL_CHESTS.find(
+                (c) =>
+                  !view.civic?.lootedJailChests?.includes(c.id) &&
+                  Math.hypot(c.x - player.x, c.z - player.z) <= 3.2 && civicLineOfSight(player, c, JAIL_BOXES),
+              ) ?? null
+            : null;
+        const jailDoor =
+          view.civic?.zone === "jail" && !jailChest
+            ? JAIL_DOORS.find(
+                (d) =>
+                  !view.civic?.unlockedJailDoors?.includes(d.id) &&
+                  Math.hypot(d.x - player.x, d.z - player.z) <= 4.2,
+              ) ?? null
+            : null;
+        const hasJailKey =
+          !!jailDoor &&
+          inventory.items.some((i) => i.definitionId === jailDoor.keyId);
+        const jailBed =
+          view.civic?.zone === "jail" && !jailChest && !jailDoor && !activeNode
+            ? JAIL_BEDS.find(
+                (b) => Math.hypot(b.x - player.x, b.z - player.z) <= 3.0,
+              ) ?? null
+            : null;
+        const groundDrop = view.groundDrops.find(
+          (d) =>
+            d.zone === (inJail ? "jail" : "village") &&
+            Math.hypot(d.x - player.x, d.z - player.z) <= 3.0,
+        );
+        const dropDef = groundDrop ? ITEM_DEFINITIONS[groundDrop.definitionId] : null;
+        const action = groundDrop && dropDef
+          ? `Pick up ${dropDef.name}${groundDrop.upgradeLevel > 1 ? ` Lv.${groundDrop.upgradeLevel}` : ""} ×${groundDrop.quantity}`
+          : jailChest
+          ? jailChest.keyId && !inventory.items.some((item) => item.definitionId === jailChest.keyId && item.quantity > 0)
+            ? `${jailChest.label} Locked — Requires ${ITEM_DEFINITIONS[jailChest.keyId].name}`
+            : `Open ${jailChest.label}${jailChest.keyId ? ` (uses ${ITEM_DEFINITIONS[jailChest.keyId].name})` : " (supply cache, no key)"}`
+          : jailDoor
+            ? hasJailKey
+              ? `Unlock ${jailDoor.label} (Use ${ITEM_DEFINITIONS[jailDoor.keyId].name})`
+              : `${jailDoor.label} Locked — Requires ${ITEM_DEFINITIONS[jailDoor.keyId].name}`
+            : jailBed
+              ? `Rest on ${jailBed.label} (Recover HP)`
+              : activeNode && nodeDef
+          ? bagFullForNode
+            ? `Backpack Full — Cannot collect ${activeNode.label}`
+            : activeNode.legendary ? `Claim ${activeNode.label} ? rare elemental stones ? first explorer only`
+            : `${activeNode.kind === "chest" ? "Open" : "Collect"} ${activeNode.label} (${nodeDef.name} ×${activeNode.quantity})${claimsTag}`
+          : cooldownNode
+            ? `${cooldownNode.label} regenerating — Ready in ${cooldownSec}s`
+            : player.seated
+            ? "Stand up"
+            : door
+              ? `${isDoorOpen(door.index) ? "Close" : "Open"} door`
+              : player.grounded && findSeat(player.x, player.y, player.z)
+                ? "Sit"
+                : null;
         return action ? (
           <div
             role="status"
+            data-interact-prompt={activeNode?.id ?? "world"}
             style={{
               position: "absolute",
               left: "50%",
               bottom: "22%",
               transform: "translateX(-50%)",
-              padding: "6px 14px",
+              padding: "7px 16px",
               borderRadius: 8,
-              background: "rgba(20,16,12,0.72)",
+              background: "rgba(20,16,12,0.82)",
+              border: activeNode
+                ? "1px solid rgba(255,106,0,0.75)"
+                : "1px solid rgba(255,255,255,0.18)",
               color: "#fff",
               font: "600 14px system-ui, sans-serif",
               pointerEvents: "none",
@@ -441,8 +1167,10 @@ function ConnectedGame() {
       })()}
       <div className="game-bottom">
         <div className="world-note">
-          <i className="status-dot" />A quiet beginning
-          <small>Take the path north to the crystal overlook.</small>
+          <i className="status-dot" />A living frontier
+          <small>
+            Gather timber, stone, iron and gear around Greenvalley.
+          </small>
         </div>
         <div className="control-strip hud-panel">
           <span>
@@ -458,27 +1186,233 @@ function ConnectedGame() {
             <kbd>{key("dodge")}</kbd>Dodge
           </span>
           <span>
-            <kbd>E</kbd>Door / Sit
+            <kbd>E</kbd>Gather / Door
+          </span>
+          <span>
+            <kbd>F</kbd>Hold: attack / duel
+          </span>
+          <span>
+            <kbd>I</kbd>Backpack ({inventory.items.length}/{inventory.capacity})
           </span>
           <span>
             <kbd>V</kbd>View
           </span>
           <span>
-            <kbd>G</kbd>Map
-          </span>
-          <span>
-            <kbd>RMB</kbd>Attack
-          </span>
-          <span>
-            <kbd>LMB</kbd>Defend
+            <kbd>G</kbd>Hold: friendship</span><span><kbd>M</kbd>Map
           </span>
         </div>
         <span className="solo-marker">
           <Footprints size={15} />
-          {view.population} / 10 PLAYERS /{" "}
+          {view.population} / {view.capacity} PLAYERS /{" "}
           {view.rtt === null ? "CONNECTING" : `${view.rtt} MS`}
         </span>
       </div>
+      {view.matchResult && (
+        <Modal
+          title={
+            view.matchResult.status === "winner"
+              ? `Survival Champion: ${view.matchResult.winnerUsername}!`
+              : "Survival Match — No Winner"
+          }
+          onClose={() => {}}
+        >
+          <div
+            data-match-result={view.matchResult.matchId}
+            style={{ display: "flex", flexDirection: "column", gap: 14 }}
+          >
+            <p style={{ margin: 0 }}>
+              {view.matchResult.status === "winner" ? (
+                <>
+                  <strong>{view.matchResult.winnerUsername}</strong> triumphed as
+                  the last surviving adventurer ({view.matchResult.reason.replace("_", " ")}) in{" "}
+                  {view.matchResult.durationSeconds}s.
+                </>
+              ) : (
+                <>
+                  All remaining contestants were eliminated simultaneously (
+                  {view.matchResult.reason.replace("_", " ")}).
+                </>
+              )}
+            </p>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                padding: 12,
+                borderRadius: 10,
+                background: "rgba(255,255,255,0.04)",
+              }}
+            >
+              {view.matchResult.standings.map((s) => (
+                <div
+                  key={s.userId}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontSize: 13,
+                    padding: "4px 0",
+                    borderBottom: "1px solid rgba(255,255,255,0.08)",
+                  }}
+                >
+                  <span>
+                    <strong>#{s.placement}</strong> {s.username} ({s.role})
+                  </span>
+                  <span>
+                    {s.duelWins} Wins · {s.damageDealt} DMG
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              {isOwner && (
+                <button
+                  type="button"
+                  className="button button-primary"
+                  onClick={() => connection.command("lobby.reset")}
+                >
+                  Return Company to Lobby (Next Match)
+                </button>
+              )}
+              <button
+                type="button"
+                className="button button-quiet"
+                onClick={() => {
+                  void leave();
+                }}
+              >
+                Leave Room
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {view.arenaResult && !view.matchResult && (
+        <Modal
+          title={
+            view.arenaResult.winnerId === null
+              ? "Arena Duel — No Contest"
+              : view.arenaResult.winnerId === profile!.id
+                ? "Arena Victory!"
+                : "Arena Defeat"
+          }
+          onClose={() => connection.dismissArenaResult()}
+        >
+          <div
+            data-arena-result={view.arenaResult.outcomeId}
+            style={{ display: "flex", flexDirection: "column", gap: 12 }}
+          >
+            <p style={{ margin: 0 }}>
+              {view.arenaResult.winnerId === null ? (
+                <>The duel ended in a no-contest.</>
+              ) : (
+                <>
+                  <strong>{view.arenaResult.winnerUsername}</strong> defeated{" "}
+                  <strong>{view.arenaResult.loserUsername}</strong> by{" "}
+                  <strong>
+                    {view.arenaResult.reason.replace("_", " ").toUpperCase()}
+                  </strong>{" "}
+                  in {view.arenaResult.roundSeconds}s.
+                </>
+              )}
+            </p>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 10,
+                padding: 12,
+                borderRadius: 10,
+                background: "rgba(255,255,255,0.04)",
+              }}
+            >
+              <div>
+                <strong>{view.arenaResult.summary.fighterA.username}</strong>
+                <div style={{ fontSize: 13, opacity: 0.85 }}>
+                  Final HP: {view.arenaResult.summary.fighterA.hp} · Damage
+                  Dealt: {view.arenaResult.summary.fighterA.damageDealt}
+                </div>
+              </div>
+              <div>
+                <strong>{view.arenaResult.summary.fighterB.username}</strong>
+                <div style={{ fontSize: 13, opacity: 0.85 }}>
+                  Final HP: {view.arenaResult.summary.fighterB.hp} · Damage
+                  Dealt: {view.arenaResult.summary.fighterB.damageDealt}
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "10px 14px",
+                borderRadius: 8,
+                background: "rgba(255, 183, 3, 0.12)",
+                border: "1px solid rgba(255, 183, 3, 0.35)",
+              }}
+            >
+              <span>
+                Reward:{" "}
+                <strong>
+                  {view.arenaResult.winnerId === profile!.id
+                    ? `+${view.arenaResult.xpGranted} XP`
+                    : "0 XP"}
+                </strong>{" "}
+                (Public Safe Rules: All Items Kept)
+              </span>
+              <span
+                style={{
+                  fontSize: 12,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.06em",
+                }}
+              >
+                {view.arenaResult.rewardStatus === "committed"
+                  ? "Verified & Settled"
+                  : "Pending Settlement"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => connection.dismissArenaResult()}
+            >
+              Continue Exploring
+            </button>
+          </div>
+        </Modal>
+      )}
+      {inventoryOpen && (
+        <InventoryPanel
+          appearance={profile!.appearance}
+          inventory={inventory}
+          vitals={vitals}
+          pending={!!view.pendingRequestId}
+          notice={view.inventoryNotice}
+          onClose={() => setInventoryOpen(false)}
+          actions={{
+            onMove: (fromSlot, toSlot, quantity) => {
+              connection.moveInventoryItem(fromSlot, toSlot, quantity);
+            },
+            onEquip: (slot, itemInstanceId) => {
+              connection.setEquipment(slot, itemInstanceId);
+            },
+            onConsume: (stackId) => {
+              connection.consumeItem(stackId);
+            },
+            onCraft: (cells) => {
+              connection.craftItems(cells);
+            },
+            onCombine: (targetStackId, sourceStackId) => {
+              connection.combineItems(targetStackId, sourceStackId);
+            },
+            onDrop: (stackId, quantity) => {
+              connection.dropItem(stackId, quantity);
+            },
+          }}
+        />
+      )}
       {settings && (
         <Modal title="World settings" onClose={() => setSettings(false)}>
           <SettingsForm />
