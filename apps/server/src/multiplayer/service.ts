@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { Server, matchMaker, type Client } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { z } from "zod";
+import { isAllowedOrigin } from "../origin.js";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import {
   appearanceSchema,
@@ -119,7 +120,7 @@ export class MultiplayerService {
       pingInterval: 3000,
       pingMaxRetries: 3,
       verifyClient: (info: { origin: string }) =>
-        info.origin === this.config.APP_ORIGIN,
+        isAllowedOrigin(info.origin, this.config.APP_ORIGIN, this.config.NODE_ENV === "production"),
     });
     matchMaker.controller.exposedMethods = ["reconnect"];
     matchMaker.controller.standardHttpStatus = true;

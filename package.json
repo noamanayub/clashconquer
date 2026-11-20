@@ -15,6 +15,7 @@
     "db:verify": "node scripts/verify-migration.mjs",
     "setup": "node scripts/tasks.mjs setup",
     "dev": "node scripts/dev.mjs",
+    "dev:kill": "node scripts/kill-ports.mjs",
     "dev:client": "npm run dev -w @clash/client",
     "dev:server": "node --env-file=.env --import tsx apps/server/src/index.ts",
     "db:start": "node scripts/database.mjs",

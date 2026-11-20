@@ -382,6 +382,7 @@ export class PublicWorldRoom extends SessionRoom {
     this.onMessage("world.input", (client, payload: unknown) => {
       const parsed = worldInputSchema.safeParse(payload);
       if (!parsed.success) {
+        console.warn("Invalid world input validation error (survival room):", parsed.error.issues, payload);
         client.send("command.error", {
           code: "INVALID_INPUT",
           message: "Invalid world input.",
@@ -1530,6 +1531,7 @@ export class LobbyRoom extends SessionRoom {
     this.onMessage("world.input", (client, payload: unknown) => {
       const parsed = worldInputSchema.safeParse(payload);
       if (!parsed.success) {
+        console.warn("Invalid world input validation error (survival room):", parsed.error.issues, payload);
         client.send("command.error", {
           code: "INVALID_INPUT",
           message: "Invalid world input.",

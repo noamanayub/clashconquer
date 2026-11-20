@@ -553,11 +553,28 @@ export class RealmConnection {
       return null;
     // Bound prediction to a small lead even during long frames or delayed snapshots.
     if (this.nextInputSeq - this.latest.lastProcessedInputSeq > 16) return null;
+    const sanitizedYaw = Number.isFinite(input.yaw) ? input.yaw : 0;
+    const sanitizedForward = Math.max(-1, Math.min(1, Math.round(Number(input.forward) || 0)));
+    const sanitizedRight = Math.max(-1, Math.min(1, Math.round(Number(input.right) || 0)));
+    const sanitizedDoors = typeof input.doors === "number" && Number.isFinite(input.doors)
+      ? Math.max(0, Math.min(2147483647, Math.trunc(input.doors) >>> 0))
+      : 0;
+
     const command: WorldInput = {
       protocolVersion: PROTOCOL_VERSION,
       locationRevision: this.latest.locationRevision,
-      inputSeq: this.nextInputSeq++,
-      input: { ...input, walk: input.walk ?? false },
+      inputSeq: Math.max(1, Math.min(2147483647, Math.round(this.nextInputSeq++) || 1)),
+      input: {
+        forward: sanitizedForward,
+        right: sanitizedRight,
+        yaw: sanitizedYaw,
+        sprint: Boolean(input.sprint),
+        jump: Boolean(input.jump),
+        dodge: Boolean(input.dodge),
+        walk: Boolean(input.walk),
+        block: Boolean(input.block),
+        doors: sanitizedDoors,
+      },
     };
     this.room.send("world.input", command);
     return command;

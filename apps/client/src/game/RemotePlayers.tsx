@@ -52,7 +52,9 @@ function RemotePlayer({
       turn = facing - group.current.rotation.y;
     group.current.rotation.y +=
       Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-delta * 12));
-    if (animation !== b.animation) setAnimation(b.animation);
+    const speed = Math.hypot(b.x - a.x, b.z - a.z);
+    const resolvedAnim = b.animation === "Idle" && speed > 0.05 ? "Walk" : b.animation;
+    if (animation !== resolvedAnim) setAnimation(resolvedAnim);
     const label = labels.get(player.id);
     if (label) {
       point.current.set(x, y + 1.25, z).project(camera);

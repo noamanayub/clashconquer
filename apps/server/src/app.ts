@@ -26,6 +26,7 @@ import {
   verifyPassword,
 } from "./security.js";
 import { HttpError } from "./http-error.js";
+import { isAllowedOrigin } from "./origin.js";
 import { MultiplayerService } from "./multiplayer/service.js";
 import { registerMultiplayerRoutes } from "./multiplayer/routes.js";
 
@@ -85,13 +86,18 @@ export function buildApp(config: Config) {
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "same-origin")
       .header("Cache-Control", "no-store");
-    if (request.headers.origin && request.headers.origin !== config.APP_ORIGIN)
+    const originAllowed = isAllowedOrigin(
+      request.headers.origin,
+      config.APP_ORIGIN,
+      production,
+    );
+    if (request.headers.origin && !originAllowed)
       throw new HttpError(403, "ORIGIN_DENIED", "This origin is not allowed.");
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
       const csrf = request.headers["x-csrf-token"];
       const stored = request.cookies.cc_csrf;
       if (
-        request.headers.origin !== config.APP_ORIGIN ||
+        !originAllowed ||
         typeof csrf !== "string" ||
         !stored ||
         !equal(csrf, stored)
