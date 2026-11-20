@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   Bone,
@@ -28,8 +28,10 @@ import {
   HAIR_COLORS,
   ITEM_DEFINITIONS,
   SKIN_COLORS,
+  isArtisanGear,
   isPotion,
   isShield,
+  weaponAbility,
   type Appearance,
   type PublicEquippedItems,
 } from "@clash/shared";
@@ -44,9 +46,17 @@ import { EYE, eyeTexture, faceTexture, headParts } from "./avatar-head";
 import { SHEATH, hands, shoes, sword } from "./avatar-parts";
 import { canvasTexture, capeTexture, nrm, sharedTexture, strandTexture, tex } from "./avatar-textures";
 import { buildNpcGear, type RoleGear } from "./npc-gear";
+import { createGearModel } from "./GearModel";
 
 export type { RoleGear };
 export type AnimationName = "Idle" | "Walk" | "Run" | "Jump" | "Dodge" | "Punch" | "Kick" | "Block" | "Hit" | "KO" | "Victory";
+export interface NpcAvatarPose {
+  sitting: boolean;
+  cheer: number;
+  punch: number;
+  leftPunch: boolean;
+  recovery?: "bandaging" | "drinking";
+}
 
 export interface AvatarProps {
   appearance: Appearance;
@@ -55,6 +65,7 @@ export interface AvatarProps {
   animated?: boolean;
   reaching?: boolean;
   roleGear?: RoleGear;
+  npcPose?: RefObject<NpcAvatarPose>;
 }
 
 // =============================================================================================
@@ -446,6 +457,7 @@ export default function Avatar({
   animated = true,
   reaching = false,
   roleGear,
+  npcPose,
 }: AvatarProps) {
   const mats = useMemo(() => getMats(appearance, !!roleGear?.skeleton), [appearance, roleGear?.skeleton]),
     rig = useMemo(() => buildRig(mats), [mats]),
@@ -539,13 +551,15 @@ export default function Avatar({
     }
 
     if (!r?.tool) {
-      g.swordR.group.visible = isSword(weapon);
+      g.swordR.group.visible = isSword(weapon) || isArtisanGear(weapon);
       if (isSword(weapon)) dress(g.swordR.meshes, weapon);
     } else {
       g.swordR.group.visible = false;
     }
-    g.swordL.group.visible = isSword(off);
+    g.swordL.group.visible = isSword(off) || isArtisanGear(off);
     if (isSword(off)) dress(g.swordL.meshes, off);
+    g.swordR.meshes.forEach((mesh) => { mesh.visible = isSword(weapon); });
+    g.swordL.meshes.forEach((mesh) => { mesh.visible = isSword(off); });
     for (const [id, o] of Object.entries(g.shields)) o.visible = off === id;
     for (const [id, o] of Object.entries(g.backShields)) o.visible = back === id;
     g.flask.visible = isPotion(off);
@@ -567,6 +581,19 @@ export default function Avatar({
     const carried = bag || isShield(back);
     g.pack.forEach((p) => (p.r = carried ? p.base * g.bag.scale.x : 0));
   }, [rig, equipment, roleGear]);
+
+  const mainGear = equipment?.weapon, offhandGear = equipment?.offhand, backGear = equipment?.back;
+  useEffect(() => {
+    const attachments: Group[] = [];
+    for (const [item, holder] of [[mainGear, rig.gear.swordR.group], [offhandGear, rig.gear.swordL.group], [backGear, rig.scabbard]] as const) {
+      if (!isArtisanGear(item)) continue;
+      const model = createGearModel(item);
+      model.scale.setScalar(0.84);
+      holder.add(model);
+      attachments.push(model);
+    }
+    return () => { for (const model of attachments) model.removeFromParent(); };
+  }, [rig, mainGear, offhandGear, backGear]);
 
   const world = useRef({ inv: new Matrix4(), tmp: new Vector3(), airflow: new Vector3(), q: new Quaternion(), spheres: [] as { p: Vector3; r: number }[] });
 
@@ -638,9 +665,9 @@ export default function Avatar({
     s.prevSpd = s.spd;
     let rollProgress = 0;
 
-    const hasSwordR = isSword(equipment?.weapon);
+    const hasSwordR = isSword(equipment?.weapon) || !!weaponAbility(equipment?.weapon);
     const hasShieldL = isShield(equipment?.offhand);
-    const hasSwordL = isSword(equipment?.offhand);
+    const hasSwordL = isSword(equipment?.offhand) || !!weaponAbility(equipment?.offhand);
 
     if (a === "Idle" && !moving) {
       const sh = Math.sin(s.time * 0.35),
@@ -1015,9 +1042,15 @@ export default function Avatar({
         R.gear.cork.visible = true;
       }
 
-      const seat = seated.current;
-      if (seat) {
-        const hip = (seat.top - seat.base) / S + 0.09,
+    } else {
+      R.gear.flask.visible = isPotion(equipment?.offhand);
+      R.gear.cork.visible = true;
+    }
+
+    const seat = reaching ? seated.current : null;
+    const pose = npcPose?.current;
+    if (seat || pose?.sitting) {
+        const hip = seat ? (seat.top - seat.base) / S + 0.09 : 0.59,
           lift = Math.asin(Math.max(-0.6, Math.min(0.9, (0.5 - (hip - 0.02)) / 0.43)));
         R.pivot.position.set(0, hip, 0);
         R.pivot.rotation.set(0, 0, 0);
@@ -1032,10 +1065,28 @@ export default function Avatar({
         R.aL.elbow.rotation.x = R.aR.elbow.rotation.x = -0.85;
         R.chest.rotation.set(-0.05, c.chY * 0.5, 0);
         R.footShadows.forEach((m) => (m.visible = false));
+    }
+    if (pose) {
+      if (pose.cheer > 0) {
+        R.aR.shoulder.rotation.x = -1.8 - 0.65 * pose.cheer;
+        R.aL.shoulder.rotation.x = -1.5 - 0.65 * pose.cheer;
       }
-    } else {
-      R.gear.flask.visible = isPotion(equipment?.offhand);
-      R.gear.cork.visible = true;
+      if (pose.punch > 0) {
+        const arm = pose.leftPunch ? R.aL : R.aR;
+        arm.shoulder.rotation.x -= 0.8 * pose.punch;
+        arm.elbow.rotation.x *= 1 - pose.punch;
+      }
+      if (pose.recovery === "drinking") {
+        R.gear.flask.visible = true;
+        R.gear.cork.visible = false;
+        drinkingArm(R.aL, 1, 0.75);
+      } else if (pose.recovery === "bandaging") {
+        R.chest.rotation.x += 0.16;
+        R.aR.shoulder.rotation.x = -0.72;
+        R.aL.shoulder.rotation.x = -0.58;
+        R.aR.elbow.rotation.x = -1.3;
+        R.aL.elbow.rotation.x = -1.05;
+      }
     }
 
     if (barrier.current) barrier.current.visible = (a === "Block" || (reaching && s.guard > 0.12)) && isShield(equipment?.offhand);

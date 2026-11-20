@@ -20,7 +20,7 @@ import {
   type Group,
 } from "three";
 import {
-  WORLD_HALF, CRYSTAL_PIECES,
+  WORLD_HALF, CRYSTAL_PIECES, biomeAt,
   BUILDINGS,
   DOOR_COLLIDERS,  DECOR,
   HOUSES,
@@ -28,6 +28,8 @@ import {
   ROCKS,
   SLABS,
   TREES,
+  worldDaylight,
+  type ConstructionView, type CropView,
 } from "@clash/shared";
 import { Building, BuildingProxy } from "./Buildings";
 import { groundMaterial, leafMaterial, shared, worldMaterial } from "./materials";
@@ -43,6 +45,10 @@ import { WaterSurface } from "./Water";
 import { Grass } from "./Grass";
 import { Farm } from "./Farm";
 import { CampfireProp, Lanterns } from "./Props";
+import { Biomes } from "./Biomes";
+import { ArenaScoreboard } from "./ArenaScoreboard";
+import type { RealmConnection } from "../network/connection";
+import { SettlementBuildings } from "./SettlementBuildings";
 
 const rand = (n: number) => {
   const s = Math.sin(n * 12.9898) * 43758.5453;
@@ -94,14 +100,14 @@ const fbm2 = (x: number, y: number) => {
 const HAZE = new Color("#aebfd0");
 function Mountains() {
   const geometry = useMemo(() => {
-    const STEP = 8, X0 = -400, X1 = 400, Z0 = -400, Z1 = 400,
+    const EDGE = WORLD_HALF + 160, STEP = 8, X0 = -EDGE, X1 = EDGE, Z0 = -EDGE, Z1 = EDGE,
       nx = (X1 - X0) / STEP + 1, nz = (Z1 - Z0) / STEP + 1,
       pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3),
       idx: number[] = [], c = new Color();
     for (let j = 0; j < nz; j++)
       for (let i = 0; i < nx; i++) {
         const x = X0 + i * STEP, z = Z0 + j * STEP,
-          // distance outside the playable box (x ±72, z -72..72)
+          // distance outside the playable box
           dx = Math.max(Math.abs(x) - WORLD_HALF, 0), dz = Math.max(Math.abs(z) - WORLD_HALF, 0),
           d = Math.hypot(dx, dz), inside = Math.abs(x) < WORLD_HALF && Math.abs(z) < WORLD_HALF;
         let y: number;
@@ -118,11 +124,19 @@ function Mountains() {
         }
         const k = (j * nx + i) * 3;
         pos[k] = x; pos[k + 1] = y; pos[k + 2] = z;
-        const g = fbm2(x * 0.06, z * 0.06);
-        if (y > 40 + g * 10) c.set("#eef0f2");           // snow
-        else if (y > 22 + g * 8) c.set(g > 0.5 ? "#7c7a76" : "#6a6862"); // rock
-        else if (y > 13 + g * 6) c.set("#66743e");       // high meadow
-        else c.set(g > 0.55 ? "#5c7234" : "#4e662e");    // grass
+        const g = fbm2(x * 0.06, z * 0.06), biome = biomeAt(Math.max(-WORLD_HALF, Math.min(WORLD_HALF, x)), Math.max(-WORLD_HALF, Math.min(WORLD_HALF, z)));
+        if (biome === "desert") {                         // sandstone mesas, no snow
+          if (y > 22 + g * 8) c.set(g > 0.5 ? "#a8714c" : "#97633f");
+          else c.set(g > 0.5 ? "#c9a46c" : "#bb935d");
+        } else {
+          const snowLine = biome === "snow" ? 18 : 40;
+          if (y > snowLine + g * 10) c.set("#eef0f2");     // snow
+          else if (y > 22 + g * 8) c.set(g > 0.5 ? "#7c7a76" : "#6a6862"); // rock
+          else if (biome === "snow") c.set("#8f9a94");      // frosted scree
+          else if (y > 13 + g * 6) c.set("#66743e");       // high meadow
+          else if (biome === "forest") c.set(g > 0.55 ? "#3f5a2c" : "#344d25"); // dark conifer slopes
+          else c.set(g > 0.55 ? "#5c7234" : "#4e662e");    // grass
+        }
         // bake distance haze into the colour (cheaper and prettier than scene fog here)
         c.lerp(HAZE, Math.min(0.45, Math.max(0, (d - 20) / 260)));
         col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b;
@@ -148,6 +162,7 @@ function Mountains() {
 // Leafy tree: ONE crown mesh of alpha-cut leaf cards scattered over the crown volume + ONE trunk mesh.
 // Card normals point away from the crown centre, so the whole crown shades like a soft volume.
 let treeGeo: { crown: BufferGeometry; trunk: BufferGeometry } | null = null;
+export { getTreeGeo, treeProxyGeometry, TREE_COLORS };
 function getTreeGeo() {
   if (treeGeo) return treeGeo;
   const blobs = [
@@ -269,10 +284,10 @@ const skyMaterial = new ShaderMaterial({
   side: BackSide,
   depthWrite: false,
   fog: false,
-  uniforms: { uTime: { value: 0 }, sunDir: { value: SUN } },
+  uniforms: { uTime: { value: 0 }, sunDir: { value: SUN }, daylight: { value: 1 }, clouds: { value: 1 } },
   vertexShader: "varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
   fragmentShader: `
-    uniform float uTime; uniform vec3 sunDir; varying vec3 d;
+    uniform float uTime; uniform vec3 sunDir; uniform float daylight; uniform float clouds; varying vec3 d;
     float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
       return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
@@ -286,7 +301,7 @@ const skyMaterial = new ShaderMaterial({
       col = mix(vec3(0.2, 0.22, 0.14), col, smoothstep(-0.12, 0.02, h));
       float s = max(dot(n, sd), 0.0);
       col += vec3(1.0, 0.86, 0.62) * pow(s, 20.0) * 0.45 + vec3(1.0, 0.92, 0.78) * smoothstep(0.9985, 0.9995, s) * 12.0;
-      if (h > 0.0) {
+      if (h > 0.0 && clouds > 0.0) {
         vec2 p = n.xz / (h + 0.18);
         vec2 wind = vec2(uTime * 0.012, uTime * 0.004);
         // scattered cumulus puffs, clustered by a large-scale mask
@@ -305,20 +320,31 @@ const skyMaterial = new ShaderMaterial({
         float ci = smoothstep(0.5, 0.85, fbm(vec2(p.x * 0.5, p.y * 2.2) + wind * 0.6 + 21.0)) * 0.4;
         col = mix(col, bright, ci * fade * (1.0 - cov));
       }
-      gl_FragColor = vec4(col, 1.0);
+      vec3 moonDir = normalize(vec3(0.42, 0.38, -0.58));
+      float moon = max(dot(n, moonDir), 0.0);
+      float stars = smoothstep(0.998, 1.0, hash(floor(n.xz / max(0.14, h + 0.22) * 145.0))) * smoothstep(0.05, 0.28, h);
+      vec3 night = mix(vec3(0.037, 0.063, 0.102), vec3(0.006, 0.012, 0.028), smoothstep(0.0, 0.8, h));
+      night += vec3(0.58, 0.75, 1.0) * (stars * 0.55 + smoothstep(0.99935, 0.99965, moon) * 1.5 + pow(moon, 34.0) * 0.065);
+      gl_FragColor = vec4(mix(night, col, daylight), 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`,
 });
-function Sky() {
+function Sky({ detailed }: { detailed: boolean }) {
   const ref = useRef<Group>(null),
     { gl, scene } = useThree();
   // image-based lighting from this same sky: metal, water and skin pick up real sky reflections
   useEffect(() => {
+    if (!detailed) return;
     const pm = new PMREMGenerator(gl),
       s = new Scene();
-    s.add(new Mesh(new SphereGeometry(10, 32, 16), skyMaterial));
+    const sky = new SphereGeometry(10, 32, 16);
+    const prev = skyMaterial.uniforms.daylight.value;
+    skyMaterial.uniforms.daylight.value = 1;
+    s.add(new Mesh(sky, skyMaterial));
     const rt = pm.fromScene(s, 0.03);
+    skyMaterial.uniforms.daylight.value = prev;
+    sky.dispose();
     pm.dispose();
     scene.environment = rt.texture;
     scene.environmentIntensity = 0.55;
@@ -326,10 +352,11 @@ function Sky() {
       scene.environment = null;
       rt.dispose();
     };
-  }, [gl, scene]);
+  }, [detailed, gl, scene]);
   useFrame(({ camera }, d) => {
     ref.current?.position.copy(camera.position);
     skyMaterial.uniforms.uTime.value += d;
+    skyMaterial.uniforms.clouds.value = Number(detailed);
   });
   return (
     <group ref={ref}>
@@ -583,20 +610,44 @@ function Decor() {
   );
 }
 function World({
-  quality, reducedMotion = false,
+  quality, reducedMotion = false, connection, settlementStage = 0, crops, construction,
 }: {
   quality: "low" | "medium" | "high";
   reducedMotion?: boolean;
+  connection?: RealmConnection;
+  settlementStage?: number;
+  crops?: CropView[];
+  construction?: ConstructionView;
 }) {
-  const ground = useMemo(() => groundMaterial([DECOR.campfire[0], DECOR.campfire[1]]), []);
+  const detailed = quality !== "low";
+  const ground = useMemo(() => groundMaterial([DECOR.campfire[0], DECOR.campfire[1]], detailed), [detailed]);
+  useEffect(() => () => ground.dispose(), [ground]);
   const sun = useRef<DirectionalLight>(null);
-  useFrame(({ camera }) => {
+  const dayColor = useMemo(() => new Color("#aebfd0"), []);
+  const nightColor = useMemo(() => new Color("#25334d"), []);
+  const daylight = useRef<number | null>(null);
+  const shadowElapsed = useRef(1);
+  useFrame(({ camera, scene }, dt) => {
     if (!sun.current) return;
+    const time = connection?.latest?.civic?.settlement?.minute;
+    const target = time === undefined ? 1 : worldDaylight(time);
+    const light = daylight.current === null ? target : daylight.current + (target - daylight.current) * (1 - Math.exp(-dt * 1.8));
+    daylight.current = light;
+    skyMaterial.uniforms.daylight.value = light;
+    scene.environmentIntensity = 0.19 + light * 0.36;
+    scene.fog?.color.copy(nightColor).lerp(dayColor, light);
+    sun.current.intensity = 0.17 + light * 2.93;
+    if (quality === "low") return;
+    shadowElapsed.current += dt;
+    if (shadowElapsed.current < (quality === "high" ? 1 / 30 : 0.1)) return;
+    shadowElapsed.current = 0;
     // Spend the shadow map around the player instead of the world origin.
     const { x, z } = camera.position;
     sun.current.position.set(x + SUN.x * 60, SUN.y * 60, z + SUN.z * 60);
     sun.current.target.position.set(x, 0, z);
     sun.current.target.updateMatrixWorld();
+    sun.current.shadow.autoUpdate = false;
+    sun.current.shadow.needsUpdate = true;
   });
   return (
     <>
@@ -645,7 +696,7 @@ function World({
           />
         ))}
       </RigidBody>
-      <Sky />
+      <Sky detailed={quality !== "low"} />
       {[
         [(WORLD_HALF - 24) / 2, WORLD_HALF + 24],
         [-(WORLD_HALF + 34) / 2, WORLD_HALF - 34],
@@ -692,11 +743,14 @@ function World({
         </Lod>
       ))}
       <Grass quality={quality} reducedMotion={reducedMotion} />
+      <Biomes quality={quality} />
+      {connection && <ArenaScoreboard connection={connection} />}
       <Lod x={26} z={-39} near={75}>
         <Windmill />
       </Lod>
-      <Farm />
-      <HubDistricts reducedMotion={reducedMotion} />
+      <Farm crops={crops} />
+      <SettlementBuildings construction={construction} />
+      <HubDistricts reducedMotion={reducedMotion} settlementStage={settlementStage} />
       <group position={[0, 0, -44]}>
         <mesh position={[0, 0.3, 0]} receiveShadow>
           <cylinderGeometry args={[2.8, 3.2, 0.7, 8]} />

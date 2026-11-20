@@ -102,7 +102,7 @@ function getLanternMats() {
   lanternMats.halo ??= new SpriteMaterial({ map: glowTexture("rgba(255,220,150,0.9)"), blending: AdditiveBlending, transparent: true, depthWrite: false, fog: false, opacity: 0.22 });
   return lanternMats as { iron: MeshStandardMaterial; glass: MeshStandardMaterial; flame: MeshBasicMaterial; halo: SpriteMaterial };
 }
-function Lantern({ x, z }: { x: number; z: number }) {
+export function Lantern({ x, z, illuminates = false }: { x: number; z: number; illuminates?: boolean }) {
   const g = lanternGeo(),
     m = getLanternMats(),
     stone = useMemo(() => shared("stone", 0.8, "#cfcac0", 1.5), []);
@@ -113,6 +113,7 @@ function Lantern({ x, z }: { x: number; z: number }) {
       <mesh geometry={g.glass} material={m.glass} />
       <mesh geometry={g.flame} material={m.flame} />
       <sprite material={m.halo} position={[0, 2.85, 0]} scale={[2.4, 2.4, 1]} />
+      {illuminates && <pointLight position={[0, 2.85, 0]} color="#ffc784" intensity={72} distance={24} />}
     </group>
   );
 }

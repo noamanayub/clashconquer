@@ -16,9 +16,17 @@ Use R3F instancing/LOD/texture compression and server interest filtering. SQL is
 
 ## Hosting and configuration
 
-Frontend build on Vercel; HTTP/WSS Node host on a persistent dedicated service behind TLS proxy with WebSocket support. PostgreSQL managed backup and Redis private networking. S3-compatible assets behind CDN with immutable hashes and correct CORS. Config includes allowed origins, database/Redis endpoints, cookie domain, signing secrets, region, room/arena capacity, content/protocol versions and environment-specific URLs. Secrets are managed outside source. No production secrets in browser bundle.
+Serve the static Vite build and proxy the Node.js HTTP and WebSocket ports from the same HTTPS origin. On Hostinger, use VPS hosting for the realtime process. Hostinger Web and Cloud hosting do not accept inbound WebSockets. Keep PostgreSQL on a private network with managed backups and store secrets outside source. Use a CDN for hashed frontend assets. [Hostinger Node.js limits](https://www.hostinger.com/support/hostinger-node-js-limits-for-web-and-cloud-plans/)
 
-Local implementation should offer client/server/PostgreSQL/Redis startup instructions with `.env.example` placeholders and deterministic seed content. CI gates shared contracts, unit/integration tests and builds. Staging runs multi-client join→collect→fight→result and private elimination flows with real WSS/cookies. Frontend preview success alone is not release proof.
+On a VPS, bind the game process to loopback with `HOST=127.0.0.1`, set `APP_ORIGIN` to the exact HTTPS origin, and run the production build with `NODE_ENV=production`. In the TLS reverse proxy, forward `/api/` to `127.0.0.1:3101` without rewriting the path. Set `TRUST_LOOPBACK_PROXY=1` and have the reverse proxy overwrite `X-Forwarded-For` with the connecting client IP (`$remote_addr` in Nginx). This keeps HTTP rate limits per client. Forward `/realtime/` to `127.0.0.1:3102/` with the prefix removed, HTTP/1.1, the WebSocket upgrade headers, and the browser's `Origin`. Serve `apps/client/dist` with an SPA fallback for other paths.
+
+### Concurrent realm capacity
+
+Public worlds fill one shard before opening another. `PUBLIC_SHARD_CAPACITY` controls how many players share a simulation. `REALM_MAX_SESSIONS` caps active sockets and held seats per Node process and refuses new admissions at the limit. Set both from staging measurements with CPU, memory and network headroom. Existing players retain their reconnect seats at the process limit.
+
+For 10,000 concurrent users across separate realms, run independent realm deployments with their own origins and databases. Keep HTTP admission and WebSocket connections on the same realm. Multiply the safe measured capacity per realm by the number of realms, including spare capacity for reconnects and restarts. Shared accounts, cross-realm invitations, and routing within a single logical realm would require shared admission and session ownership because the current implementation keeps those records in its realm process.
+
+Run the local allocation and idle WebSocket benchmark with `SCALE_CONNECTED_USERS=100 node --env-file=.env --import tsx --test apps/server/src/scale-1000.test.ts`. The test distinguishes 1,060 reserved seats from actually connected sockets and records tick time, event-loop delay, memory and frame counts. Before sizing production, repeat at the planned limit with a separate load generator, TLS, movement, crafting, combat, and reconnect bursts on the target VPS hardware.
 
 ## Deployment and recovery
 

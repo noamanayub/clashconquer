@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { Client, type Room, type SeatReservation } from "@colyseus/sdk";
 import { DEFAULT_APPEARANCE, DEFAULT_PREFERENCES } from "@clash/shared";
-import type { RoomSnapshot } from "@clash/shared/multiplayer";
+import type { PublicWorldMotion, RoomSnapshot } from "@clash/shared/multiplayer";
 import { buildApp } from "./app.js";
 import { readConfig } from "./config.js";
 import { digest, hashPassword, token } from "./security.js";
@@ -12,16 +13,19 @@ import type { PublicWorldRoom } from "./multiplayer/rooms.js";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test(
-  "scale & sequential-fill sharding: 1,060 users fill identical lobbies strictly to capacity before spilling, refill vacated seats first, and tick smoothly",
+  "public shard load: 1,060 reservations, sequential fill, and measured active WebSocket clients",
   { timeout: 120000 },
   async () => {
     const SHARD_CAPACITY = 25;
     const TOTAL_USERS = 1060; // 42 full lobbies of 25 (= 1,050) + 10 remaining in lobby #43
+    const ACTIVE_USERS = Number(process.env.SCALE_CONNECTED_USERS ?? 25);
+    assert.ok(Number.isInteger(ACTIVE_USERS) && ACTIVE_USERS >= 1 && ACTIVE_USERS <= TOTAL_USERS);
     const config = readConfig({
       ...process.env,
       NODE_ENV: "test",
       GAME_PORT: "3116",
       PUBLIC_SHARD_CAPACITY: String(SHARD_CAPACITY),
+      REALM_MAX_SESSIONS: String(TOTAL_USERS),
     });
     const { app, prisma, multiplayer } = buildApp(config);
     const createdUserIds: string[] = [];
@@ -195,40 +199,74 @@ test(
         "Last partial lobby #43 must hold the remaining 10 users",
       );
 
-      // 5. Connect real WebSocket client to Lobby #43 (and Lobby #1 if still open) and measure tick performance
-      const lastTarget = admissions[TOTAL_USERS - 1]!;
-      const lastRoom = await wsClient.consumeSeatReservation<unknown>(
-        lastTarget.reservation,
+      // The process cap counts reserved reconnect seats as well as active sockets.
+      await assert.rejects(
+        multiplayer.admit(randomUUID(), randomUUID(), "public"),
+        /This realm is full/,
       );
-      lastRoom.reconnection.enabled = false;
-      sockets.push(lastRoom);
-      let gotSnapshot = false;
-      lastRoom.onMessage("snapshot", (snap: RoomSnapshot) => {
-        if (snap.kind === "world") gotSnapshot = true;
-      });
-      const t0 = Date.now();
-      while (!gotSnapshot && Date.now() - t0 < 5000) await sleep(20);
-      assert.equal(gotSnapshot, true);
-
-      // 6. Measure tick & snapshot latency across all 43 active lobbies
-      const room43 = multiplayer.rooms.get(shard43Id) as PublicWorldRoom;
-      room43.timings.length = 0;
-      await sleep(350);
-      const maxTickMs =
-        room43.timings.length > 0 ? Math.max(...room43.timings) : 0;
+      const targets = admissions.slice(-ACTIVE_USERS);
+      const fullByUser = new Map<string, number>(), motionByUser = new Map<string, number>();
+      const revisionByUser = new Map<string, string>();
+      for (let start = 0; start < targets.length; start += 20) {
+        await Promise.all(targets.slice(start, start + 20).map(async (target) => {
+          // The allocation phase intentionally held old tickets. Connect on a fresh
+          // admission so ramp time cannot use up the client's join window.
+          await multiplayer.leave(target.userId);
+          const admission = await multiplayer.admit(target.userId, target.sessionId, "public");
+          target.roomId = admission.roomId;
+          const room = await wsClient.consumeSeatReservation<unknown>(admission.reservation);
+          room.reconnection.enabled = false;
+          sockets.push(room);
+          room.onMessage("snapshot", (snap: RoomSnapshot) => {
+            if (snap.kind !== "world") return;
+            const received = fullByUser.get(target.userId) ?? 0;
+            revisionByUser.set(target.userId, snap.locationRevision);
+            if (!received) room.send("net.public-motion", snap.locationRevision);
+            fullByUser.set(target.userId, received + 1);
+          });
+          room.onMessage("world.motion", (motion: PublicWorldMotion) => {
+            assert.equal(motion.locationRevision, revisionByUser.get(target.userId));
+            motionByUser.set(target.userId, (motionByUser.get(target.userId) ?? 0) + 1);
+          });
+        }));
+      }
+      const connectedAt = Date.now();
+      while (motionByUser.size < ACTIVE_USERS && Date.now() - connectedAt < 12000) await sleep(25);
+      assert.equal(motionByUser.size, ACTIVE_USERS, `expected motion after full state on each socket (${fullByUser.size} received full state)`);
+      const activeRooms = [...new Set(targets.map((target) => target.roomId))]
+        .map((id) => multiplayer.rooms.get(id) as PublicWorldRoom);
+      for (const room of activeRooms) room.timings.length = 0;
+      const initialFull = new Map(fullByUser), initialMotion = new Map(motionByUser);
+      const eventLoop = monitorEventLoopDelay({ resolution: 10 });
+      eventLoop.enable();
+      const sampledAt = performance.now();
+      await sleep(3000);
+      const sampledMs = performance.now() - sampledAt;
+      eventLoop.disable();
+      const samples = activeRooms.flatMap((room) => room.timings).sort((a, b) => a - b);
+      const p95TickMs = samples[Math.floor(samples.length * 0.95)] ?? Infinity;
+      const fullFrames = targets.reduce((sum, target) => sum + (fullByUser.get(target.userId) ?? 0) - (initialFull.get(target.userId) ?? 0), 0);
+      const motionFrames = targets.reduce((sum, target) => sum + (motionByUser.get(target.userId) ?? 0) - (initialMotion.get(target.userId) ?? 0), 0);
       console.log(
         JSON.stringify({
-          measurement: "1060-user multi-lobby sequential fill",
-          totalUsers: TOTAL_USERS,
-          lobbies: multiplayer.publicShardIds.length,
+          measurement: "public lobby steady state (idle sockets)",
+          reservedUsers: TOTAL_USERS,
+          connectedSockets: ACTIVE_USERS,
+          activeShards: activeRooms.length,
           capacityPerLobby: SHARD_CAPACITY,
-          maxTickMs,
+          sampledMs: Math.round(sampledMs),
+          p95TickMs,
+          p95EventLoopMs: eventLoop.percentile(95) / 1e6,
+          rssMiB: Math.round(process.memoryUsage().rss / 2 ** 20),
+          fullFrames,
+          motionFrames,
         }),
       );
       assert.ok(
-        maxTickMs < 25,
-        `Tick time with 1,060 users across 43 lobbies must stay well below 33.3ms (got ${maxTickMs.toFixed(2)}ms)`,
+        p95TickMs < 25,
+        `Active room p95 tick time must stay below 25ms (got ${p95TickMs.toFixed(2)}ms)`,
       );
+      assert.ok(fullFrames > ACTIVE_USERS && motionFrames > fullFrames, "live motion is frequent and full snapshots are less frequent");
     } finally {
       for (const room of sockets) {
         room.reconnection.enabled = false;

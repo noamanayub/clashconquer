@@ -4,9 +4,11 @@ const configSchema = z.object({
   JWT_SECRET: z.string().min(32),
   APP_ORIGIN: z.url(),
   HOST: z.string().default("127.0.0.1"),
+  TRUST_LOOPBACK_PROXY: z.enum(["0", "1"]).default("0"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3101),
   GAME_PORT: z.coerce.number().int().min(1).max(65535).default(3102),
   PUBLIC_SHARD_CAPACITY: z.coerce.number().int().min(2).max(100).default(10),
+  REALM_MAX_SESSIONS: z.coerce.number().int().min(2).max(10000).default(250),
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),

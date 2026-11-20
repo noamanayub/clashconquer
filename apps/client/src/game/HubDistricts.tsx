@@ -2,12 +2,13 @@ import { useEffect, useMemo } from "react";
 import { BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { DISTRICTS, PORTAL, landmarkBoxes, type District } from "@clash/shared";
+import { ARENA_RING_RADIUS, DISTRICTS, PORTAL, landmarkBoxes, type District } from "@clash/shared";
 import { FountainWater } from "./Water";
 import { DistrictSign } from "./DistrictSign";
 import { CampProps } from "./CampProps";
 import { Lod } from "./lod";
 import { shared, worldMaterial } from "./materials";
+import { Lantern } from "./Props";
 
 function LandmarkModel({ district, detailed = true, reducedMotion = false }: { district: District; detailed?: boolean; reducedMotion?: boolean }) {
   const { x, z, kind, color } = district;
@@ -64,6 +65,21 @@ function LandmarkModel({ district, detailed = true, reducedMotion = false }: { d
           <mesh position={[0, 5, 0]}><cylinderGeometry args={[0.12, 0.16, 10, 8]} /><meshStandardMaterial color="#776147" /></mesh>
           <mesh position={[1.2, 8, 0]}><boxGeometry args={[2.4, 3, 0.08]} /><meshStandardMaterial color="#9d4239" side={DoubleSide} /></mesh>
         </group>)}
+        {kind === "arena" && <mesh position={[0, 0.023, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[ARENA_RING_RADIUS - 0.12, ARENA_RING_RADIUS + 0.02, 80]} />
+          <meshStandardMaterial color="#8a4d38" roughness={0.92} />
+        </mesh>}
+        {kind === "outlaw" && <>
+          <mesh position={[0, 0.024, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared("dirt", 2.7, "#725448", 1.1)} receiveShadow>
+            <circleGeometry args={[10.4, 56]} />
+          </mesh>
+          <mesh position={[0, 0.032, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[10.4, 10.72, 56]} /><meshStandardMaterial color="#ab6654" roughness={0.96} />
+          </mesh>
+        </>}
+        {kind === "graveyard" && <mesh position={[0, 0.029, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared("stone", 2, "#76757d", 0.67)} receiveShadow>
+          <planeGeometry args={[3.2, 28]} />
+        </mesh>}
       </group>
       {kind === "camp" && <CampProps x={x} z={z} detailed={detailed} />}
       {detailed && <DistrictSign district={district} />}
@@ -71,10 +87,27 @@ function LandmarkModel({ district, detailed = true, reducedMotion = false }: { d
   );
 }
 function Landmark({ district, reducedMotion }: { district: District; reducedMotion: boolean }) {
-  return <Lod x={district.x} z={district.z} near={65} r={24} camera proxy={<LandmarkModel district={district} detailed={false} reducedMotion={reducedMotion} />}>
+  return <Lod x={district.x} z={district.z} near={65} r={district.kind === "outlaw" ? 50 : 24} camera proxy={<LandmarkModel district={district} detailed={false} reducedMotion={reducedMotion} />}>
     <LandmarkModel district={district} reducedMotion={reducedMotion} />
   </Lod>;
 }
-export function HubDistricts({ reducedMotion = false }: { reducedMotion?: boolean }) {
-  return <>{DISTRICTS.map((district) => <Landmark key={district.id} district={district} reducedMotion={reducedMotion} />)}</>;
+const projects = [
+  { id: "arena", lamps: [[-10, -10], [10, -10]] },
+  { id: "market", lamps: [[-8, -8], [8, 8]] },
+  { id: "farm", lamps: [[-9, 8], [9, -8]] },
+];
+
+export function HubDistricts({ reducedMotion = false, settlementStage = 0 }: { reducedMotion?: boolean; settlementStage?: number }) {
+  return <>{DISTRICTS.map((district) => {
+    const project = projects.findIndex(({ id }) => id === district.id);
+    return <group key={district.id}>
+      <Landmark district={district} reducedMotion={reducedMotion} />
+      {(district.kind === "arena" || district.kind === "outlaw") && [-1, 1].map((side) => <Lod key={side} x={district.x + side * 11} z={district.z + 9} near={50} r={2} camera proxy={null}>
+        <Lantern x={district.x + side * 11} z={district.z + 9} illuminates />
+      </Lod>)}
+      {project >= 0 && project < settlementStage && projects[project].lamps.map(([dx, dz]) => <Lod key={dx} x={district.x + dx} z={district.z + dz} near={55} r={2} camera proxy={null}>
+        <Lantern x={district.x + dx} z={district.z + dz} illuminates />
+      </Lod>)}
+    </group>;
+  })}</>;
 }

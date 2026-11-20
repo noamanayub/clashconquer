@@ -1,7 +1,7 @@
-import { BUILDINGS, CAMP_LAYOUT, DECOR, DISTRICTS, groundFloorBox, propBox, toWorld } from "@clash/shared";
+import { ARENA_BENCHES, ARENA_SPECTATORS, BUILDINGS, CAMP_LAYOUT, CHAMPIONS_ARENA, DECOR, DISTRICTS, groundFloorBox, propBox, toWorld } from "@clash/shared";
 // Places the local player can sit with E. Each seat is a line segment (a point for stools)
 // at a surface height; the player sits at the point on it closest to where they stand.
-type SeatDef = { ax: number; az: number; bx: number; bz: number; base: number; top: number; face?: [number, number] };
+type SeatDef = { ax: number; az: number; bx: number; bz: number; base: number; top: number; floor?: number; face?: [number, number] };
 export type Sitting = { x: number; z: number; base: number; top: number; yaw: number };
 /** the local player's current seat (client-only: other players still see them standing) */
 export const seated: { current: Sitting | null } = { current: null };
@@ -13,6 +13,11 @@ export const CAMPFIRE_LOGS = [200, 280, 120].map((d) => {
 });
 const [fx, fz] = DECOR.campfire;
 const SEATS: SeatDef[] = [
+  ...ARENA_BENCHES.flatMap((bench) => [-13, -7, -4, -1, 1, 4, 7, 13].flatMap((offset) => {
+    const z = bench.z + offset;
+    if (ARENA_SPECTATORS.some((spectator) => spectator.x === bench.x && Math.abs(spectator.z - z) < 0.9)) return [];
+    return [{ ax: bench.x, bx: bench.x, az: z, floor: bench.top, bz: z, base: bench.top - 0.45, top: bench.top, face: [CHAMPIONS_ARENA.x, CHAMPIONS_ARENA.z] as [number, number] }];
+  })),
   ...DISTRICTS.filter((district) => district.kind === "camp").flatMap((district) =>
     CAMP_LAYOUT.benches.map((bench) => ({
       ax: district.x + bench.x, az: district.z + bench.z - CAMP_LAYOUT.bench.length / 2 + 0.35,
@@ -49,7 +54,7 @@ const SEATS: SeatDef[] = [
 export function findSeat(x: number, y: number, z: number, max = 1.3): Sitting | null {
   let best: Sitting | null = null, bd = max;
   for (const s of SEATS) {
-    if (Math.abs(y - 0.9 - s.base) > 0.5) continue; // same floor only
+    if (Math.abs(y - 0.9 - (s.floor ?? s.base)) > 0.5) continue; // same floor only
     const dx = s.bx - s.ax, dz = s.bz - s.az, len = dx * dx + dz * dz,
       t = len ? Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / len)) : 0,
       cx = s.ax + dx * t, cz = s.az + dz * t,

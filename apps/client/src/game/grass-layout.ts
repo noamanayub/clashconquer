@@ -1,15 +1,15 @@
-import { BUILDINGS, CAMP_LAYOUT, DECOR, DISTRICTS, FARM, HOUSES, onHubRoad, propBox, ROCKS, TREES, toWorld, WORLD_HALF } from "@clash/shared";
+import { biomeMix, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CROP_PLOTS, DECOR, DISTRICTS, FARM, HOUSES, onHubRoad, propBox, ROCKS, TREES, toWorld, WORLD_HALF, WORLD_SHOPS } from "@clash/shared";
 
 export const GRASS_CELL = 8;
 export const GRASS_SETTINGS = {
-  low: { ring: 4, perCell: 56, blades: 3, fade: 28 },
-  medium: { ring: 5, perCell: 128, blades: 5, fade: 36 },
+  low: { ring: 4, perCell: 40, blades: 2, fade: 28 },
+  medium: { ring: 5, perCell: 104, blades: 4, fade: 36 },
   high: { ring: 6, perCell: 192, blades: 7, fade: 44 },
 } as const;
 export const DISTANT_GRASS_SETTINGS = {
-  low: { ring: 3, perCell: 384, blades: 2, fade: 110, cell: 48 },
-  medium: { ring: 4, perCell: 576, blades: 2, fade: 155, cell: 48 },
-  high: { ring: 5, perCell: 432, blades: 2, fade: 210, cell: 48 },
+  low: { ring: 3, perCell: 64, blades: 2, fade: 110, cell: 48 },
+  medium: { ring: 4, perCell: 224, blades: 2, fade: 155, cell: 48 },
+  high: { ring: 5, perCell: 384, blades: 2, fade: 210, cell: 48 },
 } as const;
 export const grassRandom = (n: number) => {
   let value = n | 0;
@@ -23,15 +23,20 @@ const exteriorProps = BUILDINGS.flatMap((building) => building.props.filter((p) 
   (p.x - p.w / 2 < building.foot.x0 || p.x + p.w / 2 > building.foot.x1 ||
     p.z - p.d / 2 < building.foot.z0 || p.z + p.d / 2 > building.foot.z1),
 ).map((p) => toWorld(building, propBox(building, p))));
+const fields = [...FARM.fields, ...CROP_PLOTS];
 export function grassAllowed(x: number, z: number) {
   if (Math.abs(x) > WORLD_HALF - 1 || Math.abs(z) > WORLD_HALF - 1 || (z > -35 && z < -23) || onHubRoad(x, z, 3.1)) return false;
+  const biome = biomeMix(x, z);
+  if (biome.outer * biome.ns > 0.45) return false; // no grass on desert sand or tundra snow
   if (distanceSquared(x, z, DECOR.campfire[0], DECOR.campfire[1]) < 3.2 ** 2 || distanceSquared(x, z, 0, -44) < 3.6 ** 2) return false;
   if (distanceSquared(x, z, DECOR.windmill[0], DECOR.windmill[1]) < 9) return false;
   if (HOUSES.some((h) => Math.abs(x - h.x) < h.width / 2 + 0.35 && Math.abs(z - h.z) < h.depth / 2 + 0.35)) return false;
   if (exteriorProps.some((p) => Math.abs(x - p.x) < p.w / 2 + 0.2 && Math.abs(z - p.z) < p.d / 2 + 0.2)) return false;
   if (DECOR.stalls.some((s) => distanceSquared(x, z, s[0], s[1]) < 2.6 ** 2) ||
     DECOR.crates.some((c) => distanceSquared(x, z, c[0], c[1]) < 1.6 ** 2)) return false;
-  if (FARM.fields.some((f) => x > f.x0 - 0.3 && x < f.x1 + 0.3 && z > f.z0 - 0.3 && z < f.z1 + 0.3)) return false;
+  if (fields.some((f) => x > f.x0 - 0.3 && x < f.x1 + 0.3 && z > f.z0 - 0.3 && z < f.z1 + 0.3)) return false;
+  if (BUILD_PROJECTS.some((project) => Math.abs(x - project.x) < 4.5 && Math.abs(z - project.z) < 4) ||
+    WORLD_SHOPS.some((shop) => Math.abs(x - shop.x) < 2.4 && Math.abs(z - shop.z + 1.5) < 2)) return false;
   if (ROCKS.some((r) => distanceSquared(x, z, r[0], r[2]) < (r[3] * 0.8) ** 2)) return false;
   if (TREES.some((t) => distanceSquared(x, z, t[0], t[1]) < (t[2] * 0.45) ** 2)) return false;
   for (const district of DISTRICTS) {

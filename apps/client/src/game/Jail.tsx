@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, RigidBody } from "@react-three/rapier";
 import { CanvasTexture, Group, MeshStandardMaterial, SRGBColorSpace } from "three";
-import { JAIL_BEDS, JAIL_BOXES, JAIL_CELLS, JAIL_CHESTS, JAIL_DOORS, JAIL_ESCAPE, type JailDoorDef } from "@clash/shared";
+import { JAIL_BEDS, JAIL_BOXES, JAIL_CELLS, JAIL_CHAMBER_BOUNDS, JAIL_CHESTS, JAIL_DOORS, JAIL_ESCAPE, type JailDoorDef } from "@clash/shared";
 import { worldMaterial } from "./materials";
 import { prisonGateGeometry, prisonGeometry, type PrisonMaterial } from "./jail-geometry";
 
@@ -214,6 +214,13 @@ export default function Jail({
       <pointLight position={[-62, 6, 10]} color="#e7bd7e" intensity={50} distance={50} />
       <pointLight position={[62, 6, 10]} color="#e7bd7e" intensity={50} distance={50} />
       <pointLight position={[0, 6, -65]} color="#9cd6c4" intensity={45} distance={45} />
+      {/* Outer Escape Tunnel and the Punishment Pit */}
+      <Sign text="OUTER ESCAPE TUNNEL" position={[0, 5, -91]} rotation={[0, Math.PI, 0]} width={5} />
+      <pointLight position={[0, 6, -108]} color="#e7bd7e" intensity={55} distance={40} />
+      <pointLight position={[0, 6, -140]} color="#e7bd7e" intensity={55} distance={40} />
+      <Sign text="THE PUNISHMENT PIT" position={[0, 6.5, JAIL_CHAMBER_BOUNDS.maxZ - 0.9]} rotation={[0, Math.PI, 0]} width={6} />
+      <pointLight position={[0, 7, -244]} color="#f08a5a" intensity={70} distance={45} />
+      <pointLight position={[0, 7, -272]} color="#f08a5a" intensity={70} distance={45} />
     </>
   );
 }

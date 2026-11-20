@@ -1,10 +1,13 @@
-import { HUB_ROADS, HUB_CROSSROADS } from "@clash/shared";
+import { HUB_ROADS, HUB_CROSSROADS, biomeGlsl } from "@clash/shared";
 import {
   CanvasTexture,
   DoubleSide,
+  ImageLoader,
   MeshStandardMaterial,
   RepeatWrapping,
+  Source,
   SRGBColorSpace,
+  Texture,
 } from "three";
 
 // Procedural, tileable PBR-ish textures (no downloads). Each is painted once on a canvas.
@@ -74,9 +77,13 @@ const mul = (k: number, r: number, g: number, b: number): [number, number, numbe
 const grain = (x: number, y: number, amt: number, per = 64, seed = 1) =>
   1 - amt / 2 + amt * fbm((x / S) * per, (y / S) * per, per, 3, seed);
 
-export type TexName = "grass" | "brick" | "stone" | "log" | "plaster" | "timber" | "wood" | "tiles" | "rock" | "bark" | "dirt" | "oak" | "canvas" | "pavers";
+export type TexName = "grass" | "brick" | "stone" | "log" | "plaster" | "timber" | "wood" | "tiles" | "rock" | "bark" | "dirt" | "oak" | "canvas" | "pavers" | "sand" | "snow" | "forest";
 
+const flat = (fill: string, amt: number, seed: number) => () => make((g) => { g.fillStyle = fill; g.fillRect(0, 0, S, S); }, (x, y, r, g, b) => mul(grain(x, y, amt, 32, seed), r, g, b));
 const GEN: Record<TexName, () => CanvasTexture> = {
+  sand: flat("#d4be94", 0.12, 41),
+  snow: flat("#e4e9f0", 0.06, 42),
+  forest: flat("#705e42", 0.3, 43),
   oak: () => make((g) => {
     g.fillStyle = "#c4a47c";
     g.fillRect(0, 0, S, S);
@@ -343,12 +350,68 @@ const GEN: Record<TexName, () => CanvasTexture> = {
       (x, y, r, g, b) => mul((0.7 + fbm((x / S) * 8, (y / S) * 8, 8, 4, 21) * 0.6) * grain(x, y, 0.1, 48, 8) * 1.3, r, g, b),
     ),
 };
-const texCache = new Map<TexName, CanvasTexture>();
-export function getTexture(name: TexName) {
-  let t = texCache.get(name);
-  if (!t) texCache.set(name, (t = GEN[name]()));
+// CC0 photo-scanned sets (ambientCG, see public/textures/CREDITS.md), colour-matched to the palette in Blender.
+// Beam layouts of "timber" and "log" are part of the building designs, so those stay procedural.
+const PHOTO: ReadonlySet<TexName> = new Set(["grass", "brick", "stone", "plaster", "wood", "tiles", "rock", "bark", "dirt", "oak", "canvas", "pavers", "sand", "snow", "forest"]);
+const imageLoader = new ImageLoader();
+/** Texture usable immediately (1px placeholder); its source is swapped for the photo once it loads. */
+function photoTexture(file: string, fill: string, srgb: boolean, fallback?: () => CanvasTexture) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 1;
+  const g = c.getContext("2d")!;
+  g.fillStyle = fill;
+  g.fillRect(0, 0, 1, 1);
+  const t: Texture<TexImageSource> = new Texture<TexImageSource>(c);
+  t.wrapS = t.wrapT = RepeatWrapping;
+  if (srgb) t.colorSpace = SRGBColorSpace;
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  // clones (e.g. a rotated copy) must follow the swap too, so track them
+  const followers = [t];
+  t.clone = function () { const copy = Texture.prototype.clone.call(this); followers.push(copy); return copy; };
+  // dispose() drops the immutable 1px GPU texture; the next use allocates one at the photo's size
+  const swap = (image: TexImageSource) => {
+    const source = new Source(image);
+    for (const f of followers) { f.dispose(); f.source = source; f.needsUpdate = true; }
+  };
+  imageLoader.load(`/textures/${file}.jpg`, swap, undefined, () => { if (fallback) swap(fallback().image); });
   return t;
 }
+const texCache = new Map<TexName, Texture>();
+export function getTexture(name: TexName) {
+  let t = texCache.get(name);
+  if (!t) texCache.set(name, (t = PHOTO.has(name) ? photoTexture(name, "#9a968c", true, GEN[name]) : GEN[name]()));
+  return t;
+}
+const normalCache = new Map<TexName, Texture>();
+/** OpenGL-convention normal map for a photo texture, or null for procedural ones */
+export function getNormal(name: TexName) {
+  if (!PHOTO.has(name)) return null;
+  let t = normalCache.get(name);
+  if (!t) normalCache.set(name, (t = photoTexture(`${name}_n`, "#8080ff", false)));
+  return t;
+}
+// world position/normal varyings that also follow InstancedMesh transforms
+const WORLD_VARYINGS = `#ifdef USE_INSTANCING
+  mat4 wm = modelMatrix * instanceMatrix;
+#else
+  mat4 wm = modelMatrix;
+#endif
+vWP = (wm * vec4(transformed, 1.0)).xyz;
+vWN = normalize(mat3(wm) * objectNormal);`;
+// triplanar whiteout-blended normal map (world space -> view space); needs tw, vWP, vWN, uScale, tNormal
+const TRIPLANAR_NORMAL = `{
+  vec3 wn = normalize(vWN);
+  vec3 nx = texture2D(tNormal, vWP.zy / uScale).xyz * 2.0 - 1.0;
+  vec3 ny = texture2D(tNormal, vWP.xz / uScale).xyz * 2.0 - 1.0;
+  vec3 nz = texture2D(tNormal, vWP.xy / uScale).xyz * 2.0 - 1.0;
+  nx.xy *= uNormalScale; ny.xy *= uNormalScale; nz.xy *= uNormalScale;
+  nx = vec3(nx.xy + wn.zy, abs(nx.z) * wn.x);
+  ny = vec3(ny.xy + wn.xz, abs(ny.z) * wn.y);
+  nz = vec3(nz.xy + wn.xy, abs(nz.z) * wn.z);
+  vec3 bentN = normalize(nx.zyx * tw.x + ny.xzy * tw.y + nz.xyz * tw.z);
+  normal = normalize((viewMatrix * vec4(bentN, 0.0)).xyz) * (gl_FrontFacing ? 1.0 : -1.0);
+}`;
 // perturbs the shading normal from the screen-space gradient of the texture brightness `tH`
 const BUMP = `{
   vec2 dH = vec2(dFdx(tH), dFdy(tH)) * uBump;
@@ -361,17 +424,18 @@ const BUMP = `{
 /** Triplanar world-space texture with shader bump lighting. `scale` = metres per texture tile. */
 export function worldMaterial(name: TexName, scale: number, color = "#ffffff", bump = 0.3, roughness = 0.95) {
   const m = new MeshStandardMaterial({ map: getTexture(name), color, roughness });
+  const normalMap = getNormal(name);
   m.onBeforeCompile = (s) => {
     s.uniforms.uScale = { value: scale };
     s.uniforms.uBump = { value: bump };
+    // the old brightness-bump strength (0.1..0.55) maps onto a sensible normal-map strength
+    s.uniforms.uNormalScale = { value: Math.min(1.6, 0.6 + bump * 2) };
+    if (normalMap) s.uniforms.tNormal = { value: normalMap };
     s.vertexShader = s.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWP;\nvarying vec3 vWN;")
-      .replace(
-        "#include <begin_vertex>",
-        "#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWN = normalize(mat3(modelMatrix) * objectNormal);",
-      );
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\n" + WORLD_VARYINGS);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vWP;\nvarying vec3 vWN;\nuniform float uScale;\nuniform float uBump;")
+      .replace("#include <common>", `#include <common>\nvarying vec3 vWP;\nvarying vec3 vWN;\nuniform float uScale;\nuniform float uBump;\nuniform float uNormalScale;${normalMap ? "\nuniform sampler2D tNormal;" : ""}`)
       .replace(
         "#include <map_fragment>",
         `vec3 tw = pow(abs(vWN), vec3(4.0)); tw /= (tw.x + tw.y + tw.z);
@@ -381,16 +445,26 @@ export function worldMaterial(name: TexName, scale: number, color = "#ffffff", b
       )
       .replace(
         "#include <normal_fragment_maps>",
-        "#include <normal_fragment_maps>\n" + BUMP,
+        "#include <normal_fragment_maps>\n" + (normalMap ? TRIPLANAR_NORMAL : BUMP),
       );
   };
+  m.customProgramCacheKey = () => `world-${normalMap ? "n" : "b"}`;
   return m;
 }
-/** terrain: grass with lush/dry colour drift, worn-earth patches and a soft-edged dirt road, all blended in world space */
-export function groundMaterial(fire: [number, number]) {
+/** terrain: grass with lush/dry colour drift, worn-earth patches and a soft-edged dirt road, blended in world space
+ *  with the wilderness biomes (snow north, desert south, forest floor west, rocky highlands east) */
+export function groundMaterial(fire: [number, number], detailed = true) {
   const m = new MeshStandardMaterial({ map: getTexture("grass"), roughness: 1 });
+  const roads = [
+    ...HUB_ROADS.map((x) => `roadDistance = min(roadDistance, abs(gp.x - ${x.toFixed(1)}));`),
+    ...HUB_CROSSROADS.map((z) => `roadDistance = min(roadDistance, abs(gp.y - ${z.toFixed(1)}));`),
+  ].join("\n");
   m.onBeforeCompile = (s) => {
-    s.uniforms.tDirt = { value: getTexture("dirt") };
+    for (const name of ["dirt", "sand", "snow", "forest", "rock"] as const)
+      if (detailed || name === "dirt") s.uniforms[`t${name[0].toUpperCase()}${name.slice(1)}`] = { value: getTexture(name) };
+    // 4 normal maps keep the ground under the 16-sampler limit (forest/rock borrow the dirt normal)
+    for (const name of ["grass", "dirt", "sand", "snow"] as const)
+      if (detailed) s.uniforms[`n${name[0].toUpperCase()}${name.slice(1)}`] = { value: getNormal(name) };
     s.uniforms.uFire = { value: fire };
     s.vertexShader = s.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWP;")
@@ -399,7 +473,10 @@ export function groundMaterial(fire: [number, number]) {
       .replace(
         "#include <common>",
         `#include <common>
-        varying vec3 vWP; uniform sampler2D tDirt; uniform vec2 uFire;
+        varying vec3 vWP; uniform vec2 uFire;
+        uniform sampler2D tDirt, tSand, tSnow, tForest, tRock, nGrass, nDirt, nSand, nSnow;
+        vec3 groundN;
+        ${biomeGlsl}
         float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
@@ -407,23 +484,49 @@ export function groundMaterial(fire: [number, number]) {
       )
       .replace(
         "#include <map_fragment>",
-        `vec2 gp = vWP.xz;
+        detailed ? `vec2 gp = vWP.xz;
         vec3 grass = texture2D(map, gp / 3.1).rgb * 0.6 + texture2D(map, gp / 12.7).rgb * 0.4;
         grass *= mix(vec3(0.86, 0.94, 0.76), vec3(1.05, 1.03, 0.88), gfbm(gp * 0.05));
         vec3 dirt = texture2D(tDirt, gp / 2.6).rgb * vec3(0.6, 0.53, 0.46);
         float edge = (gfbm(gp * 0.4 + 17.0) - 0.5) * 1.8;
         float roadDistance = 1000.0;
-        ${HUB_ROADS.map((x) => `roadDistance = min(roadDistance, abs(gp.x - ${x.toFixed(1)}));`).join("\n")}
-        ${HUB_CROSSROADS.map((z) => `roadDistance = min(roadDistance, abs(gp.y - ${z.toFixed(1)}));`).join("\n")}
+        ${roads}
         float road = 1.0 - smoothstep(2.2, 3.8, roadDistance + edge);
         float camp = 1.0 - smoothstep(1.8, 3.6, length(gp - uFire) + edge);
         float bare = smoothstep(0.66, 0.76, gfbm(gp * 0.09 + 40.0)) * 0.75;
-        vec3 gc = mix(grass, dirt, clamp(max(max(road, camp), bare), 0.0, 1.0));
+        vec4 bw = biomeWeights(gp);
+        float patchy = gfbm(gp * 0.06 + 70.0);
+        // highlands: drier grass broken by rock outcrops; forest: leaf litter with grassy clearings
+        vec3 dry = grass * vec3(1.12, 1.0, 0.72);
+        vec3 rock = texture2D(tRock, gp / 5.0).rgb * vec3(0.6, 0.6, 0.58);
+        vec3 high = mix(dry, rock, smoothstep(0.55, 0.68, patchy));
+        vec3 forest = mix(texture2D(tForest, gp / 3.4).rgb, grass, smoothstep(0.62, 0.75, patchy) * 0.8);
+        vec3 sand = texture2D(tSand, gp / 4.0).rgb * mix(0.94, 1.06, gfbm(gp * 0.03));
+        vec3 snow = mix(texture2D(tSnow, gp / 4.0).rgb, rock * 1.1, smoothstep(0.7, 0.8, patchy) * 0.7);
+        vec3 wild = grass * (1.0 - bw.x - bw.y - bw.z - bw.w) + snow * bw.x + sand * bw.y + forest * bw.z + high * bw.w;
+        // trails in the wilderness are packed earth, the same as the core roads
+        float worn = clamp(max(max(road, camp), bare * (1.0 - bw.x - bw.y)), 0.0, 1.0);
+        vec3 gc = mix(wild, dirt, worn);
         diffuseColor.rgb *= gc;
-        float tH = dot(gc, vec3(0.3333));`,
-      )
-      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\n" + BUMP.replace("uBump", "0.18"));
+        vec2 nuv = gp / 3.1;
+        vec3 tn = (texture2D(nGrass, nuv).xyz * (1.0 - bw.x - bw.y) * (1.0 - worn)
+          + texture2D(nSnow, gp / 4.0).xyz * bw.x * (1.0 - worn) + texture2D(nSand, gp / 4.0).xyz * bw.y * (1.0 - worn)
+          + texture2D(nDirt, gp / 2.6).xyz * worn) * 2.0 - 1.0;
+        groundN = normalize(vec3(tn.x * 0.9, tn.z, -tn.y * 0.9)); // plane is horizontal: tangent +x, bitangent -z` :
+        `vec2 gp = vWP.xz;
+        float roadDistance = 1000.0;
+        ${roads}
+        float worn = 1.0 - smoothstep(2.2, 3.8, min(roadDistance, length(gp - uFire)));
+        vec3 grass = texture2D(map, gp / 3.1).rgb;
+        vec4 bw = biomeWeights(gp);
+        vec3 wild = grass * (1.0 - bw.x - bw.y - bw.z - bw.w) + vec3(0.68, 0.74, 0.76) * bw.x
+          + vec3(0.57, 0.36, 0.16) * bw.y + grass * 0.65 * bw.z + grass * vec3(1.1, 0.88, 0.62) * bw.w;
+        diffuseColor.rgb *= mix(wild, texture2D(tDirt, gp / 2.6).rgb * vec3(0.6, 0.53, 0.46), worn);`,
+      );
+    if (detailed) s.fragmentShader = s.fragmentShader
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(groundN, 0.0)).xyz);");
   };
+  m.customProgramCacheKey = () => detailed ? "ground-biomes" : "ground-biomes-low";
   return m;
 }
 // leaf-card foliage: each quad shows a cluster of leaves cut out by alpha

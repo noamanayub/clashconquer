@@ -3,11 +3,15 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
   CIVIC_HOLD_MS, DEFAULT_APPEARANCE, EMPTY_EQUIPPED_ITEMS,
-  EMPTY_PUBLIC_EQUIPMENT, INITIAL_VITALS, JAIL_ESCAPE, JAIL_SPAWN,
+  EMPTY_PUBLIC_EQUIPMENT, INITIAL_VITALS, JAIL_ESCAPE, JAIL_SPAWN, JAIL_TUNNEL_ROUTE,
   MAP_COLLIDERS, JAIL_DOORS, NPC_RESPAWN_MS, NPC_ROSTER, WANTED_CONCEAL_MS, civicLineOfSight,
   freshCivicSave, type CivicCommand,
+  ARENA_ENTRY, ARENA_KNOCKDOWN_HP, ARENA_STEWARD_ID, CHAMPIONS_ARENA, WORLD_MINUTE_MS, worldDaylight,
+  OUTLAW_WARD, inOutlawWard,
 } from "@clash/shared";
 import { CivicController, civicState } from "./multiplayer/civic.js";
+import { ARENA_MATCH_GAP, ChampionsArena, arenaLevel, arenaXpToNext } from "./multiplayer/champions-arena.js";
+import { Settlement, readSettlementSave } from "./multiplayer/settlement.js";
 import { initializePhysics, WorldPhysics } from "./multiplayer/physics.js";
 import { NEUTRAL_INPUT, WORLD_HZ } from "@clash/shared/motion";
 import type { Lease, MultiplayerService } from "./multiplayer/service.js";
@@ -43,7 +47,7 @@ test("hit civilians lose health and flee; combat professions retaliate", async (
     } finally { f.close(); }
   }
 });
-function fixture() {
+function fixture(livingWorld = false, worldShard?: number) {
   const physics = new WorldPhysics(), members = new Map<string, Lease>();
   const events: { userId: string; type: string; payload: unknown }[] = [];
   const saved = new Map<string, unknown>();
@@ -64,7 +68,7 @@ function fixture() {
       },
     },
   } as unknown as MultiplayerService;
-  const civic = new CivicController({ members, physics: () => physics, eligible: () => true, challenge: async () => {} }, service);
+  const civic = new CivicController({ members, physics: () => physics, eligible: () => true, challenge: async () => {}, livingWorld, worldShard }, service);
   function player(id = randomUUID()): Lease {
     const lease = {
       userId: id, generation: randomUUID(), mode: "public", connected: true, revoked: false,
@@ -83,6 +87,169 @@ function fixture() {
   }
   return { physics, members, civic, player, command, agree, events, saved, close: () => { civic.close(); physics.close(); } };
 }
+
+test("Blackglass allows direct strikes, nearby friends retaliate and the watch jails exposed outlaws", async () => {
+  const f = fixture(true, 1);
+  try {
+    const player = f.player();
+    const rook = f.civic.residents.get("outlaw-rook")!, nyra = f.civic.residents.get("outlaw-nyra")!;
+    const guard = f.civic.residents.get("watch-crossing-east")!;
+    const { x, z } = OUTLAW_WARD;
+    const assign = (npc: typeof rook, dx: number, dz: number) => { npc.x = x + dx; npc.z = z + dz; };
+    f.physics.teleport(player.userId, { x, y: 1.1, z });
+    f.physics.actors.get(player.userId)!.combatYaw = 0;
+    for (const now of [6000, 12000, 18000]) {
+      assign(rook, 0, 1.65);
+      assign(nyra, 1.6, 2.5);
+      f.civic.tick(now);
+    }
+    assert.equal(f.civic.snapshot(player, 18000).outlawWard, true);
+    await f.command(player, "strike", rook.def.id, "complete", 18000);
+    assert.ok(rook.health < rook.maxHp);
+    assert.equal(nyra.enemy, player.userId);
+    assert.equal(civicState(player).stars, 0);
+
+    // A watchman already at the crossing can knock down an outlaw who leaves the ward.
+    assign(guard, 1.4, -49);
+    assign(rook, 0, -49);
+    rook.health = 9;
+    rook.enemy = null;
+    let now = 18100;
+    while (now < 24000 && rook.def.zone !== "jail") f.civic.tick(now += 100);
+    assert.equal(rook.def.zone, "jail");
+    assert.ok(!inOutlawWard(rook));
+    assert.ok((f.civic.saveProgress().economy?.custody[rook.def.id] ?? 0) > now);
+  } finally { f.close(); }
+});
+
+test("Champions’ Arena stows equipment, ignores cloth bonuses and stops at 20 HP", async () => {
+  const f = fixture(true);
+  try {
+    const player = f.player();
+    player.inventory.stats = { attack: 140, defense: 80, healthBonus: 65, staminaBonus: 30 };
+    player.inventory.publicEquipment = { ...player.inventory.publicEquipment, offhand: "healing_potion", chest: "chest_armor", back: "sword" };
+    f.physics.teleport(player.userId, { ...ARENA_ENTRY, y: 1.1 });
+    f.civic.tick(1000);
+    await f.command(player, "spar_join", ARENA_STEWARD_ID, "complete", 1000);
+    assert.equal(f.civic.snapshot(player, 1000).arena?.player, "queued");
+    let now = 1000;
+    while (now < 130_000 && f.civic.snapshot(player, now).arena?.player !== "fighting") f.civic.tick(now += 100);
+    const arena = f.civic.snapshot(player, now).arena!;
+    assert.equal(arena.player, "fighting");
+    assert.equal(arena.fighters.length, 2);
+    assert.equal(f.civic.visibleVitals(player).maxHp, 100);
+    assert.equal(f.civic.visibleVitals(player).maxStamina, 100);
+    assert.equal(f.civic.visibleEquipment(player).weapon, null);
+    assert.equal(f.civic.visibleEquipment(player).offhand, null);
+    assert.equal(f.civic.visibleEquipment(player).back, null);
+    assert.equal(f.civic.visibleEquipment(player).chest, "chest_armor");
+    assert.equal(player.inventory.publicEquipment.weapon, "gem_sword");
+    await assert.rejects(f.command(player, "throw_potion", arena.opponentId!, "complete", now), /hand-to-hand/);
+    const opponent = arena.fighters.find(({ id }) => id === arena.opponentId)!;
+    f.physics.teleport(player.userId, { x: CHAMPIONS_ARENA.x - 4.8, y: 1.1, z: CHAMPIONS_ARENA.z });
+    f.physics.actors.get(player.userId)!.combatYaw = Math.PI / 2;
+    f.civic.tick(now += 3500);
+    await f.command(player, "strike", opponent.id, "complete", now);
+    const landed = opponent.hp - f.civic.snapshot(player, now).arena!.fighters.find(({ id }) => id === opponent.id)!.hp;
+    assert.ok(landed === 10 || landed === 4, `a bare-handed punch lands 10, or 4 into a guard (got ${landed})`);
+    const boutEnds = now + 90_000;
+    while (now < boutEnds && f.civic.arena.includes(player.userId)) f.civic.tick(now += 100);
+    assert.equal(player.vitals.hp, ARENA_KNOCKDOWN_HP);
+    assert.equal(f.civic.visibleVitals(player).maxHp, 165);
+    assert.equal(f.civic.visibleEquipment(player).weapon, "gem_sword");
+    assert.equal(civicState(player).stars, 0);
+  } finally { f.close(); }
+});
+
+test("NPC bouts rotate at a 20 HP knockdown, heal in corners, pair fair levels and level up slowly", () => {
+  const physics = new WorldPhysics();
+  try {
+    const sim = new ChampionsArena({ physics: () => physics, prepare: () => {}, settle: () => {} });
+    let finished = false, bandaged = false, drank = false, trained = false, fightStart = 0, shortest = Infinity;
+    for (let now = 1000; now < 3_600_000 && !trained; now += 100) {
+      sim.tick(now, 0.1);
+      const { phase, fighters, bouts, standings } = sim.snapshot("");
+      const npcs = sim.npcs("", now);
+      if (phase === "fighting") {
+        assert.equal(fighters.length, 2);
+        assert.ok(Math.abs(fighters[0].level! - fighters[1].level!) <= ARENA_MATCH_GAP, "NPC bouts stay within the level gap");
+        fightStart ||= now;
+      } else if (fightStart) { shortest = Math.min(shortest, now - fightStart); fightStart = 0; }
+      if (phase === "recovery" && bouts === 1) {
+        finished ||= npcs.some((npc) => npc.health === ARENA_KNOCKDOWN_HP);
+        bandaged ||= npcs.some((npc) => npc.arenaActivity === "bandaging" && npc.health === ARENA_KNOCKDOWN_HP);
+        drank ||= npcs.some((npc) => npc.arenaActivity === "drinking" && npc.health === npc.hp);
+      }
+      if (bouts < 4) assert.ok(npcs.every((npc) => (npc.level ?? 1) === 1), "nobody levels within the first four bouts");
+      assert.equal(standings?.length, 8);
+      assert.equal(standings!.reduce((sum, row) => sum + row.wins, 0), bouts);
+      trained = npcs.some((npc) => npc.level === 2 && npc.hp >= 103 && (npc.defense ?? 0) >= 1 && (npc.strength ?? 0) > 10);
+    }
+    assert.ok(finished && bandaged && drank && trained);
+    assert.ok(shortest > 10_000, `bouts are no longer over in seconds (shortest ${shortest} ms)`);
+    const restored = new ChampionsArena({ physics: () => physics, prepare: () => {}, settle: () => {} });
+    restored.load(sim.save());
+    assert.deepEqual(restored.save(), sim.save());
+  } finally { physics.close(); }
+});
+
+test("arena levels need fight experience; bench training only tops it up", () => {
+  assert.equal(arenaLevel({ xp: 0, training: 10_000 }), 1);
+  assert.equal(arenaLevel({ xp: arenaXpToNext(1), training: 0 }), 2);
+  assert.equal(arenaLevel({ xp: 40, training: 20 }), 2);
+  assert.equal(arenaLevel({ xp: 40, training: 10 }), 1);
+  assert.ok(arenaXpToNext(5) > 5 * arenaXpToNext(1), "each level costs more than the last");
+});
+
+test("the NPC rotation resumes after a player wins the bout", () => {
+  const f = fixture();
+  try {
+    const player = f.player();
+    const sim = new ChampionsArena({ physics: () => f.physics, prepare: () => {}, settle: () => {} });
+    f.physics.teleport(player.userId, { ...ARENA_ENTRY, y: 1.1 });
+    let now = 1000;
+    sim.tick(now, 0.1);
+    sim.join(player);
+    while (now < 130_000 && !(sim.includes(player.userId) && sim.snapshot(player.userId).phase === "fighting")) sim.tick(now += 100, 0.1);
+    const opponentId = sim.snapshot(player.userId).opponentId!;
+    const opponent = sim.npcs(player.userId, now).find((npc) => npc.id === opponentId)!;
+    f.physics.teleport(player.userId, { x: opponent.x - 2, y: 1.1, z: opponent.z });
+    f.physics.actors.get(player.userId)!.combatYaw = Math.PI / 2;
+    for (let punch = 0; punch < 30 && sim.includes(player.userId); punch++) sim.strike(player, opponentId, now += 700);
+    assert.match(sim.snapshot("").call, /wins by knockdown/);
+    assert.equal(sim.npcs("", now).find((npc) => npc.id === opponentId)?.health, ARENA_KNOCKDOWN_HP);
+    const deadline = now + 15_000;
+    while (now < deadline && sim.snapshot("").phase !== "fighting") sim.tick(now += 100, 0.1);
+    const next = sim.snapshot("");
+    assert.equal(next.phase, "fighting");
+    assert.equal(next.fighters.length, 2);
+    assert.ok(next.fighters.every((fighter) => fighter.id !== player.userId && fighter.hp === fighter.maxHp));
+  } finally { f.close(); }
+});
+
+test("resident needs interrupt work and completed shifts fund persistent settlement upgrades", () => {
+  const epoch = 1000;
+  const settlement = new Settlement();
+  settlement.tick(epoch);
+  const villagers = NPC_ROSTER.filter((npc) => npc.zone === "village");
+  const farmer = villagers.find(({ job }) => job === "farmer")!;
+  assert.equal(settlement.decide(farmer, farmer, 30, farmer.hp, epoch)?.activity, "Treating wounds");
+  for (let hour = 0; hour < 39; hour++) {
+    const now = epoch + hour * 60 * WORLD_MINUTE_MS;
+    settlement.tick(now);
+    for (const npc of villagers) settlement.decide(npc, npc, npc.hp, npc.hp, now);
+  }
+  const night = epoch + 16 * 60 * WORLD_MINUTE_MS;
+  assert.equal(settlement.decide(farmer, farmer, farmer.hp, farmer.hp, night)?.sleeping, true);
+  assert.equal(settlement.status(night).day, 2);
+  assert.equal(worldDaylight(settlement.status(night).minute), 0);
+  assert.ok(settlement.status(night).stage >= 1);
+  const saved = readSettlementSave(JSON.parse(JSON.stringify(settlement.save({ bouts: 0, fighters: {} }))));
+  assert.ok(saved);
+  const restored = new Settlement();
+  restored.load(saved);
+  assert.deepEqual(restored.status(night), settlement.status(night));
+});
 
 function combatFixture(job: "magician" | "warrior", z: number) {
   const f = fixture(), l = f.player();
@@ -149,6 +316,63 @@ test("thrown poison flasks travel before impact and consume one held item", asyn
     f.civic.tick(Math.ceil(flask.impactAt)); await f.l.mutationQueue;
     assert.equal(f.npc.health, f.npc.def.hp - 14);
     assert.ok(f.civic.snapshot(f.l, 12500).effects?.some((e) => e.element === "poison"));
+  } finally { f.close(); }
+});
+test("ranged artisan weapons spend stamina and can miss a target that leaves the impact point", async () => {
+  const f = combatFixture("warrior", 21);
+  try {
+    civicState(f.l).stars = 1;
+    f.l.inventory.publicEquipment.weapon = "galeweave_bow";
+    const actor = f.physics.actors.get(f.l.userId)!;
+    actor.motion.stamina = 9;
+    await assert.rejects(f.command(f.l, "strike", f.npc.def.id, "complete", 12000), /Recover stamina/);
+    actor.motion.stamina = 40;
+    await f.command(f.l, "strike", f.npc.def.id, "complete", 12010);
+    assert.equal(f.l.vitals.stamina, 30);
+    const arrow = f.civic.snapshot(f.l, 12010).projectiles![0]!;
+    assert.equal(arrow.itemId, "galeweave_bow");
+    assert.equal(f.npc.health, f.npc.def.hp);
+    f.npc.x += 2;
+    f.civic.tick(Math.ceil(arrow.impactAt)); await f.l.mutationQueue;
+    assert.equal(f.npc.health, f.npc.def.hp);
+    f.npc.x = 0; f.npc.z = 21;
+    f.l.inventory.publicEquipment.weapon = "stormglass_scepter";
+    await f.command(f.l, "strike", f.npc.def.id, "complete", 13100);
+    assert.equal(f.l.vitals.stamina, 14);
+    const bolt = f.civic.snapshot(f.l, 13100).projectiles![0]!;
+    f.civic.tick(Math.ceil(bolt.impactAt)); await f.l.mutationQueue;
+    assert.equal(f.npc.health, f.npc.def.hp - 23);
+    assert.equal(f.civic.snapshot(f.l, Math.ceil(bolt.impactAt)).effects?.[0]?.element, "lightning");
+  } finally { f.close(); }
+});
+test("instruments help only the player and in-range mutual friends and share one cooldown", async () => {
+  const f = fixture();
+  try {
+    const player = f.player(), friend = f.player(), stranger = f.player(), distantFriend = f.player();
+    for (const member of f.members.values()) member.vitals.hp = 50;
+    f.physics.teleport(distantFriend.userId, { x: 0, y: 1.1, z: 22 });
+    civicState(player).friends.push(friend.userId, stranger.userId, distantFriend.userId);
+    for (const member of [friend, distantFriend]) civicState(member).friends.push(player.userId);
+    player.inventory.publicEquipment.offhand = "hearthsong_lute";
+    await f.command(player, "perform", "hearthsong_lute", "complete", 12000);
+    assert.deepEqual([player, friend, stranger, distantFriend].map((member) => member.vitals.hp), [68, 68, 50, 50]);
+    assert.equal(f.civic.snapshot(friend, 12000).performances?.[0]?.sourceId, player.userId);
+    player.inventory.publicEquipment.offhand = "wayfarer_flute";
+    await assert.rejects(f.command(player, "perform", "wayfarer_flute", "complete", 12001), /cooldown/);
+    f.physics.actors.get(player.userId)!.motion.stamina = 10;
+    await f.command(player, "perform", "wayfarer_flute", "complete", 28000);
+    assert.equal(player.vitals.stamina, 34);
+    player.inventory.publicEquipment.offhand = "ironbeat_drum";
+    await f.command(player, "perform", "ironbeat_drum", "complete", 40000);
+    assert.equal(f.civic.snapshot(friend, 40000).wardUntil, 46000);
+    assert.equal(f.civic.snapshot(stranger, 40000).wardUntil, undefined);
+    civicState(stranger).stars = 1;
+    stranger.inventory.publicEquipment.weapon = "hearthbreaker_maul";
+    f.physics.teleport(stranger.userId, { x: 0, y: 1.1, z: 11 });
+    await f.command(stranger, "strike", friend.userId, "complete", 41000);
+    assert.equal(friend.vitals.hp, 48);
+    await f.command(stranger, "strike", friend.userId, "complete", 46000);
+    assert.equal(friend.vitals.hp, 21);
   } finally { f.close(); }
 });
 test("shield protection is directional, spends authoritative stamina, and respects dodges", () => {
@@ -414,7 +638,7 @@ test("Greykeep has a grounded route from intake through the common hall and arch
       }
       assert.fail(`Prison path blocked before ${x},${z}: ${JSON.stringify(jail.actors.get("walker")!.motion)}`);
     };
-    walkTo(0, 54); walkTo(0, 20); walkTo(10, 0); walkTo(0, -10); walkTo(5, -22); walkTo(-5, -34); walkTo(5, -44); walkTo(0, -55); walkTo(JAIL_ESCAPE.x, JAIL_ESCAPE.z);
+    walkTo(0, 54); walkTo(0, 20); walkTo(10, 0); walkTo(0, -10); walkTo(5, -22); walkTo(-5, -34); walkTo(5, -44); for (const [x, z] of JAIL_TUNNEL_ROUTE) walkTo(x, z);
     const p = jail.actors.get("walker")!.motion;
     assert.ok(p.y > 0.9 && p.y < 1.2);
     assert.ok(Math.hypot(p.x - JAIL_ESCAPE.x, p.z - JAIL_ESCAPE.z) < 0.3);

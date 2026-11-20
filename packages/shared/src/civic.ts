@@ -1,5 +1,8 @@
 import { z } from "zod";
-import type { ItemId } from "./inventory.ts";
+import { ITEM_IDS, type ItemId } from "./inventory.ts";
+import type { ArenaActivity, ChampionsArenaState, SettlementState } from "./living-world.ts";
+import { OUTLAW_CROSSING, WORLD_HALF } from "./hub.ts";
+import { OUTLAWS, WORLD_SHOPS, type ConstructionView, type CropView, type MarketView } from "./settlement-trade.ts";
 
 export const CIVIC_HOLD_MS = 1800;
 export const ATTACK_CANCEL_WINDOW_MS = 10_000;
@@ -10,7 +13,7 @@ export const NPC_RESPAWN_MS = 60_000;
 export const WANTED_CONCEAL_MS = 24 * 60 * 60 * 1000;
 export const JOB_COOLDOWN_MS = 5 * 60_000;
 export type CivicZone = "village" | "jail";
-export type NpcJob = "farmer" | "smith" | "teacher" | "warrior" | "magician" | "merchant" | "miner" | "healer" | "criminal" | "jail_guard";
+export type NpcJob = "farmer" | "smith" | "teacher" | "warrior" | "magician" | "merchant" | "miner" | "healer" | "criminal" | "jail_guard" | "woodcutter" | "stonebreaker" | "builder";
 export interface NpcDefinition {
   id: string; name: string; job: NpcJob; title: string; zone: CivicZone;
   x: number; z: number; color: string; hp: number;
@@ -24,6 +27,9 @@ const jobs: Record<NpcJob, Omit<NpcDefinition, "id" | "name" | "x" | "z" | "zone
   magician: { title: "Mage guard · watches the arcane wards", color: "#6559a0", hp: 140, request: { item: "rare_gem", quantity: 2, reason: "Restore the watch's crystal wards", reward: "healing_potion", rewardQuantity: 3 } },
   merchant: { title: "Merchant · equips travelling adventurers", color: "#ae8a42", hp: 90, request: { item: "wood", quantity: 10, reason: "Build shipping crates for the caravan", reward: "leather_satchel", rewardQuantity: 1 } },
   miner: { title: "Miner · reinforces the mine shafts", color: "#6d746d", hp: 110, request: { item: "wood", quantity: 10, reason: "Replace timber supports in the mine", reward: "iron", rewardQuantity: 5 } },
+  woodcutter: { title: "Woodcutter · harvests timber", color: "#7c7354", hp: 100, request: { item: "stone", quantity: 4, reason: "Repair the timber yard path", reward: "wood", rewardQuantity: 5 } },
+  stonebreaker: { title: "Stonebreaker · works the quarry", color: "#8e8178", hp: 120, request: { item: "wood", quantity: 5, reason: "Build frames for hauling stone", reward: "stone", rewardQuantity: 5 } },
+  builder: { title: "Builder · raises new buildings", color: "#a47955", hp: 110, request: { item: "wood", quantity: 5, reason: "Supply the builders’ workshop", reward: "healing_potion", rewardQuantity: 1 } },
   healer: { title: "Healer · prepares crystal remedies", color: "#74958c", hp: 80, request: { item: "rare_gem", quantity: 1, reason: "Grind a crystal for restorative medicine", reward: "healing_potion", rewardQuantity: 3 } },
   criminal: { title: "Prisoner · trades contraband for keys & gear", color: "#96714b", hp: 100, request: { item: "stone", quantity: 2, reason: "Trade contraband for prison supplies", reward: "key_cell", rewardQuantity: 1 } },
   jail_guard: { title: "Prison Watch · attacks escaped prisoners", color: "#9c2b2b", hp: 160, request: { item: "iron", quantity: 10, reason: "Prison guard duty", reward: "healing_potion", rewardQuantity: 1 } },
@@ -42,7 +48,19 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("craft-doran", "Doran Emberforge", "smith", -182, 71),
   npc("academy-iris", "Professor Iris", "teacher", 114, -100),
   npc("academy-sol", "Sentinel Sol", "magician", 110, -94),
-  npc("farm-tomas", "Tomas Reed", "farmer", 110, 71),
+  npc("farm-tomas", "Tomas Reed", "farmer", 106, 70),
+  npc("farm-adela", "Adela Barley", "farmer", 103, 96),
+  npc("wood-iona", "Iona Barkwell", "woodcutter", -109, 58),
+  npc("quarry-nell", "Nell Slatehand", "stonebreaker", -107, 255),
+  npc("builder-mara", "Mara Wainwright", "builder", 124, 110),
+  npc("builder-gareth", "Gareth Beam", "builder", -96, 265),
+  npc("builder-elsa", "Elsa Corbel", "builder", -96, -84),
+  npc("watch-crossing-east", "Watch Captain Orla", "warrior", OUTLAW_CROSSING.x + 3, OUTLAW_CROSSING.z),
+  npc("watch-crossing-west", "Watchman Dain", "warrior", OUTLAW_CROSSING.x - 4, OUTLAW_CROSSING.z - 2),
+  ...WORLD_SHOPS.filter((shop) => shop.outlaw).map((shop) => npc(shop.id, ({
+    "outlaw-produce": "Iris Crowfoot", "outlaw-stone": "Merrin Flint", "outlaw-forge": "Bram Redsteel",
+    "outlaw-healer": "Vessa Nightglass", "outlaw-trader": "Sable Locke",
+  })[shop.id] ?? "Blackglass Trader", "merchant", shop.x, shop.z)),
   npc("farm-petra", "Petra Oakshield", "warrior", 114, 65),
   npc("mine-flint", "Flint Deepstone", "miner", 182, -164),
   npc("shrine-sage", "Sage Willow", "healer", 182, -84),
@@ -52,6 +70,8 @@ export const NPC_ROSTER: NpcDefinition[] = [
   guardian("castle-watch-vault", "Skeleton Keeper of the Reliquary", -17, -67),
   guardian("castle-watch-rear", "Skeleton Warrior Selene", 17, -67),
   guardian("castle-watch-throne", "Skeleton Throne Guardian Orin", 0, -68),
+  guardian("grave-reliquary-morrowfield", "Morrowfield Grave Warden", -112, 321),
+  guardian("grave-reliquary-winterrest", "Winterrest Grave Warden", 0, -519),
   npc("guild-voss", "Marshal Voss", "warrior", -110, -100),
   npc("homes-rose", "Rose Meadow", "farmer", -110, 151),
   npc("harbor-finn", "Finn Tidewell", "merchant", 182, -4),
@@ -73,6 +93,7 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("prison-maeve", "Maeve Nightshade", "criminal", 24, -2, "jail"),
   npc("prison-sable", "Sable Ink", "criminal", 60, 10, "jail"),
   npc("prison-tarn", "Tarn Watch", "criminal", 0, -24, "jail"),
+  ...OUTLAWS.map((outlaw) => ({ ...npc(outlaw.id, outlaw.name, "criminal", outlaw.x, outlaw.z), title: `${outlaw.gang} · Wanted outlaw`, hp: 112 })),
   // Prison Watch Guards (2+ guards in Courtyard, West Armory, North Corridor; 0 guards in Cell Block A & East Warden Archive)
   npc("jail-guard-courtyard-1", "Guard Vance", "jail_guard", -10, 36, "jail"),
   npc("jail-guard-courtyard-2", "Guard Marcus", "jail_guard", 10, 36, "jail"),
@@ -85,9 +106,9 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("jail-guard-exit-1", "Captain Ironclad", "jail_guard", -6, -48, "jail"),
   npc("jail-guard-exit-2", "Sentinel Magnus", "jail_guard", 6, -48, "jail"),
   // Prison Chamber Ring Fighters (spawn/rush when a prisoner is thrown into the chamber)
-  npc("chamber-brawler-1", "Krag the Crusher", "criminal", -6, -144, "jail"),
-  npc("chamber-brawler-2", "Vex Ironjaw", "criminal", 0, -142, "jail"),
-  npc("chamber-brawler-3", "Sable the Viper", "criminal", 6, -144, "jail"),
+  npc("chamber-brawler-1", "Krag the Crusher", "criminal", -8, -240, "jail"),
+  npc("chamber-brawler-2", "Vex Ironjaw", "criminal", 0, -236, "jail"),
+  npc("chamber-brawler-3", "Sable the Viper", "criminal", 8, -240, "jail"),
 ];
 
 export const NPC_TRADE_COOLDOWN_MS = 24 * 60 * 60_000;
@@ -186,12 +207,21 @@ export const civicSaveSchema = z.object({
   prisonVisitId: z.string().default(""),
   lootedChests: z.array(z.string()).default([]),
   unlockedDoors: z.array(z.string()).default([]),
-  returnPosition: z.object({ x: z.number().min(-240).max(240), y: z.number().min(0).max(8), z: z.number().min(-240).max(240) }).default({ x: 0, y: 1.1, z: 12 }),
+  returnPosition: z.object({ x: z.number().min(4 - WORLD_HALF).max(WORLD_HALF - 4), y: z.number().min(0).max(8), z: z.number().min(4 - WORLD_HALF).max(WORLD_HALF - 4) }).default({ x: 0, y: 1.1, z: 12 }),
 });
 export type CivicSave = z.infer<typeof civicSaveSchema>;
 export const freshCivicSave = (): CivicSave => civicSaveSchema.parse({});
-export interface NpcState extends NpcDefinition { health: number; respawnAt: number | null; facing: number; activity: string; friend: boolean; attackAgreed: boolean; tier?: number; level?: number; fightingPlayer?: boolean; attack?: import("./npc-combat.ts").NpcAttackState | null }
+export interface NpcState extends NpcDefinition { health: number; respawnAt: number | null; facing: number; activity: string; friend: boolean; attackAgreed: boolean; tier?: number; level?: number; fightingPlayer?: boolean; attack?: import("./npc-combat.ts").NpcAttackState | null; arenaActivity?: ArenaActivity; elevation?: number; pose?: "sitting" | "sleeping"; actionAt?: number; honor?: string; defense?: number; strength?: number; guarding?: boolean; punchHand?: number; /** a peaceful villager who has fought and now defends themself */ combatant?: boolean; /** killed someone; guards hunt them outside the Blackglass Ward */ criminal?: boolean }
 export interface CivicSnapshot {
+  performances?: import("./gear.ts").PerformanceCue[];
+  performanceReadyAt?: number;
+  wardUntil?: number;
+  outlawWard?: boolean;
+  crops?: CropView[];
+  shops?: MarketView;
+  construction?: ConstructionView;
+  arena?: ChampionsArenaState;
+  settlement?: SettlementState;
   legendaryChests?: { id: string; opened: boolean }[];
   effects?: import("./elements.ts").ElementalEffectState[];
   projectiles?: { id: string; itemId: ItemId; from: { x: number; y: number; z: number }; to: { x: number; y: number; z: number }; startedAt: number; impactAt: number }[];
@@ -217,20 +247,28 @@ export interface CivicSnapshot {
 }
 export const civicCommandSchema = z.object({
   locationRevision: z.string().max(100),
-  action: z.enum(["attack", "cancel_attack", "friend", "trade", "strike", "throw_potion", "loot_legendary", "exchange", "escape", "unlock_door", "loot_jail", "sleep"]),
+  action: z.enum(["attack", "cancel_attack", "friend", "trade", "strike", "throw_potion", "perform", "loot_legendary", "exchange", "escape", "unlock_door", "loot_jail", "sleep", "spar_join", "spar_leave", "shop_buy", "shop_sell", "harvest_crop", "challenge"]),
   phase: z.enum(["begin", "pulse", "cancel", "complete"]),
   targetId: z.string().min(1).max(100),
   requestId: z.string().uuid(),
   hand: z.enum(["weapon", "offhand"]).optional(),
+  shopItem: z.enum(ITEM_IDS).optional(),
   offerId: z.enum(["key_cell", "key_armory", "key_warden", "key_corridor", "key_exit", "key_chest_footlocker", "key_chest_armory", "key_chest_coffer", "key_chest_infirmary", "treasure_key", "healing_potion"]).optional(),
 }).strict();
 export type CivicCommand = z.infer<typeof civicCommandSchema>;
 
 export const JAIL_SPAWN = { x: 0, y: 1.1, z: 72 };
-export const JAIL_ESCAPE = { x: 0, y: 1.1, z: -80 };
+// The north corridor runs past the old outer wall (z -90) into the Outer Escape Tunnel, ending at z -170.
+export const JAIL_TUNNEL_END_Z = -170;
+export const JAIL_ESCAPE = { x: 0, y: 1.1, z: -162 };
+/** walkable line from the North Exit Gate around the tunnel barricades to the escape door */
+export const JAIL_TUNNEL_ROUTE: readonly (readonly [number, number])[] = [
+  [0, -55], [15, -95], [15, -108], [-15, -108], [-15, -122], [15, -122], [15, -138], [-15, -138], [-15, -152], [JAIL_ESCAPE.x, JAIL_ESCAPE.z],
+];
 export const JAIL_CELL_MAX_Z = 54;
-export const JAIL_CHAMBER_SPAWN = { x: 0, y: 1.1, z: -158 };
-export const JAIL_CHAMBER_BOUNDS = { minX: -12, maxX: 12, minZ: -162, maxZ: -138 };
+// Punishment chamber: a long sealed fighting pit well clear of the tunnel (36 x 64 m).
+export const JAIL_CHAMBER_BOUNDS = { minX: -18, maxX: 18, minZ: -290, maxZ: -226 };
+export const JAIL_CHAMBER_SPAWN = { x: 0, y: 1.1, z: -282 };
 
 export interface JailDoorDef {
   id: string;
@@ -313,7 +351,9 @@ export const JAIL_BOXES: JailBox[] = [
   jailBox(-80, 3.5, 0, 1.5, 7, 180),
   jailBox(80, 3.5, 0, 1.5, 7, 180),
   jailBox(0, 3.5, 90, 160, 7, 1.5),
-  jailBox(0, 3.5, -90, 160, 7, 1.5),
+  // north outer wall is split where the escape corridor continues into the Outer Tunnel
+  jailBox(-52.5, 3.5, -90, 55, 7, 1.5),
+  jailBox(52.5, 3.5, -90, 55, 7, 1.5),
   // Cell Block A walls (x: -20..20, z: 54..88) with 6m doorway at x=0, z=54
   jailBox(-20, 2.5, 71, 1, 5, 34),
   jailBox(20, 2.5, 71, 1, 5, 34),
@@ -380,18 +420,60 @@ export const JAIL_BOXES: JailBox[] = [
     jailBox(side * 76, 1.7, 8, 1.2, 3.4, 17, "wood", "shelf"),
     ...[24, 28].map((z) => jailBox(side * 72, 0.7, z, 1.3, 1.4, 1.3, "wood", "barrel")),
   ]),
-  // Enclosed Prison Chamber Fighting Ring (x: -12..12, z: -162..-138) — no exit
-  jailBox(0, -0.3, -150, 24, 0.6, 24),
-  jailBox(-12, 4, -150, 1.5, 8, 24),
-  jailBox(12, 4, -150, 1.5, 8, 24),
-  jailBox(0, 4, -138, 24, 8, 1.5, "bar"),
-  jailBox(0, 4, -162, 24, 8, 1.5, "bar"),
+  // Outer Escape Tunnel (x: -25..25, z: -170..-90): staggered barricades force a zig-zag run to the exit
+  jailBox(0, -0.3, (JAIL_TUNNEL_END_Z - 90) / 2, 50, 0.6, -90 - JAIL_TUNNEL_END_Z),
+  ...[-1, 1].map((side) => jailBox(side * 25, 3.5, (JAIL_TUNNEL_END_Z - 90) / 2, 1.5, 7, -90 - JAIL_TUNNEL_END_Z)),
+  jailBox(0, 3.5, JAIL_TUNNEL_END_Z, 51.5, 7, 1.5),
+  ...[-100, -115, -130, -145].map((z, i) => jailBox(i % 2 ? 8 : -8, 1.2, z, 30, 2.4, 1.5)),
+  ...[-1, 1].flatMap((side) => [-105, -122, -138, -155].map((z) => jailBox(side * 23, 3, z, 1.1, 6, 1.1))),
+  ...[[-20, -96], [20, -110], [-21, -136], [21, -150]].map(([x, z]) => jailBox(x, 0.65, z, 2, 1.3, 1.8, "wood", "crate")),
+  // Enclosed Punishment Chamber (x: -18..18, z: -290..-226) — no exit, pillars for cover
+  ...(({ minX, maxX, minZ, maxZ }) => {
+    const w = maxX - minX, d = maxZ - minZ, cz = (minZ + maxZ) / 2;
+    return [
+      jailBox(0, -0.3, cz, w, 0.6, d),
+      jailBox(minX, 4, cz, 1.5, 8, d),
+      jailBox(maxX, 4, cz, 1.5, 8, d),
+      jailBox(0, 4, maxZ, w, 8, 1.5, "bar"),
+      jailBox(0, 4, minZ, w, 8, 1.5, "bar"),
+      ...[-1, 1].flatMap((side) => [-270, -258, -246].map((z) => jailBox(side * 9, 3, z, 1.6, 6, 1.6))),
+    ];
+  })(JAIL_CHAMBER_BOUNDS),
 ];
-export function civicLineOfSight(a: { x: number; z: number }, b: { x: number; z: number }, boxes: { position: readonly number[]; size: readonly number[] }[]) {
-  return !boxes.some(({ position: p, size: s }) => {
+type SightBox = { position: readonly number[]; size: readonly number[] };
+const SIGHT_CELL = 16;
+const sightGrids = new WeakMap<readonly SightBox[], Map<string, SightBox[]> | null>();
+
+function civicSightGrid(boxes: readonly SightBox[]) {
+  const grid = new Map<string, SightBox[]>();
+  for (const box of boxes) {
+    const { position: p, size: s } = box;
+    if (p[1] + s[1] / 2 < 0.95 || p[1] - s[1] / 2 > 1.8) continue;
+    const left = Math.floor((p[0] - s[0] / 2 - 0.2) / SIGHT_CELL);
+    const right = Math.floor((p[0] + s[0] / 2 + 0.2) / SIGHT_CELL);
+    const front = Math.floor((p[2] - s[2] / 2 - 0.2) / SIGHT_CELL);
+    const back = Math.floor((p[2] + s[2] / 2 + 0.2) / SIGHT_CELL);
+    for (let x = left; x <= right; x++) for (let z = front; z <= back; z++) {
+      const key = `${x},${z}`;
+      const cell = grid.get(key);
+      if (cell) cell.push(box);
+      else grid.set(key, [box]);
+    }
+  }
+  // The world replaces its obstacle array when construction changes.
+  sightGrids.set(boxes, grid);
+  return grid;
+}
+
+export function civicLineOfSight(a: { x: number; z: number }, b: { x: number; z: number }, boxes: readonly SightBox[]) {
+  const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x);
+  const minZ = Math.min(a.z, b.z), maxZ = Math.max(a.z, b.z);
+  const blocks = ({ position: p, size: s }: SightBox) => {
     if (p[1] + s[1] / 2 < 0.95 || p[1] - s[1] / 2 > 1.8) return false;
+    const halfX = s[0] / 2 + 0.2, halfZ = s[2] / 2 + 0.2;
+    if (p[0] + halfX < minX || p[0] - halfX > maxX || p[2] + halfZ < minZ || p[2] - halfZ > maxZ) return false;
     let lo = 0, hi = 1;
-    for (const [start, delta, center, half] of [[a.x, b.x - a.x, p[0], s[0] / 2 + 0.2], [a.z, b.z - a.z, p[2], s[2] / 2 + 0.2]]) {
+    for (const [start, delta, center, half] of [[a.x, b.x - a.x, p[0], halfX], [a.z, b.z - a.z, p[2], halfZ]]) {
       if (Math.abs(delta) < 1e-8) { if (Math.abs(start - center) > half) return false; }
       else {
         const t1 = (center - half - start) / delta, t2 = (center + half - start) / delta;
@@ -400,5 +482,20 @@ export function civicLineOfSight(a: { x: number; z: number }, b: { x: number; z:
       }
     }
     return hi >= 0 && lo <= 1;
-  });
+  };
+  if (boxes.length < 32) return !boxes.some(blocks);
+  const left = Math.floor(minX / SIGHT_CELL), right = Math.floor(maxX / SIGHT_CELL);
+  const front = Math.floor(minZ / SIGHT_CELL), back = Math.floor(maxZ / SIGHT_CELL);
+  if ((right - left + 1) * (back - front + 1) > 64) return !boxes.some(blocks);
+  const cached = sightGrids.get(boxes);
+  // One-off arrays, such as a player's current set of closed prison doors,
+  // are cheaper to scan directly.
+  if (cached === undefined) {
+    sightGrids.set(boxes, null);
+    return !boxes.some(blocks);
+  }
+  const grid = cached ?? civicSightGrid(boxes);
+  for (let x = left; x <= right; x++) for (let z = front; z <= back; z++)
+    if (grid.get(`${x},${z}`)?.some(blocks)) return false;
+  return true;
 }

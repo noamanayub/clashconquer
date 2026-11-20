@@ -65,6 +65,22 @@ model WorldSave {
   updatedAt DateTime @updatedAt
 }
 
+model PublicWorldProgress {
+  shard Int @id
+  state Json
+  updatedAt DateTime @updatedAt
+}
+
+model MarketStock {
+  shard Int
+  shopId String
+  itemId String
+  quantity Int
+  revision Int @default(0)
+
+  @@id([shard, shopId, itemId])
+}
+
 model RoomConfig {
   id String @id
   ownerId String @db.Uuid
@@ -114,6 +130,7 @@ model ItemDefinition {
 }
 
 model InventoryContainer {
+  shadow Int @default(0)
   id String @id @default(uuid()) @db.Uuid
   userId String @db.Uuid
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

@@ -203,6 +203,8 @@ export class MultiplayerService {
         "SESSION_ACTIVE",
         "You already have a world or lobby session. Resume it or leave it first.",
       );
+    if (this.leases.size >= this.config.REALM_MAX_SESSIONS)
+      throw new HttpError(503, "REALM_AT_CAPACITY", "This realm is full. Try again shortly.");
   }
   async createLobby(
     userId: string,
@@ -285,7 +287,9 @@ export class MultiplayerService {
           }
         }
         if (!target) {
-          const shardNumber = this.publicShardIds.length + 1;
+          const occupiedNumbers = new Set(this.publicShardIds.map((id) => (this.rooms.get(id) as PublicWorldRoom | undefined)?.shardNumber));
+          let shardNumber = 1;
+          while (occupiedNumbers.has(shardNumber)) shardNumber++;
           const room = await matchMaker.createRoom("public_world", {
             capacity: this.config.PUBLIC_SHARD_CAPACITY,
             shardNumber,
@@ -301,10 +305,12 @@ export class MultiplayerService {
             "REALM_UNAVAILABLE",
             "The world could not be opened.",
           );
-        return this.reserveSeat(lease, target.roomId);
+        // reserveSeat counts this seat synchronously, so the allocator can move on
+        // while the realtime service finishes issuing the individual ticket.
+        return { seat: this.reserveSeat(lease, target.roomId) };
       });
       this.publicAdmission = admission.catch(() => {});
-      return await admission;
+      return await (await admission).seat;
     } catch (error) {
       await this.release(lease);
       throw error;
@@ -371,7 +377,10 @@ export class MultiplayerService {
     try {
       const session = await this.prisma.authSession.findUnique({
         where: { id: authSessionId },
-        include: { user: { include: { profile: true } } },
+        select: {
+          userId: true, revokedAt: true, expiresAt: true,
+          user: { select: { username: true, profile: { select: { appearance: true } } } },
+        },
       });
       if (
         !session ||
@@ -405,6 +414,8 @@ export class MultiplayerService {
     mode: Lease["mode"];
     locationRevision: string;
   }> {
+    if (lease.revoked || this.leases.get(lease.userId) !== lease)
+      throw new HttpError(409, "SESSION_ENDED", "This admission was canceled. Please enter the realm again.");
     const room = this.rooms.get(roomId);
     if (!room || this.occupancy(roomId) >= room.maxClients)
       throw new HttpError(
@@ -413,6 +424,7 @@ export class MultiplayerService {
         "That room is full, including reserved reconnect seats.",
       );
     lease.roomId = roomId;
+    lease.ticketUntil = Date.now() + 30_000;
     lease.seatCounted = true;
     this.roomOccupancy.set(roomId, (this.roomOccupancy.get(roomId) ?? 0) + 1);
     this.tickets.set(lease.ticket, lease);
@@ -471,6 +483,7 @@ export class MultiplayerService {
   async authorized(lease: Lease) {
     const session = await this.prisma.authSession.findUnique({
       where: { id: lease.authSessionId },
+      select: { userId: true, revokedAt: true, expiresAt: true },
     });
     return (
       !!session &&
@@ -713,6 +726,7 @@ export class MultiplayerService {
     for (const l of [...this.leases.values()])
       if (
         !l.connected &&
+        l.seatCounted &&
         l.reconnectUntil === null &&
         l.ticketUntil < now
       )

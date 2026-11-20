@@ -11,7 +11,7 @@ function Timber({ size, position, material }: { size: Vector3Tuple; position: Ve
   return <mesh position={position} geometry={geometry} material={material} castShadow receiveShadow />;
 }
 
-export function DistrictSign({ district }: { district: District }) {
+export function DistrictSign({ district, shop = false }: { district: Pick<District, "x" | "z" | "name">; shop?: boolean }) {
   const board = SIGN_BOARD;
   const lettering = useMemo(() => {
     const canvas = document.createElement("canvas");
@@ -27,11 +27,11 @@ export function DistrictSign({ district }: { district: District }) {
     ctx.strokeStyle = "#c5b28a"; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(786, 282); ctx.lineTo(1262, 282); ctx.stroke();
     ctx.font = "46px Georgia, serif"; ctx.fillStyle = "#e5d5b4";
-    ctx.fillText("GREENVALLEY  ·  THE EMBER KINGDOM", 1024, 366);
+    ctx.fillText(shop ? "BUY AND SELL · SHADOW" : "GREENVALLEY  ·  THE EMBER KINGDOM", 1024, 366);
     const texture = new CanvasTexture(canvas);
     texture.colorSpace = SRGBColorSpace; texture.anisotropy = 8;
     return texture;
-  }, [district.name]);
+  }, [district.name, shop]);
   const materials = useMemo(() => {
     const grain = getTexture("oak"), across = grain.clone();
     across.center.set(0.5, 0.5); across.rotation = Math.PI / 2;
@@ -46,6 +46,10 @@ export function DistrictSign({ district }: { district: District }) {
   useEffect(() => () => {
     materials.vertical.dispose(); materials.horizontal.dispose(); materials.paint.dispose(); materials.across.dispose();
   }, [materials]);
+  if (shop) return <group position={[district.x, 2.48, district.z - 0.28]}>
+    <Timber size={[3.55, 0.61, 0.11]} position={[0, 0, 0]} material={materials.paint} />
+    <mesh position={[0, 0, 0.058]}><planeGeometry args={[3.35, 0.58]} /><meshBasicMaterial map={lettering} transparent depthWrite={false} toneMapped={false} /></mesh>
+  </group>;
   return <group position={[district.x + board.x, 0, district.z + board.z]} userData={{ cameraObstacle: true }}>
     {[-1, 1].map((side) => <Timber key={`post-${side}`} size={[board.postWidth, board.postHeight, board.postWidth]}
       position={[side * board.postX, board.postHeight / 2, 0]} material={materials.vertical} />)}

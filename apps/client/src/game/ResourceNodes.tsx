@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import type { Group, Mesh } from "three";
 import { RESOURCE_NODES, type WorldNodeState } from "@clash/shared";
@@ -261,8 +261,11 @@ function ResourceNodeItem({
 }) {
   const beacon = useRef<Mesh>(null);
   const floatGroup = useRef<Group>(null);
-  useFrame(({ clock }) => {
-    if (reducedMotion) return;
+  const root = useRef<Group>(null);
+  useFrame(({ clock, camera }) => {
+    if (!root.current) return;
+    root.current.visible = (node.x - camera.position.x) ** 2 + (node.z - camera.position.z) ** 2 < 64 ** 2;
+    if (!root.current.visible || reducedMotion) return;
     const t = clock.elapsedTime;
     if (beacon.current && node.available) {
       const scale = highlighted ? 1.08 + Math.sin(t * 5) * 0.08 : 0.92;
@@ -275,7 +278,7 @@ function ResourceNodeItem({
     }
   });
   return (
-    <group position={[node.x, 0, node.z]}>
+    <group ref={root} position={[node.x, 0, node.z]}>
       <group ref={floatGroup} scale={node.legendary ? 1.8 : 1}>
         {node.kind === "wood" ? (
           <WoodNodeMesh available={node.available} />
@@ -311,7 +314,7 @@ function ResourceNodeItem({
   );
 }
 
-export default function ResourceNodes({
+function ResourceNodes({
   nodes,
   activeNodeId,
   reducedMotion = false,
@@ -336,3 +339,4 @@ export default function ResourceNodes({
     </group>
   );
 }
+export default memo(ResourceNodes);

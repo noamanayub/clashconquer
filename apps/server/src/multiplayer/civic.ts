@@ -2,12 +2,17 @@ import {
   ATTACK_CANCEL_WINDOW_MS,
   CIVIC_HOLD_MS, CIVIC_RANGE, CIVIC_STRIKE_COOLDOWN_MS, ITEM_DEFINITIONS,
   JOB_COOLDOWN_MS, JAIL_BEDS, JAIL_BOXES, JAIL_CELL_MAX_Z, JAIL_CHAMBER_BOUNDS, JAIL_CHAMBER_SPAWN, JAIL_CHESTS, JAIL_DOORS, JAIL_ESCAPE,
-  JAIL_SPAWN, MAP_COLLIDERS, MOVE, NPC_RESPAWN_MS, NPC_ROSTER, SPAWN, WANTED_CONCEAL_MS,
+  JAIL_SPAWN, MOVE, NPC_RESPAWN_MS, NPC_ROSTER, SPAWN, WANTED_CONCEAL_MS,
   applyPenaltyToStats, bountyRewardForStars, civicLineOfSight, freshCivicSave, isCastleGuardian, npcFightsBack, PRISON_KEY_IDS, wantedStarsForKills,
   npcCombatProfile, npcAttackProgress, segmentDistance, NPC_TRADE_COOLDOWN_MS, prisonTradeOfferForNpc,
   withinMeleeArc, shieldImpact,
   isPotion, isShield, itemEffect, effectiveItemStats, LEGENDARY_CHESTS, LEGENDARY_LOOT,
+  instrumentAbility, weaponAbility, type PerformanceCue,
   loadoutVitalLimits,
+  ARENA_STEWARD_ID, CHAMPIONS_ARENA, MAX_HP, MAX_STAMINA, sparringEquipment,
+  CROP_BY_ID, OUTLAW_BY_ID, OUTLAW_WARD, WORLD_SHOP_BY_ID, inOutlawWard,
+  ARENA_ENTRY, ARENA_KNOCKDOWN_HP, COMBATANT_PROFILE, challengeVerdict, npcMood, type ChallengeVerdict,
+  type PublicEquippedItems,
   type ItemId, type Element,
   type CivicCommand, type CivicSnapshot, type NpcDefinition, type NpcAttackState, type NpcCombatProfile,
 } from "@clash/shared";
@@ -15,6 +20,10 @@ import type { Lease, MultiplayerService } from "./service.js";
 import { HttpError } from "../http-error.js";
 import { randomUUID } from "node:crypto";
 import { WorldPhysics } from "./physics.js";
+import { ChampionsArena } from "./champions-arena.js";
+import { Settlement, type SettlementSave } from "./settlement.js";
+import { SettlementEconomy } from "./settlement-economy.js";
+import { FreeWill } from "./free-will.js";
 
 export const civicState = (lease: Lease) => lease.civic ??= freshCivicSave();
 const isInsideCastle = (p: { x: number; z: number }) =>
@@ -34,11 +43,15 @@ interface Resident {
   attackState: NpcAttackState | null;
   lastAttackStep: number;
   enemy: string | null;
+  activity?: string;
+  pose?: "sleeping";
 }
 interface Host {
   members: Map<string, Lease>;
   physics: () => WorldPhysics;
   eligible: (lease: Lease) => boolean;
+  livingWorld?: boolean;
+  worldShard?: number;
   challenge: (lease: Lease, targetId: string) => Promise<unknown>;
   onPlayerDeathDrop?: (
     lease: Lease,
@@ -82,14 +95,61 @@ export class CivicController {
   private prisonChamber = new Set<string>();
   private lastSleep = new Map<string, number>();
   private trades = new Map<string, { targetId: string; until: number }>();
-  private lastStrikes = new Map<string, number>();
+  private strikeReadyAt = new Map<string, number>();
+  private performanceReadyAt = new Map<string, number>();
+  private musicWards = new Map<string, { until: number; reduction: number }>();
+  private performances: (PerformanceCue & { zone: "village" | "jail" })[] = [];
   private npcFriends = new Map<string, Set<string>>();
   private lastTick = 0;
   private effects = new Map<string, { sourceId: string; targetId: string; element: Element; damage: number; nextAt: number; expiresAt: number; busy: boolean }>();
-  private potions: { id: string; sourceId: string; targetId: string; itemId: ItemId; damage: number; from: { x: number; y: number; z: number }; to: { x: number; y: number; z: number }; startedAt: number; impactAt: number }[] = [];
+  private projectiles: (NonNullable<CivicSnapshot["projectiles"]>[number] & { sourceId: string; targetId: string; damage: number; upgradeLevel: number })[] = [];
   private legendaryOpened = new Map<string, Set<string>>();
   private legendaryRefreshAt = 0;
-  constructor(readonly host: Host, readonly service: MultiplayerService) {}
+  readonly will = new FreeWill();
+  readonly arena = new ChampionsArena({
+    guestDone: (id, won, opponentLevel) => this.arenaBoutDone(id, won, opponentLevel),
+    physics: () => this.host.physics(),
+    prepare: (lease) => {
+      this.clearRelations(lease.userId);
+      this.clearEffects(lease.userId);
+      this.projectiles = this.projectiles.filter((p) => p.sourceId !== lease.userId && p.targetId !== lease.userId);
+      for (const [id, fight] of this.pendingFights) {
+        if (fight.initiatorId === lease.userId || fight.targetId === lease.userId) this.cancelPendingFight(id, "The challenger entered the sparring ring.");
+      }
+    },
+    settle: (lease) => {
+      this.syncGearVitals(lease);
+      // Persist at the room checkpoint, where movement, vitals and civic data are saved together.
+      lease.lastSavedKey = undefined;
+    },
+  });
+  private readonly settlement = new Settlement();
+  private readonly economy: SettlementEconomy | null;
+  constructor(readonly host: Host, readonly service: MultiplayerService) {
+    this.economy = host.worldShard === undefined ? null : new SettlementEconomy(service.inventory, host.worldShard);
+  }
+  async openEconomy() { await this.economy?.open(); }
+  loadProgress(save: SettlementSave) {
+    this.settlement.load(save);
+    this.arena.load(save.arena);
+    this.economy?.load(save.economy);
+    if (this.economy) this.host.physics().setConstruction(this.economy.construction());
+  }
+  saveProgress() { return this.settlement.save(this.arena.save(), this.economy?.save()); }
+  takeProgressChanged() {
+    const settlement = this.settlement.takeChanged(), arena = this.arena.takeChanged();
+    const economy = this.economy?.takeChanged();
+    return settlement || arena || economy;
+  }
+  visibleEquipment(lease: Lease): PublicEquippedItems {
+    const equipment = lease.inventory.publicEquipment;
+    if (!this.arena.includes(lease.userId)) return equipment;
+    return sparringEquipment(equipment);
+  }
+  visibleVitals(lease: Lease) {
+    const hp = this.arena.hp(lease.userId);
+    return hp === null ? lease.vitals : { ...lease.vitals, hp, maxHp: MAX_HP, maxStamina: MAX_STAMINA };
+  }
   physics(userId: string) { return this.host.members.get(userId)?.civic?.jailed ? this.jail : this.host.physics(); }
   zone(lease: Lease) { return civicState(lease).jailed ? "jail" as const : "village" as const; }
   private accessibleDoors(lease: Lease) {
@@ -115,30 +175,68 @@ export class CivicController {
     const limits = loadoutVitalLimits(lease.inventory.stats);
     lease.vitals = { ...lease.vitals, ...limits, hp: Math.min(lease.vitals.hp, limits.maxHp), stamina: Math.min(lease.vitals.stamina, limits.maxStamina) };
     const actor = this.physics(lease.userId).actors.get(lease.userId);
-    if (actor) { actor.motion.maxStamina = limits.maxStamina; actor.motion.stamina = Math.min(actor.motion.stamina, limits.maxStamina); }
+    if (actor) {
+      const maxStamina = this.arena.includes(lease.userId) ? MAX_STAMINA : limits.maxStamina;
+      actor.motion.maxStamina = maxStamina;
+      actor.motion.stamina = Math.min(actor.motion.stamina, maxStamina);
+    }
   }
   private position(lease: Lease) { return this.physics(lease.userId).actors.get(lease.userId)?.motion; }
+  private lawless(lease: Lease, target: { x: number; z: number }) {
+    const point = this.position(lease);
+    return !!this.economy && !!point && this.zone(lease) === "village" && inOutlawWard(point) && inOutlawWard(target);
+  }
+
+  private watchGuard(npc: Resident) {
+    return npc.def.zone === "village" && (npc.def.job === "warrior" || npc.def.job === "magician") && !isCastleGuardian(npc.def.id);
+  }
+
+  private transferOutlaw(npc: Resident, jailed: boolean) {
+    const original = NPC_ROSTER.find((def) => def.id === npc.def.id)!;
+    const offset = [...OUTLAW_BY_ID.keys()].indexOf(original.id) * 2.5;
+    npc.def = jailed ? { ...original, zone: "jail", x: -5 + offset, z: JAIL_SPAWN.z - 3, title: "Blackglass Outlaw · Serving a sentence" } : original;
+    npc.x = npc.def.x;
+    npc.z = npc.def.z;
+    npc.health = npc.maxHp;
+    npc.respawnAt = null;
+    npc.enemy = null;
+    this.clearRelations(npc.def.id);
+    this.clearEffects(npc.def.id);
+  }
+
+  private rallyFriends(npc: Resident, attacker: Lease) {
+    if (!this.economy || !OUTLAW_BY_ID.has(npc.def.id)) return;
+    for (const friend of this.residents.values()) {
+      if (friend === npc || friend.def.zone !== npc.def.zone || friend.health <= 0 || !OUTLAW_BY_ID.has(friend.def.id) ||
+          this.economy.bond(friend.def.id, npc.def.id) < 2 || Math.hypot(friend.x - npc.x, friend.z - npc.z) > 23) continue;
+      friend.enemy = attacker.userId;
+      this.npcFriends.get(attacker.userId)?.delete(friend.def.id);
+    }
+  }
   private boxes(lease: Lease) {
-    if (!civicState(lease).jailed) return MAP_COLLIDERS;
+    if (!civicState(lease).jailed) return this.host.physics().obstacles;
     const unlocked = this.accessibleDoors(lease);
     return [...JAIL_BOXES, ...JAIL_DOORS.filter((d) => !unlocked.has(d.id)).map((d) => ({
       position: [d.x, 2.5, d.z] as [number, number, number], size: [d.w, 5, d.d] as [number, number, number],
     }))];
   }
-  private target(lease: Lease, id: string, range = CIVIC_RANGE) {
+  private target(lease: Lease, id: string, range = CIVIC_RANGE, counter?: { x: number; z: number }) {
     const self = this.position(lease);
     const npc = this.residents.get(id);
     const peer = this.host.members.get(id);
-    const position = npc ?? (peer ? this.position(peer) : null);
+    const point = npc && (counter ?? npc);
+    const position = point ? { x: point.x, y: 1.1, z: point.z } : peer ? this.position(peer) : null;
     if (!self || !position || id === lease.userId ||
-      (npc ? npc.health <= 0 || npc.def.zone !== this.zone(lease) : !peer || !peer.connected || peer.revoked || peer.locationState !== "WORLD" || !this.host.eligible(peer) || this.zone(peer) !== this.zone(lease)) ||
+      (npc ? npc.health <= 0 || npc.def.zone !== this.zone(lease) : !peer || !peer.connected || peer.revoked || peer.locationState !== "WORLD" || this.arena.includes(id) || !this.host.eligible(peer) || this.zone(peer) !== this.zone(lease)) ||
       Math.hypot(self.x - position.x, self.z - position.z) > range ||
-      (!npc && Math.abs(self.y - (position as { y: number }).y) > 2) ||
+      (counter && Math.abs(self.y - 1.1) > 1.25) ||
+      (!npc && Math.abs(self.y - position.y) > 2) ||
       !civicLineOfSight(self, position, this.boxes(lease)))
       throw new HttpError(409, "OUT_OF_RANGE", "Move close to this character with a clear path.");
     return { npc, peer, position };
   }
   private clearRelations(id: string) {
+    this.musicWards.delete(id);
     this.holds.delete(id); this.attacks.delete(id); this.trades.delete(id);
     for (const [owner, targets] of this.attacks) { targets.delete(id); if (!targets.size) this.attacks.delete(owner); }
     for (const [owner, hold] of this.holds) if (hold.targetId === id) this.holds.delete(owner);
@@ -148,6 +246,7 @@ export class CivicController {
     }
   }
   private clearEffects(id: string) {
+    this.musicWards.delete(id);
     for (const [key, effect] of this.effects) if (effect.targetId === id) this.effects.delete(key);
   }
   private addEffect(source: Lease, targetId: string, itemId: ItemId, level: number, now: number) {
@@ -164,23 +263,24 @@ export class CivicController {
   }
   private effectTarget(source: Lease, targetId: string) {
     const npc = this.residents.get(targetId), peer = this.host.members.get(targetId);
-    const position = npc ?? (peer ? this.position(peer) : undefined);
-    if (!source.connected || source.revoked || source.locationState !== "WORLD" || !position || civicState(source).friends.includes(targetId) || this.npcFriends.get(source.userId)?.has(targetId) ||
+    const position = npc ? { x: npc.x, y: 1.1, z: npc.z } : peer ? this.position(peer) : undefined;
+    if (!source.connected || source.revoked || source.locationState !== "WORLD" || this.arena.includes(source.userId) || this.arena.includes(targetId) || !position || (!this.lawless(source, position) && (civicState(source).friends.includes(targetId) || this.npcFriends.get(source.userId)?.has(targetId))) ||
       (npc ? npc.health <= 0 || npc.def.zone !== this.zone(source) : !peer || !peer.connected || peer.revoked || peer.locationState !== "WORLD" || peer.vitals.hp <= 0 || this.zone(peer) !== this.zone(source))) return null;
     return { npc, peer, position };
   }
   private tickElements(now: number) {
-    for (const potion of this.potions.filter((p) => p.impactAt <= now)) {
-      const source = this.host.members.get(potion.sourceId);
+    for (const shot of this.projectiles.filter((p) => p.impactAt <= now)) {
+      const source = this.host.members.get(shot.sourceId);
       if (!source) continue;
       source.mutationQueue = source.mutationQueue.then(async () => {
-        const target = this.effectTarget(source, potion.targetId);
-        if (!target || Math.hypot(target.position.x - potion.to.x, target.position.z - potion.to.z) > 0.9 || !civicLineOfSight(potion.from, potion.to, this.boxes(source))) return;
-        const survivingHit = await this.applyStrikeDamage(source, potion.targetId, target, potion.damage, now);
-        if (survivingHit) this.addEffect(source, potion.targetId, potion.itemId, 1, now);
-      }).catch(() => { source.client?.send("civic.notice", "Could not apply the flask impact."); });
+        const target = this.effectTarget(source, shot.targetId);
+        if (!target || Math.hypot(target.position.x - shot.to.x, target.position.z - shot.to.z) > 0.9 ||
+          Math.abs(target.position.y - shot.to.y) > 1.1 || !civicLineOfSight(shot.from, shot.to, this.boxes(source))) return;
+        const survivingHit = await this.applyStrikeDamage(source, shot.targetId, target, shot.damage, now, { from: shot.from });
+        if (survivingHit) this.addEffect(source, shot.targetId, shot.itemId, shot.upgradeLevel, now);
+      }).catch(() => { source.client?.send("civic.notice", "Could not apply the projectile impact."); });
     }
-    this.potions = this.potions.filter((p) => p.impactAt > now);
+    this.projectiles = this.projectiles.filter((p) => p.impactAt > now);
     for (const [key, effect] of this.effects) {
       if (effect.busy) continue;
       const source = this.host.members.get(effect.sourceId);
@@ -191,7 +291,7 @@ export class CivicController {
         const target = this.effectTarget(source, effect.targetId);
         if (!target || this.effects.get(key) !== effect) return;
         effect.nextAt += 1000;
-        await this.applyStrikeDamage(source, effect.targetId, target, effect.damage, now, true);
+        await this.applyStrikeDamage(source, effect.targetId, target, effect.damage, now, { periodic: true });
       }).catch(() => { this.effects.delete(key); }).finally(() => { effect.busy = false; });
     }
   }
@@ -212,7 +312,8 @@ export class CivicController {
   remove(id: string) {
     this.clearRelations(id);
     this.jail.remove(id);
-    this.lastStrikes.delete(id);
+    this.strikeReadyAt.delete(id);
+    this.performanceReadyAt.delete(id);
     this.npcFriends.delete(id);
     this.prisonHostile.delete(id);
     this.prisonChamber.delete(id);
@@ -230,11 +331,70 @@ export class CivicController {
     if (lease.mode === "public" && p) await this.service.savePosition(lease, p, lease.vitals);
     else await this.service.saveCivic(lease);
   }
+  private perform(lease: Lease, requestedItem: string, now: number) {
+    const itemId = lease.inventory.publicEquipment.offhand, ability = instrumentAbility(itemId), point = this.position(lease);
+    if (!itemId || itemId !== requestedItem || !ability || !point)
+      throw new HttpError(409, "INSTRUMENT_REQUIRED", "Equip the instrument in your left hand to play it.");
+    if (now < (this.performanceReadyAt.get(lease.userId) ?? 0))
+      throw new HttpError(409, "INSTRUMENT_COOLDOWN", "Your next performance is still on cooldown.");
+    this.performanceReadyAt.set(lease.userId, now + ability.cooldownMs);
+    const zone = this.zone(lease), friends = new Set(civicState(lease).friends);
+    const listeners = [lease, ...[...this.host.members.values()].filter((peer) => peer !== lease && friends.has(peer.userId) && civicState(peer).friends.includes(lease.userId))];
+    for (const peer of listeners) {
+      if (!peer.connected || peer.revoked || peer.locationState !== "WORLD" || peer.vitals.hp <= 0 || !this.host.eligible(peer) || this.zone(peer) !== zone || this.arena.includes(peer.userId)) continue;
+      const actor = this.physics(peer.userId).actors.get(peer.userId);
+      if (!actor || Math.hypot(actor.motion.x - point.x, actor.motion.z - point.z) > ability.radius ||
+        Math.abs(actor.motion.y - point.y) > 2 || (peer !== lease && !civicLineOfSight(point, actor.motion, this.boxes(peer)))) continue;
+      if (ability.health) peer.vitals.hp = Math.min(peer.vitals.maxHp, peer.vitals.hp + ability.health);
+      if (ability.stamina) {
+        actor.motion.stamina = Math.min(peer.vitals.maxStamina, actor.motion.stamina + ability.stamina);
+        peer.vitals.stamina = actor.motion.stamina;
+      }
+      if (ability.ward) this.musicWards.set(peer.userId, { until: now + ability.ward.durationMs, reduction: ability.ward.reduction });
+    }
+    this.performances.push({ sourceId: lease.userId, itemId, x: point.x, y: point.y, z: point.z, at: now, zone });
+  }
   async command(lease: Lease, command: CivicCommand, now = Date.now()) {
     if (!lease.connected || lease.revoked || lease.locationState !== "WORLD" || !this.host.eligible(lease) || lease.vitals.hp <= 0)
       throw new HttpError(409, "CIVIC_UNAVAILABLE", "Return to the world before interacting.");
     const { action, targetId, phase } = command;
     if (phase === "cancel") { this.holds.delete(lease.userId); return; }
+    if (action === "spar_join" || action === "spar_leave") {
+      if (this.host.livingWorld && phase === "complete" && targetId === ARENA_STEWARD_ID) {
+        if (action === "spar_join") this.arena.join(lease);
+        else this.arena.leave(lease, now);
+      }
+      return;
+    }
+    if (this.arena.includes(lease.userId)) {
+      if (action === "strike" && phase === "complete") this.arena.strike(lease, targetId, now);
+      else throw new HttpError(409, "SPAR_RULES", "Only hand-to-hand sparring is available in the ring.");
+      return;
+    }
+    if (action === "perform") {
+      if (phase === "complete") this.perform(lease, targetId, now);
+      return;
+    }
+    if (action === "challenge") { if (phase === "complete") await this.challenge(lease, targetId, now); return; }
+    if (action === "harvest_crop") {
+      if (phase !== "complete") return;
+      const crop = CROP_BY_ID.get(targetId), point = this.position(lease), economy = this.economy;
+      if (!economy || !crop || !point || this.zone(lease) !== "village" || point.y > 2.3 || Math.hypot(point.x - crop.x, point.z - crop.z) > CIVIC_RANGE || !civicLineOfSight(point, crop, this.boxes(lease)))
+        throw new HttpError(409, "CROP_OUT_OF_RANGE", "Move closer to the crop row.");
+      const cycle = economy.reserveCrop(crop, now);
+      if (cycle === null) throw new HttpError(409, "CROP_GROWING", "The crop is still growing. Try a ripe row.");
+      try {
+        const result = await this.service.inventory.civicExchange({
+          userId: lease.userId, scope: lease.inventory.scope, scopeId: lease.inventory.scopeId, requestId: command.requestId,
+          npcId: crop.id, expectedRevision: lease.inventory.revision, item: crop.crop, quantity: 0, reward: crop.crop,
+          rewardQuantity: crop.quantity, now, cooldownMs: 0, claimId: `field.${this.host.worldShard}.${crop.id}.${cycle}`,
+        });
+        lease.inventory = result.snapshot;
+        economy.releaseCrop(crop, now);
+        lease.client?.send("civic.notice", `Harvested ${crop.quantity} × ${ITEM_DEFINITIONS[crop.crop].name}.`);
+      } finally { economy.releaseCrop(crop); }
+      return;
+    }
     if (action === "loot_legendary") {
       const chest = LEGENDARY_CHESTS.find((c) => c.id === targetId), p = this.position(lease);
       if (!chest || !p || chest.zone !== this.zone(lease) || Math.hypot(p.x - chest.x, p.z - chest.z) > 3 || !civicLineOfSight(p, chest, this.boxes(lease))) throw new HttpError(409, "OUT_OF_RANGE", "Reach the hidden reliquary through its guarded room.");
@@ -324,8 +484,32 @@ export class CivicController {
       lease.client?.send("civic.notice", `Rested on ${bed.label} and recovered health (${lease.vitals.hp}/${lease.vitals.maxHp} HP).`);
       return;
     }
-    const target = this.target(lease, targetId, action === "throw_potion" ? 8 : CIVIC_RANGE);
-    if (action === "strike" || action === "throw_potion") { await this.strike(lease, targetId, target, now, action === "throw_potion" ? "offhand" : command.hand, action === "throw_potion" ? command.requestId : undefined); return; }
+    const marketAction = action === "trade" || action === "exchange" || action === "shop_buy" || action === "shop_sell";
+    const hand = action === "throw_potion" ? "offhand" : command.hand ?? "weapon";
+    const weapon = action === "strike" ? weaponAbility(lease.inventory.publicEquipment[hand]) : undefined;
+    const target = this.target(lease, targetId, action === "throw_potion" ? 8 : weapon?.range ?? CIVIC_RANGE, marketAction && this.economy && this.zone(lease) === "village" ? WORLD_SHOP_BY_ID.get(targetId) : undefined);
+    if (action === "shop_buy" || action === "shop_sell") {
+      if (phase !== "complete") return;
+      const shard = this.host.worldShard, trade = this.trades.get(lease.userId);
+      const shop = WORLD_SHOP_BY_ID.get(targetId), offer = shop?.offers.find((entry) => entry.item === command.shopItem);
+      if (shard === undefined || !offer || !target.npc || !trade || trade.targetId !== targetId || trade.until < now || this.attacks.get(lease.userId)?.has(targetId) || target.npc.enemy === lease.userId)
+        throw new HttpError(409, "SHOP_UNAVAILABLE", "Speak to the shopkeeper again within reach.");
+      const buy = action === "shop_buy", price = buy ? offer.buy : offer.sell;
+      const result = await this.service.inventory.civicExchange({
+        userId: lease.userId, scope: lease.inventory.scope, scopeId: lease.inventory.scopeId, requestId: command.requestId,
+        npcId: targetId, expectedRevision: lease.inventory.revision, item: offer.item, reward: offer.item,
+        quantity: buy ? 0 : 1, rewardQuantity: buy ? 1 : 0, now, cooldownMs: 0, market: { shard, buy, price },
+      });
+      lease.inventory = result.snapshot;
+      if (result.stock) this.economy?.applyStock([result.stock]);
+      this.trades.set(lease.userId, { targetId, until: now + 90_000 });
+      lease.client?.send("civic.notice", `${buy ? "Bought" : "Sold"} ${ITEM_DEFINITIONS[offer.item].name} for ${price} Shadow.`);
+      return;
+    }
+    if (action === "strike" || action === "throw_potion") {
+      if (phase === "complete") await this.strike(lease, targetId, target, now, hand, command.requestId, action === "throw_potion");
+      return;
+    }
     if (action === "cancel_attack") {
       const pending = this.findPendingFightFor(lease.userId, targetId);
       if (pending && now <= pending.expiresAt) {
@@ -377,7 +561,7 @@ export class CivicController {
       const isFriend =
         this.npcFriends.get(lease.userId)?.has(targetId) ||
         state.friends.includes(targetId);
-      if (inAttackMode && !isFriend)
+      if (inAttackMode && !isFriend && !this.lawless(lease, target.position))
         throw new HttpError(409, "HOSTILE", "In attack mode you can only trade with friends.");
       if (this.attacks.get(lease.userId)?.has(targetId) || target.npc.enemy === lease.userId)
         throw new HttpError(409, "HOSTILE", "This character will not trade while fighting you.");
@@ -474,7 +658,99 @@ export class CivicController {
     }
     this.holds.delete(lease.userId);
   }
-  private async strike(lease: Lease, targetId: string, target: ReturnType<CivicController["target"]>, now: number, hand: "weapon" | "offhand" = "weapon", potionRequestId?: string) {
+  private residentLevel(npc: Resident) {
+    const working = this.host.livingWorld && npc.def.zone === "village" && !isCastleGuardian(npc.def.id) ? this.settlement.level(npc.def.id) : 1;
+    return Math.max(working, this.will.level(npc.def.id));
+  }
+  private fightsBack(npc: Resident, now: number) {
+    return npcFightsBack(npc.def.job) || !!this.will.peek(npc.def.id)?.combatant || this.will.duelWith(npc.def.id, now) !== null;
+  }
+  private profileOf(npc: Resident, now: number) {
+    return npcCombatProfile({ ...npc.def, tier: npc.tier }) ?? (this.fightsBack(npc, now) ? COMBATANT_PROFILE : null);
+  }
+  private answer(lease: Lease, id: string, name: string, verdict: ChallengeVerdict, now: number, extra = "") {
+    this.will.say(id, `${verdict.accept ? "Accepts" : "Refuses"}: ${verdict.reason}`, now);
+    lease.client?.send("civic.notice", `${name} ${verdict.accept ? "accepts" : "refuses"}: “${verdict.reason}”${extra}`);
+  }
+  /** A challenge to a fair fight. The NPC decides with its own free will; a duel ends when someone yields, so nobody dies. */
+  private async challenge(lease: Lease, targetId: string, now: number) {
+    const challengerLevel = lease.progression?.level ?? 1;
+    const contender = this.host.livingWorld && this.zone(lease) === "village" ? this.arena.contender(targetId, now) : null;
+    if (contender) {
+      const p = this.position(lease);
+      if (!p || Math.hypot(p.x - contender.x, p.z - contender.z) > CIVIC_RANGE + 1.5) throw new HttpError(409, "OUT_OF_RANGE", "Move close to this character with a clear path.");
+      const mind = this.will.mind(targetId), spectator = targetId.startsWith("arena-spectator-");
+      const verdict = challengeVerdict({
+        personality: mind.personality, hpFraction: contender.hpFraction, npcLevel: contender.level || this.will.level(targetId), challengerLevel,
+        fighter: !spectator || mind.combatant, mood: npcMood(targetId, now), busy: contender.busy ?? (this.arena.isEngaged(lease.userId) ? "You already have a bout lined up." : undefined),
+      });
+      this.answer(lease, targetId, contender.name, verdict, now, verdict.accept ? " Speak to the arena steward to start the bout." : "");
+      if (verdict.accept) this.arena.reserve(lease, targetId, now, { id: targetId, name: contender.name, color: "#7a6250", xp: mind.arenaXp });
+      return;
+    }
+    const { npc } = this.target(lease, targetId);
+    if (!npc) throw new HttpError(409, "NOT_AN_NPC", "Hold F to challenge another player to a duel.");
+    const mind = this.will.mind(npc.def.id, npc.def.job);
+    const busy = isCastleGuardian(npc.def.id) || npc.def.zone !== "village" ? "No duels here."
+      : mind.criminal ? "I'm not stopping for you!"
+        : this.watchGuard(npc) && civicState(lease).stars > 0 ? "The watch doesn't duel criminals."
+          : npc.enemy || this.attacks.get(lease.userId)?.has(npc.def.id) ? "I'm already in a fight!" : undefined;
+    const verdict = challengeVerdict({
+      personality: mind.personality, hpFraction: npc.health / npc.maxHp, npcLevel: this.residentLevel(npc), challengerLevel,
+      fighter: npcFightsBack(npc.def.job) || mind.combatant, mood: npcMood(npc.def.id, now), busy,
+    });
+    this.answer(lease, npc.def.id, npc.def.name, verdict, now, verdict.accept ? " Fight until one of you yields." : "");
+    if (!verdict.accept) return;
+    this.will.startDuel(npc.def.id, lease.userId, now);
+    npc.enemy = lease.userId;
+    const attacks = this.attacks.get(lease.userId) ?? new Set<string>();
+    attacks.add(npc.def.id);
+    this.attacks.set(lease.userId, attacks);
+  }
+  private endDuel(npc: Resident, lease: Lease, npcWon: boolean, now: number) {
+    this.will.endDuel(npc.def.id);
+    npc.enemy = null; npc.attackState = null;
+    this.attacks.get(lease.userId)?.delete(npc.def.id);
+    this.clearEffects(npc.def.id); this.clearEffects(lease.userId);
+    this.learnFromFight(npc, npcWon, lease.progression?.level ?? 1, now);
+    this.will.say(npc.def.id, npcWon ? "Good fight. I win!" : "I yield! Well fought.", now);
+    lease.client?.send("civic.notice", npcWon ? `${npc.def.name} wins the duel. You yield.` : `${npc.def.name} yields. You win the duel!`);
+  }
+  /** every fight teaches: experience, more health and harder blows, and peaceful villagers learn to fight */
+  private learnFromFight(npc: Resident, won: boolean, opponentLevel: number, now: number) {
+    this.will.afterFight(npc.def.id, npc.def.job, won, opponentLevel, now);
+    if (npc.def.zone !== "village") return;
+    const lvl = this.will.level(npc.def.id);
+    npc.maxHp = Math.max(npc.maxHp, npc.def.hp + (lvl - 1) * 12);
+    npc.attack = Math.max(npc.attack, (npcFightsBack(npc.def.job) ? 18 : 9) + (lvl - 1) * 2);
+  }
+  private arenaBoutDone(id: string, won: boolean, opponentLevel: number) {
+    const npc = this.residents.get(id), now = this.lastTick || Date.now();
+    if (!npc) { this.will.afterFight(id, undefined, won, opponentLevel, now); return; }
+    this.learnFromFight(npc, won, opponentLevel, now);
+    npc.x = CHAMPIONS_ARENA.x + 8; npc.z = CHAMPIONS_ARENA.z - 7;
+    this.will.say(id, won ? "Won my bout!" : "Lost, but I learned a lot.", now);
+  }
+  /** anyone who kills becomes a criminal, except the watch doing its job, monsters, and anything inside the lawless ward */
+  private npcKilled(killer: Resident, victim: { x: number; z: number }, victimGuilty: boolean, now: number) {
+    if (killer.def.zone !== "village" || victimGuilty || isCastleGuardian(killer.def.id) || this.watchGuard(killer) ||
+        (this.economy && inOutlawWard(victim) && inOutlawWard(killer))) return;
+    this.will.markCriminal(killer.def.id, killer.def.job, now);
+    this.will.say(killer.def.id, "Wanted for murder!", now);
+  }
+  private async strike(lease: Lease, targetId: string, target: ReturnType<CivicController["target"]>, now: number, hand: "weapon" | "offhand", requestId: string, throwing: boolean) {
+    if (now < (this.strikeReadyAt.get(lease.userId) ?? 0)) return;
+    const held = lease.inventory.publicEquipment[hand], profile = weaponAbility(held);
+    const actor = this.physics(lease.userId).actors.get(lease.userId);
+    if (!actor || instrumentAbility(held) || (throwing && !isPotion(held))) return;
+    const definition = held ? ITEM_DEFINITIONS[held] : null;
+    const weaponDef = definition?.category === "weapon" ? definition : null;
+    const stack = weaponDef || throwing ? lease.inventory.items.find((item) => item.id === lease.inventory.equipment[hand]) : undefined;
+    if (throwing && !stack) return;
+    const yaw = actor.combatYaw ?? (profile ? actor.motion.facing : undefined);
+    if (yaw !== undefined && !withinMeleeArc(actor.motion, target.position, yaw, throwing ? 8 : profile?.range ?? CIVIC_RANGE, profile?.minimumDot)) return;
+    if (profile?.projectile && actor.motion.stamina < profile.projectile.stamina)
+      throw new HttpError(409, "LOW_STAMINA", "Recover stamina before firing again.");
     const pending = this.findPendingFightFor(lease.userId, targetId);
     if (pending && now < pending.expiresAt) {
       // Hitting during the 10s fight countdown cancels the fight
@@ -482,19 +758,19 @@ export class CivicController {
       return;
     }
     const state = civicState(lease);
-    if (
+    const lawless = this.lawless(lease, target.position);
+    if (!lawless && (
       state.friends.includes(targetId) ||
       this.npcFriends.get(lease.userId)?.has(targetId)
-    )
+    ))
       throw new HttpError(409, "ATTACK_NOT_AGREED", "Hold F to break peace before attacking a friend.");
     const selfWanted = state.stars > 0;
     const peerWanted = Boolean(target.peer && civicState(target.peer).stars >= 2);
     // castle guardians attack intruders on sight, so they can always be fought back
-    const freeWantedCombat = selfWanted || peerWanted || state.jailed || isCastleGuardian(targetId);
+    const freeWantedCombat = selfWanted || peerWanted || state.jailed || isCastleGuardian(targetId) || lawless;
     if (!freeWantedCombat && !this.attacks.get(lease.userId)?.has(targetId))
       throw new HttpError(409, "ATTACK_NOT_AGREED", "Hold F to agree to attack this individual first.");
-    if (now - (this.lastStrikes.get(lease.userId) ?? 0) < (potionRequestId ? 1500 : CIVIC_STRIKE_COOLDOWN_MS)) return;
-    this.lastStrikes.set(lease.userId, now);
+    this.strikeReadyAt.set(lease.userId, now + (throwing ? 1500 : profile?.cooldownMs ?? CIVIC_STRIKE_COOLDOWN_MS));
     if (state.jailed && !this.prisonChamber.has(lease.userId)) {
       this.prisonHostile.add(lease.userId);
     }
@@ -510,39 +786,51 @@ export class CivicController {
         if (npc.def.job === "jail_guard" && npc.health > 0) npc.enemy = lease.userId;
       }
     }
-    const held = lease.inventory.publicEquipment[hand];
-    const definition = held ? ITEM_DEFINITIONS[held] : null;
-    const throwing = !!potionRequestId && isPotion(held);
-    if (potionRequestId && !throwing) return;
-    const weaponDef = definition && definition.category === "weapon" ? definition : null;
-    const stack = (weaponDef || throwing) ? lease.inventory.items.find((i) => i.id === lease.inventory.equipment[hand]) : undefined;
-    const actor = this.physics(lease.userId).actors.get(lease.userId);
-    if (actor?.combatYaw !== undefined && !withinMeleeArc(actor.motion, target.position, actor.combatYaw, throwing ? 8 : CIVIC_RANGE)) return;
-    if (actor) actor.guardingUntil = 0;
-    if (throwing && held && stack && actor) {
-      const result = await this.service.inventory.spendThrownPotion(lease.userId, lease.inventory.scope, lease.inventory.scopeId, stack.id, potionRequestId!, lease.inventory.revision);
-      lease.inventory = result.snapshot;
-      if (result.replayed) return;
-      const from = { x: actor.motion.x, y: actor.motion.y + 0.4, z: actor.motion.z };
-      const to = { x: target.position.x, y: "y" in target.position ? target.position.y : 1.1, z: target.position.z };
-      this.potions.push({ id: potionRequestId!, sourceId: lease.userId, targetId, itemId: held, damage: held === "lightning_potion" ? 16 : definition?.element ? 14 : 12, from, to, startedAt: now, impactAt: now + Math.max(250, Math.hypot(to.x - from.x, to.z - from.z) / 12 * 1000) });
-      return;
-    }
+    actor.guardingUntil = 0;
+    const upgradeLevel = stack?.upgradeLevel ?? 1;
     const effectiveStats = applyPenaltyToStats(
-      { ...lease.inventory.stats, attack: 10 + (weaponDef ? effectiveItemStats(weaponDef, stack?.upgradeLevel ?? 1).attack : 0) },
+      { ...lease.inventory.stats, attack: 10 + (weaponDef ? effectiveItemStats(weaponDef, upgradeLevel).attack : 0) },
       lease.penaltyUntil,
       now,
     );
     const damage = Math.max(8, effectiveStats.attack);
-    const survivingHit = await this.applyStrikeDamage(lease, targetId, target, damage, now);
-    if (held && survivingHit) this.addEffect(lease, targetId, held, stack?.upgradeLevel ?? 1, now);
+    const projectile = profile?.projectile;
+    if (held && (throwing || projectile)) {
+      if (throwing && stack) {
+        const result = await this.service.inventory.spendThrownPotion(lease.userId, lease.inventory.scope, lease.inventory.scopeId, stack.id, requestId, lease.inventory.revision);
+        lease.inventory = result.snapshot;
+        if (result.replayed) return;
+      } else if (projectile) {
+        actor.motion.stamina -= projectile.stamina;
+        actor.motion.spentTick = actor.motion.tick;
+        lease.vitals.stamina = actor.motion.stamina;
+      }
+      const from = { x: actor.motion.x, y: actor.motion.y + 0.4, z: actor.motion.z };
+      const to = { x: target.position.x, y: target.position.y, z: target.position.z };
+      const travelMs = Math.hypot(to.x - from.x, to.z - from.z) / (projectile?.speed ?? 12) * 1000;
+      this.projectiles.push({
+        id: requestId, sourceId: lease.userId, targetId, itemId: held, from, to, startedAt: now,
+        damage: throwing ? held === "lightning_potion" ? 16 : definition?.element ? 14 : 12 : damage,
+        upgradeLevel, impactAt: now + Math.max(throwing ? 250 : 120, travelMs),
+      });
+      return;
+    }
+    const survivingHit = await this.applyStrikeDamage(lease, targetId, target, damage, now, { pressure: profile?.guardPressure });
+    if (held && survivingHit) this.addEffect(lease, targetId, held, upgradeLevel, now);
   }
-  private async applyStrikeDamage(lease: Lease, targetId: string, target: ReturnType<CivicController["target"]>, damage: number, now: number, periodic = false) {
+  private async applyStrikeDamage(lease: Lease, targetId: string, target: ReturnType<CivicController["target"]>, damage: number, now: number,
+    { periodic = false, from, pressure }: { periodic?: boolean; from?: { x: number; z: number }; pressure?: number } = {}) {
     const state = civicState(lease), actor = this.physics(lease.userId).actors.get(lease.userId);
     let defeated = false;
     if (target.npc) {
       const npc = target.npc;
       npc.health = Math.max(0, npc.health - damage); npc.enemy = lease.userId;
+      if (this.will.duelWith(npc.def.id, now) === lease.userId && npc.health <= npc.maxHp * 0.15) {
+        npc.health = Math.max(1, npc.health);
+        this.endDuel(npc, lease, false, now);
+        return true;
+      }
+      if (damage > 0) this.rallyFriends(npc, lease);
       if (npc.health > 0 && actor && !periodic) {
         const dx = npc.x - actor.motion.x, dz = npc.z - actor.motion.z, length = Math.hypot(dx, dz) || 1;
         const next = { x: npc.x + dx / length * 0.18, z: npc.z + dz / length * 0.18 };
@@ -586,7 +874,7 @@ export class CivicController {
         } else {
           npc.respawnAt = now + NPC_RESPAWN_MS;
           npc.enemy = null;
-          if (!state.jailed && !isCastleGuardian(npc.def.id)) {
+          if (!state.jailed && !isCastleGuardian(npc.def.id) && !this.lawless(lease, target.position)) {
             if (npc.def.job === "criminal") {
               state.stars = Math.max(0, state.stars - 1);
               if (!state.stars) state.kills = 0;
@@ -601,7 +889,7 @@ export class CivicController {
       }
     } else if (target.peer) {
       const peer = target.peer;
-      const dealt = periodic ? damage : this.incomingDamage(peer, this.position(lease)!, Math.max(0, damage - peer.inventory.stats.defense), lease.userId, now);
+      const dealt = periodic ? damage : this.incomingDamage(peer, from ?? this.position(lease) ?? target.position, Math.max(0, damage - peer.inventory.stats.defense), lease.userId, now, pressure);
       if (dealt <= 0) return false;
       peer.vitals.hp = Math.max(0, peer.vitals.hp - dealt);
       if (!peer.vitals.hp) {
@@ -614,6 +902,9 @@ export class CivicController {
         }
         if (state.jailed) {
           await this.handlePrisonDeath(peer);
+        } else if (this.lawless(lease, target.position)) {
+          this.host.physics().teleport(peer.userId, { x: OUTLAW_WARD.x, y: 1.1, z: OUTLAW_WARD.z + 28 });
+          peer.vitals.hp = peer.vitals.maxHp;
         } else {
           const peerState = civicState(peer);
           const bountyKey = `bounty:${peer.userId}`;
@@ -748,7 +1039,7 @@ export class CivicController {
     npc.lastStrike = now; npc.lastAttackStep = releasedAt;
     npc.facing = Math.atan2(to.x - from.x, to.z - from.z);
   }
-  private incomingDamage(victim: Lease, source: { x: number; z: number }, damage: number, attackerId?: string, now = Date.now()) {
+  private incomingDamage(victim: Lease, source: { x: number; z: number }, damage: number, attackerId?: string, now = Date.now(), pressure = 1) {
     const actor = this.physics(victim.userId).actors.get(victim.userId);
     if (!actor) return damage;
     if (actor.motion.tick < actor.motion.dodgeUntil) return 0;
@@ -759,7 +1050,7 @@ export class CivicController {
     const frontal = guarding
       ? dx * Math.sin(yaw) + dz * Math.cos(yaw) >= -Math.hypot(dx, dz) * 0.45
       : dx * Math.sin(yaw) + dz * Math.cos(yaw) >= Math.hypot(dx, dz) * 0.3;
-    const result = shieldImpact(damage, actor.motion.stamina, frontal, guarding);
+    const result = shieldImpact(damage, actor.motion.stamina, frontal, guarding, pressure);
     if (result.blocked && shield && attackerId) {
       const stack = victim.inventory.items.find((i) => i.id === victim.inventory.equipment.offhand);
       this.addEffect(victim, attackerId, shield, stack?.upgradeLevel ?? 1, now);
@@ -773,11 +1064,21 @@ export class CivicController {
       actor.motion.stamina = result.stamina; actor.motion.spentTick = actor.motion.tick;
       victim.vitals.stamina = result.stamina;
     }
-    return result.damage;
+    const ward = this.musicWards.get(victim.userId);
+    return ward && ward.until > now ? Math.round(result.damage * (1 - ward.reduction)) : result.damage;
   }
   private hurtByNpc(npc: Resident, victim: Lease, damage: number, now: number) {
-    victim.vitals.hp = Math.max(0, victim.vitals.hp - this.incomingDamage(victim, npc, Math.max(0, damage - victim.inventory.stats.defense), npc.def.id, now));
+    if (this.arena.includes(victim.userId)) return;
+    const dealt = this.incomingDamage(victim, npc, Math.max(0, damage - victim.inventory.stats.defense), npc.def.id, now);
+    if (this.will.duelWith(npc.def.id, now) === victim.userId && victim.vitals.hp - dealt <= ARENA_KNOCKDOWN_HP) {
+      victim.vitals.hp = Math.max(1, Math.min(victim.vitals.hp, ARENA_KNOCKDOWN_HP));
+      this.endDuel(npc, victim, true, now);
+      return;
+    }
+    victim.vitals.hp = Math.max(0, victim.vitals.hp - dealt);
     if (victim.vitals.hp > 0) return;
+    const fallen = this.position(victim);
+    if (fallen && !civicState(victim).jailed) this.npcKilled(npc, fallen, civicState(victim).stars > 0, now);
     victim.mutationQueue = victim.mutationQueue.then(async () => {
       const deathPos = this.position(victim);
       const deathZone = this.zone(victim);
@@ -788,7 +1089,7 @@ export class CivicController {
       else if (npc.def.job === "warrior" || npc.def.job === "magician") await this.arrest(victim);
       else {
         victim.vitals.hp = victim.vitals.maxHp;
-        this.host.physics().teleport(victim.userId, { x: 0, y: 1.1, z: 12 });
+        this.host.physics().teleport(victim.userId, deathPos && this.economy && inOutlawWard(deathPos) ? { x: OUTLAW_WARD.x, y: 1.1, z: OUTLAW_WARD.z + 28 } : { x: 0, y: 1.1, z: 12 });
         victim.inputs = []; this.clearRelations(victim.userId); await this.persist(victim);
       }
     }).catch(() => { victim.client?.send("civic.notice", "Could not save the defeat. Your next checkpoint will retry."); });
@@ -796,15 +1097,15 @@ export class CivicController {
   private advanceNpcAttack(npc: Resident, now: number) {
     const attack = npc.attackState;
     if (!attack || attack.outcome !== "pending") return;
-    const profile = npcCombatProfile({ ...npc.def, tier: npc.tier });
+    const profile = this.profileOf(npc, now);
     const peer = this.host.members.get(attack.targetId), resident = this.residents.get(attack.targetId);
     const position = peer ? this.position(peer) : resident ? { x: resident.x, y: 1.1, z: resident.z } : null;
-    const valid = profile && npc.health > 0 && position && (peer
-      ? peer.connected && !peer.revoked && peer.locationState === "WORLD" && this.host.eligible(peer) && peer.vitals.hp > 0 && this.zone(peer) === npc.def.zone && !this.npcFriends.get(peer.userId)?.has(npc.def.id) && !(npc.def.job === "jail_guard" && peer.inventory.publicEquipment.chest === "guard_uniform")
+    const valid = profile && npc.health > 0 && position && !(this.economy && this.watchGuard(npc) && inOutlawWard(position)) && (peer
+      ? peer.connected && !peer.revoked && peer.locationState === "WORLD" && !this.arena.includes(peer.userId) && this.host.eligible(peer) && peer.vitals.hp > 0 && this.zone(peer) === npc.def.zone && !this.npcFriends.get(peer.userId)?.has(npc.def.id) && !(npc.def.job === "jail_guard" && peer.inventory.publicEquipment.chest === "guard_uniform")
       : resident && resident.health > 0 && resident.def.zone === npc.def.zone);
     if (!valid) { attack.outcome = "miss"; attack.finishedAt = now; return; }
     if (now < attack.releasedAt) return;
-    const boxes = peer ? this.boxes(peer) : npc.def.zone === "jail" ? JAIL_BOXES : MAP_COLLIDERS;
+    const boxes = peer ? this.boxes(peer) : npc.def.zone === "jail" ? JAIL_BOXES : this.host.physics().obstacles;
     let hit = false, blocked = false;
     if (profile.projectileSpeed) {
       const t = npcAttackProgress(attack, now).flight, previous = npcAttackProgress(attack, npc.lastAttackStep).flight;
@@ -821,7 +1122,7 @@ export class CivicController {
     attack.outcome = hit ? "hit" : "miss"; attack.finishedAt = now;
     if (!hit) return;
     attack.to = { x: position.x, y: position.y, z: position.z };
-    const base = npc.def.job === "criminal" ? 9 : 18;
+    const base = npc.def.job === "criminal" || profile === COMBATANT_PROFILE ? 9 : 18;
     const starDamageBonus =
       (npc.def.job === "warrior" || npc.def.job === "magician") && peer
         ? civicState(peer).stars >= 5
@@ -836,10 +1137,16 @@ export class CivicController {
     if (peer) this.hurtByNpc(npc, peer, damage, now);
     else if (resident) {
       resident.health = Math.max(0, resident.health - damage);
-      if (!resident.health) { resident.respawnAt = now + NPC_RESPAWN_MS; this.clearRelations(resident.def.id); }
+      if (!resident.health && this.economy && this.watchGuard(npc) && OUTLAW_BY_ID.has(resident.def.id) && resident.def.zone === "village") {
+        this.economy.detain(resident.def.id, now + 5 * 60_000);
+        this.transferOutlaw(resident, true);
+      } else if (!resident.health) { resident.respawnAt = now + NPC_RESPAWN_MS; this.clearRelations(resident.def.id); }
+      if (!resident.health) this.npcKilled(npc, resident, resident.def.job === "criminal" || this.will.criminal(resident.def.id), now);
     }
   }
   tick(now = Date.now()) {
+    this.performances = this.performances.filter((cue) => now - cue.at < 1600);
+    for (const [id, ward] of this.musicWards) if (ward.until <= now) this.musicWards.delete(id);
     for (const lease of this.host.members.values()) this.syncGearVitals(lease);
     this.tickElements(now);
     if (now >= this.legendaryRefreshAt) {
@@ -849,6 +1156,26 @@ export class CivicController {
     this.syncDoorAccess();
     const dt = this.lastTick ? Math.min(0.1, (now - this.lastTick) / 1000) : 0;
     this.lastTick = now;
+    if (this.host.livingWorld) {
+      this.settlement.tick(now);
+      this.arena.tick(now, dt);
+    }
+    const economy = this.economy, physics = this.host.physics();
+    if (economy) {
+      economy.plant(now);
+      physics.setConstruction(economy.construction());
+      const outlaws = [];
+      for (const id of OUTLAW_BY_ID.keys()) {
+        const npc = this.residents.get(id)!;
+        const until = economy.custody(id);
+        if (until && until <= now) {
+          economy.release(id);
+          this.transferOutlaw(npc, false);
+        } else if (until && npc.def.zone !== "jail") this.transferOutlaw(npc, true);
+        if (npc.def.zone === "village" && npc.health > 0 && inOutlawWard(npc)) outlaws.push({ id, x: npc.x, z: npc.z });
+      }
+      economy.bondNearby(now, outlaws);
+    }
     let hasJailedMember = false;
     for (const m of this.host.members.values()) {
       if (m.connected && m.civic?.jailed) {
@@ -872,6 +1199,7 @@ export class CivicController {
         target.connected &&
         initiator.locationState === "WORLD" &&
         target.locationState === "WORLD" &&
+        !this.arena.isEngaged(initiator.userId) && !this.arena.isEngaged(target.userId) &&
         this.host.eligible(initiator) &&
         this.host.eligible(target)
       ) {
@@ -887,6 +1215,8 @@ export class CivicController {
     }
     for (const npc of this.residents.values()) {
       if (npc.def.zone === "jail" && !hasJailedMember) continue;
+      npc.activity = undefined;
+      npc.pose = undefined;
       if (hasJailedMember && npc.def.id.startsWith("jail-guard-exit-")) {
         let maxLv = 1, maxPlayerHp = 100, maxPlayerAtk = 15;
         for (const m of this.host.members.values()) {
@@ -905,20 +1235,24 @@ export class CivicController {
         npc.attack = Math.max(npc.attack, targetAtk);
       }
       if (npc.respawnAt) {
-        if (now >= npc.respawnAt) { npc.health = npc.maxHp; npc.respawnAt = null; npc.x = npc.def.x; npc.z = npc.def.z; }
+        if (now >= npc.respawnAt) { npc.health = npc.maxHp; npc.respawnAt = null; npc.x = npc.def.x; npc.z = npc.def.z; this.will.pardon(npc.def.id); }
         continue;
       }
+      // a resident fighting in the arena is simulated there
+      if (this.arena.hasGuest(npc.def.id)) continue;
       const skeleton = isCastleGuardian(npc.def.id);
       const guard = (npc.def.job === "warrior" || npc.def.job === "magician") && !skeleton;
       const prisonGuard = npc.def.job === "jail_guard";
       const chamberNpc = this.inChamberNpc(npc);
-      const profile = npcCombatProfile({ ...npc.def, tier: npc.tier });
+      const fighter = this.fightsBack(npc, now);
+      const profile = this.profileOf(npc, now);
+      const mind = this.will.peek(npc.def.id);
       this.advanceNpcAttack(npc, now);
       if (npc.attackState?.outcome === "pending") continue;
       if (guard && profile && now - npc.lastStrike >= profile.cooldownMs) {
         const threat = [...this.residents.values()].find((other) => {
           const victim = other.enemy ? this.host.members.get(other.enemy) : undefined;
-          return other !== npc && other.def.zone === npc.def.zone && other.health > 0 && npcFightsBack(other.def.job) && other.def.job !== "warrior" && other.def.job !== "magician" && victim && victim.connected && victim.locationState === "WORLD" && !civicState(victim).jailed && civicState(victim).stars === 0 && Math.hypot(other.x - npc.x, other.z - npc.z) <= profile.range && civicLineOfSight(npc, other, MAP_COLLIDERS);
+          return other !== npc && other.def.zone === npc.def.zone && other.health > 0 && (!economy || !inOutlawWard(other)) && npcFightsBack(other.def.job) && !this.will.duelWith(other.def.id, now) && other.def.job !== "warrior" && other.def.job !== "magician" && victim && victim.connected && victim.locationState === "WORLD" && !civicState(victim).jailed && civicState(victim).stars === 0 && Math.hypot(other.x - npc.x, other.z - npc.z) <= profile.range && civicLineOfSight(npc, other, physics.obstacles);
         });
         if (threat) {
           this.beginNpcAttack(npc, threat.def.id, threat, profile, now);
@@ -929,11 +1263,11 @@ export class CivicController {
       if (guard) enemy = [...this.host.members.values()].find((l) => {
         const p = this.position(l), state = civicState(l);
         const aggroRange = state.stars >= 5 ? 48 : state.stars === 4 ? 38 : state.stars === 3 ? 30 : 22;
-        return l.connected && l.locationState === "WORLD" && !state.jailed && state.stars > 0 && state.concealedUntil <= now && p && Math.hypot(p.x - npc.x, p.z - npc.z) < aggroRange;
+        return l.connected && l.locationState === "WORLD" && !state.jailed && state.stars > 0 && state.concealedUntil <= now && p && Math.hypot(p.x - npc.x, p.z - npc.z) < aggroRange && (!economy || (!inOutlawWard(p) && civicLineOfSight(npc, p, physics.obstacles)));
       }) ?? enemy;
       if (skeleton && npc.def.zone === "village") enemy = [...this.host.members.values()].find((l) => {
         const p = this.position(l);
-        return l.connected && l.locationState === "WORLD" && !civicState(l).jailed && l.vitals.hp > 0 && p && !this.npcFriends.get(l.userId)?.has(npc.def.id) && (isInsideCastle(p) || (Math.hypot(p.x - npc.x, p.z - npc.z) < 24 && civicLineOfSight(npc, p, MAP_COLLIDERS)));
+        return l.connected && l.locationState === "WORLD" && !civicState(l).jailed && l.vitals.hp > 0 && p && !this.npcFriends.get(l.userId)?.has(npc.def.id) && ((npc.def.id.startsWith("castle-") && isInsideCastle(p)) || (Math.hypot(p.x - npc.x, p.z - npc.z) < 24 && civicLineOfSight(npc, p, physics.obstacles)));
       }) ?? enemy;
       if (prisonGuard) {
         const isTreasureGuard = npc.def.id.includes("reliquary");
@@ -953,8 +1287,12 @@ export class CivicController {
           (l) => l.connected && l.locationState === "WORLD" && civicState(l).jailed && this.prisonChamber.has(l.userId),
         );
       }
-      if (enemy && (!enemy.connected || enemy.locationState !== "WORLD" || this.zone(enemy) !== npc.def.zone || (!chamberNpc && this.npcFriends.get(enemy.userId)?.has(npc.def.id)))) enemy = undefined;
-      const boxes = npc.def.zone === "jail" ? JAIL_BOXES : MAP_COLLIDERS;
+      if (enemy && (!enemy.connected || enemy.locationState !== "WORLD" || this.arena.includes(enemy.userId) || this.zone(enemy) !== npc.def.zone || (!chamberNpc && this.npcFriends.get(enemy.userId)?.has(npc.def.id)))) enemy = undefined;
+      if (enemy && guard && economy) {
+        const point = this.position(enemy);
+        if (point && inOutlawWard(point)) { npc.enemy = null; enemy = undefined; }
+      }
+      const boxes = npc.def.zone === "jail" ? JAIL_BOXES : physics.obstacles;
       let residentTarget: Resident | undefined;
       if (skeleton) {
         let bestDist = 24;
@@ -969,12 +1307,26 @@ export class CivicController {
       } else if (guard && !enemy) {
         let bestDist = 80;
         for (const other of this.residents.values()) {
-          if (!isCastleGuardian(other.def.id) || other.def.zone !== npc.def.zone || other.health <= 0 || isInsideCastle(other)) continue;
+          if (other.def.zone !== npc.def.zone || other.health <= 0) continue;
           const d = Math.hypot(other.x - npc.x, other.z - npc.z);
+          const visibleOutlaw = economy && OUTLAW_BY_ID.has(other.def.id) && d < 27 && !inOutlawWard(other) && civicLineOfSight(npc, other, boxes);
+          // killers are hunted everywhere except inside the lawless ward
+          const fugitive = this.will.criminal(other.def.id) && d < 27 && !(economy && inOutlawWard(other)) && civicLineOfSight(npc, other, boxes);
+          if (!visibleOutlaw && !fugitive && (!isCastleGuardian(other.def.id) || isInsideCastle(other))) continue;
           if (d < bestDist) {
             bestDist = d;
             residentTarget = other;
           }
+        }
+      } else if (fighter && !enemy && !prisonGuard && npc.def.zone === "village") {
+        // in Blackglass everyone who can fight hunts an intruding guard; volunteers help the watch catch killers
+        const hunting = economy && inOutlawWard(npc);
+        let bestDist = hunting ? 30 : 20;
+        if (hunting || mind?.role === "volunteer") for (const other of this.residents.values()) {
+          if (other === npc || other.def.zone !== "village" || other.health <= 0 || this.arena.hasGuest(other.def.id)) continue;
+          const prey = hunting ? this.watchGuard(other) && inOutlawWard(other) : this.will.criminal(other.def.id) && !(economy && inOutlawWard(other));
+          const d = Math.hypot(other.x - npc.x, other.z - npc.z);
+          if (prey && d < bestDist && civicLineOfSight(npc, other, boxes)) { bestDist = d; residentTarget = other; }
         }
       }
       const playerPos = enemy ? this.position(enemy) : undefined;
@@ -983,7 +1335,7 @@ export class CivicController {
       const targetId = useResidentTarget ? residentTarget!.def.id : enemy?.userId;
       const targetAlive = useResidentTarget ? residentTarget!.health > 0 : (enemy?.vitals.hp ?? 0) > 0;
       const patrol = guard || prisonGuard || npc.def.job === "criminal";
-      const fleeing = !!p && !npcFightsBack(npc.def.job);
+      const fleeing = !!p && !fighter;
       if (p && !fleeing) npc.facing = Math.atan2(p.x - npc.x, p.z - npc.z);
       const threatDistance = p ? Math.hypot(npc.x - p.x, npc.z - p.z) : 0;
       if (fleeing && threatDistance >= 12) npc.enemy = null;
@@ -991,19 +1343,36 @@ export class CivicController {
       const awayLength = Math.hypot(awayX, awayZ);
       // Injured guards/prisoners walk to their own faction's beds (guards -> Guard Barracks, prisoners -> Cell Blocks) to sleep & heal
       let sleepBed: (typeof JAIL_BEDS)[number] | undefined;
-      if (!p && npc.def.zone === "jail" && !chamberNpc && npc.health < npc.maxHp * 0.7 && (prisonGuard || npc.def.job === "criminal")) {
+      const earlyNight = this.host.livingWorld && this.settlement.status(now).minute < (prisonGuard ? 180 : 360);
+      if (!p && npc.def.zone === "jail" && !chamberNpc && (npc.health < npc.maxHp * 0.7 || earlyNight) && (prisonGuard || npc.def.job === "criminal")) {
         const owner = prisonGuard ? "guard" : "prisoner";
         sleepBed = JAIL_BEDS.filter((b) => b.owner === owner).sort(
           (a, b) => Math.hypot(a.x - npc.x, a.z - npc.z) - Math.hypot(b.x - npc.x, b.z - npc.z),
         )[0];
         if (sleepBed && Math.hypot(sleepBed.x - npc.x, sleepBed.z - npc.z) <= 2.4) {
           npc.health = Math.min(npc.maxHp, Math.round((npc.health + 12 * dt) * 10) / 10);
+          npc.pose = "sleeping";
         }
       }
+      const work = !p && this.host.livingWorld ? this.settlement.decide(npc.def, npc, npc.health, npc.maxHp, now) : null;
+      const route = work?.onDuty ? economy?.outlawGoal(npc.def.id, now) : undefined;
+      const tradeWork = !route && work?.onDuty ? economy?.work(npc.def, npc, now, this.settlement.level(npc.def.id), (project, stage) => physics.canBuild(project, stage)) : undefined;
+      if (work) {
+        npc.activity = route ? (inOutlawWard(npc) ? "Travelling through Blackglass" : "Venturing past the watch") : tradeWork?.activity ?? work.activity;
+        if (work.sleeping) npc.pose = "sleeping";
+        if (work.healing) npc.health = Math.min(npc.maxHp, npc.health + dt * (work.sleeping ? 8 : 5));
+      }
+      // free will: outlaw gangs keep their own routines, and shopkeepers stay at their counters unless they turn killer
+      const plan = this.host.livingWorld && npc.def.zone === "village" && !skeleton && !OUTLAW_BY_ID.has(npc.def.id) && (!WORLD_SHOP_BY_ID.has(npc.def.id) || this.will.criminal(npc.def.id))
+        ? this.will.think(npc.def.id, npc.def.job, npc, npc.def, { guard, hpFraction: npc.health / npc.maxHp, ward: !!economy }, now) : undefined;
+      const urgent = plan?.intent === "flee" || plan?.intent === "outlaw";
+      const freeGoal = !p && plan?.goal && (urgent || work?.onDuty) ? plan.goal : undefined;
+      if (freeGoal) { npc.activity = this.will.label(plan!); npc.pose = undefined; }
+      else if (!p && mind?.role === "volunteer" && work?.onDuty) npc.activity = "Volunteer watch";
       const goal = fleeing ? (threatDistance < 12 ? {
         x: npc.x + (awayLength > 0.01 ? awayX / awayLength : Math.sin(npc.facing)) * 6,
         z: npc.z + (awayLength > 0.01 ? awayZ / awayLength : Math.cos(npc.facing)) * 6,
-      } : { x: npc.x, z: npc.z }) : p ?? (sleepBed ? { x: sleepBed.x, z: sleepBed.z } : patrol ? { x: npc.def.x + Math.sin(now / 5000 + npc.def.x) * 2.5, z: npc.def.z + Math.cos(now / 5000 + npc.def.z) * 2.5 } : { x: npc.def.x, z: npc.def.z });
+      } : { x: npc.x, z: npc.z }) : p ?? freeGoal ?? route ?? tradeWork?.goal ?? work?.goal ?? (sleepBed ? { x: sleepBed.x, z: sleepBed.z } : patrol ? { x: npc.def.x + Math.sin(now / 5000 + npc.def.x) * 2.5, z: npc.def.z + Math.cos(now / 5000 + npc.def.z) * 2.5 } : { x: npc.def.x, z: npc.def.z });
       const distance = Math.hypot(goal.x - npc.x, goal.z - npc.z);
       if (distance > (p && !fleeing ? (profile?.range ?? 2.4) * (profile?.projectileSpeed ? 0.7 : 0.75) : 0.1)) {
         const yaw = Math.atan2(goal.x - npc.x, goal.z - npc.z);
@@ -1019,15 +1388,21 @@ export class CivicController {
             : 0;
         const chaseSpeed = (prisonGuard ? 3.8 + Math.min(2.0, (npc.tier - 1) * 0.35) : 3.8) + starSpeedBonus;
         for (const offset of [0, 0.7, -0.7, 1.4, -1.4]) {
-          const step = Math.min(distance, dt * (p ? chaseSpeed : 0.85));
+          const step = Math.min(distance, dt * (p ? chaseSpeed : freeGoal ? (urgent ? 3.4 : 2.4) : route || tradeWork ? 2.7 : 0.85));
           const next = { x: npc.x + Math.sin(yaw + offset) * step, z: npc.z + Math.cos(yaw + offset) * step };
           if (Math.abs(next.x) >= MOVE.bounds || Math.abs(next.z) >= MOVE.bounds) continue;
+          // the watch never walks into Blackglass, but one caught inside may walk out
+          if (guard && economy && inOutlawWard(next) && !inOutlawWard(npc)) continue;
           if (!civicLineOfSight(npc, next, boxes)) continue;
           npc.x = next.x; npc.z = next.z; npc.facing = yaw + offset; break;
         }
       }
       if (profile && targetId && targetAlive && p && distance <= profile.range && Math.abs(p.y - 1.1) < 2 && civicLineOfSight(npc, p, boxes))
         this.beginNpcAttack(npc, targetId, p, profile, now);
+      if (plan?.intent === "train" && Math.hypot(npc.x - ARENA_ENTRY.x, npc.z - ARENA_ENTRY.z) < 3.5 &&
+          this.arena.volunteer({ id: npc.def.id, name: npc.def.name, color: npc.def.color, xp: plan.arenaXp })) {
+        npc.enemy = null; npc.attackState = null;
+      }
     }
     if (hasJailedMember) {
       for (const lease of this.host.members.values()) {
@@ -1106,9 +1481,22 @@ export class CivicController {
     const chamberRemaining = [...this.residents.values()].filter(
       (n) => this.inChamberNpc(n) && n.health > 0,
     ).length;
+    const arenaNearby = this.host.livingWorld && !state.jailed && p && Math.hypot(p.x - CHAMPIONS_ARENA.x, p.z - CHAMPIONS_ARENA.z) < 58;
+    const economy = !state.jailed && p ? this.economy : null;
     return {
+      outlawWard: !!economy && !!p && inOutlawWard(p),
+      crops: economy && p ? economy.crops(p, now) : undefined,
+      shops: economy && p ? economy.market(p) : undefined,
+      construction: economy?.construction(),
+      settlement: this.host.livingWorld ? this.settlement.status(now) : undefined,
+      arena: arenaNearby ? this.arena.snapshot(lease.userId) : undefined,
       effects: [...this.effects.values()].filter((e) => e.expiresAt > now).map(({ targetId, element, expiresAt }) => ({ targetId, element, expiresAt })),
-      projectiles: this.potions.filter((p) => this.host.members.get(p.sourceId) && this.zone(this.host.members.get(p.sourceId)!) === this.zone(lease)),
+      projectiles: this.projectiles.filter((p) => this.host.members.get(p.sourceId) && this.zone(this.host.members.get(p.sourceId)!) === this.zone(lease))
+        .map(({ id, itemId, from, to, startedAt, impactAt }) => ({ id, itemId, from, to, startedAt, impactAt })),
+      performances: this.performances.filter((cue) => cue.zone === this.zone(lease) && p && Math.hypot(cue.x - p.x, cue.z - p.z) < 34)
+        .map(({ sourceId, itemId, x, y, z, at }) => ({ sourceId, itemId, x, y, z, at })),
+      performanceReadyAt: this.performanceReadyAt.get(lease.userId),
+      wardUntil: this.musicWards.get(lease.userId)?.until,
       legendaryChests: LEGENDARY_CHESTS.filter((c) => c.zone === this.zone(lease)).map((c) => ({ id: c.id, opened: !this.legendaryOpened.has(lease.inventory.scopeId) || this.legendaryOpened.get(lease.inventory.scopeId)!.has(c.id) })),
       zone: this.zone(lease), stars: state.stars, kills: state.kills, concealedUntil: state.concealedUntil,
       friends: state.friends, attackTargets, attackCancelUntil, pendingFight,
@@ -1124,7 +1512,7 @@ export class CivicController {
         const other = this.host.members.get(id), pos = other ? this.position(other) : null;
         return h.action === "friend" && other && pos && p && this.zone(other) === this.zone(lease) && Math.hypot(p.x - pos.x, p.z - pos.z) < 35;
       }).map(([userId, h]) => ({ userId, targetId: h.targetId, startedAt: h.startedAt })),
-      npcs: [...this.residents.values()].filter((n) => n.def.zone === this.zone(lease) && (!p || Math.hypot(n.x - p.x, n.z - p.z) < 70)).map((n) => {
+      npcs: [...[...this.residents.values()].filter((n) => n.def.zone === this.zone(lease) && (!p || Math.hypot(n.x - p.x, n.z - p.z) < 70)).map((n) => {
         const isSleeping =
           !n.respawnAt &&
           !n.enemy &&
@@ -1140,31 +1528,37 @@ export class CivicController {
           ? playerLevel + 3 + (n.tier - 1)
           : n.def.job === "jail_guard"
             ? n.tier
-            : undefined;
+            : this.host.livingWorld && n.def.zone === "village" && !isCastleGuardian(n.def.id) ? this.residentLevel(n) : undefined;
+        const mind = this.will.peek(n.def.id), saying = this.will.saying(n.def.id, now);
         return {
           ...n.def,
           hp: n.maxHp,
           name: n.def.job === "jail_guard" && n.tier > 1 ? `${n.def.name} (Tier ${n.tier})` : n.def.name,
           tier: n.tier,
-          level: npcLevel,
+          level: npcLevel, pose: n.pose,
         attack: n.attackState,
           fightingPlayer: n.enemy === lease.userId,
           x: n.x, z: n.z, health: Math.round(n.health), respawnAt: n.respawnAt, facing: n.facing,
           activity: n.respawnAt
             ? `Returns in ${Math.ceil((n.respawnAt - now) / 1000)}s`
           : n.attackState?.outcome === "pending"
-            ? `${n.def.job === "magician" ? "Casting" : "Using"} ${npcCombatProfile({ ...n.def, tier: n.tier })?.name ?? "skill"}`
-            : n.enemy
-              ? (npcFightsBack(n.def.job) ? "Fighting back" : "Fleeing")
-              : isSleeping
+            ? `${n.def.job === "magician" ? "Casting" : "Using"} ${this.profileOf(n, now)?.name ?? "skill"}`
+            : saying ?? (n.enemy
+              ? (this.fightsBack(n, now) ? "Fighting back" : "Fleeing")
+              : isSleeping || n.pose === "sleeping"
                 ? "Sleeping"
                 : n.def.job === "jail_guard" && n.tier > 1
                   ? `Tier ${n.tier} · ${n.tier} Weapons`
-                  : n.def.title.split(" · ")[1],
+                  : n.activity ?? n.def.title.split(" · ")[1]),
           friend: this.npcFriends.get(lease.userId)?.has(n.def.id) ?? false,
           attackAgreed: this.attacks.get(lease.userId)?.has(n.def.id) ?? false,
+          combatant: (!npcFightsBack(n.def.job) && mind?.combatant) || undefined,
+          criminal: mind?.criminal || undefined,
         };
-      }),
+      }).filter((n) => !this.arena.hasGuest(n.id)), ...(this.host.livingWorld && !state.jailed && p ? this.arena.npcs(lease.userId, now).filter((n) => Math.hypot(n.x - p.x, n.z - p.z) < 70).map((n) => {
+        const mind = this.will.peek(n.id), saying = this.will.saying(n.id, now);
+        return mind ? { ...n, activity: saying ?? n.activity, combatant: mind.combatant || undefined, criminal: mind.criminal || undefined } : n;
+      }) : [])],
     };
   }
   close() { this.jail.close(); }

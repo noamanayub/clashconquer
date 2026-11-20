@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUILDINGS, CAMP_LAYOUT, DISTRICTS, DOORS, groundFloorBox, MAP_COLLIDERS, MOVE, toWorld } from "@clash/shared";
+import { ARENA_BENCHES, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CHAMPIONS_ARENA, DISTRICTS, DOORS, OUTLAW_WARD, WORLD_SHOPS, civicLineOfSight, groundFloorBox, inOutlawWard, MAP_COLLIDERS, MOVE, toWorld } from "@clash/shared";
 import { NEUTRAL_INPUT, WORLD_HZ } from "@clash/shared/motion";
 import { initializePhysics, WorldPhysics } from "./multiplayer/physics.ts";
 
@@ -16,6 +16,36 @@ test("expanded lobby landmarks and buildings fit inside the playable world", () 
   }
   assert.ok(DOORS.length <= 31);
   assert.ok(!DOORS.some((door) => BUILDINGS.find((b) => b.id === door.building)?.template));
+});
+
+test("indexed line of sight agrees with direct collision tests through the expanded lobby", () => {
+  for (const { x, z } of DISTRICTS) {
+    for (const [dx, dz] of [[0, 0], [1, -2], [26, 0], [-19, 23], [260, -220]]) {
+      const a = { x, z }, b = { x: x + dx, z: z + dz };
+      assert.equal(civicLineOfSight(a, b, MAP_COLLIDERS), MAP_COLLIDERS.every((box) => civicLineOfSight(a, b, [box])));
+    }
+  }
+});
+
+test("settled players skip idle collision queries and still jump from the ground", async () => {
+  await initializePhysics();
+  const world = new WorldPhysics();
+  try {
+    world.add("idle", { x: 0, y: 1.1, z: 12 });
+    for (let tick = 0; tick < WORLD_HZ; tick++) {
+      world.move("idle", NEUTRAL_INPUT);
+      world.step();
+    }
+    const actor = world.actors.get("idle")!;
+    assert.equal(actor.motion.grounded, true);
+    const grounded = actor.motion;
+    assert.equal(world.move("idle", NEUTRAL_INPUT), false);
+    assert.equal(actor.motion, grounded, "idle movement did not run the Rapier collision step");
+    assert.equal(world.move("idle", { ...NEUTRAL_INPUT, jump: true }), true);
+    assert.ok(actor.motion.y > grounded.y);
+  } finally {
+    world.close();
+  }
 });
 
 test("ridge tents have walkable entrances and camp benches remain solid", async () => {
@@ -188,5 +218,55 @@ test("players cross both new bridges, enter the arena, and stay grounded in oute
       assert.ok(motion.y > 0.8 && motion.y < 1.5, `${route.id} lost ground at ${motion.y}`);
       world.remove(route.id);
     }
+  } finally { world.close(); }
+});
+
+test("arena aisles are walkable from ground level to the upper spectator seats", async () => {
+  await initializePhysics();
+  const world = new WorldPhysics();
+  try {
+    for (const side of [-1, 1]) {
+      const id = `arena-seats-${side}`;
+      const lastBench = ARENA_BENCHES.find((bench) => Math.sign(bench.x - CHAMPIONS_ARENA.x) === side && bench.top > 4)!;
+      world.add(id, { x: CHAMPIONS_ARENA.x + side * 11.5, y: 1.1, z: CHAMPIONS_ARENA.z + 10.5 });
+      for (let tick = 0; tick < WORLD_HZ * 3; tick++) {
+        world.move(id, { ...NEUTRAL_INPUT, forward: 1, walk: true, yaw: side * Math.PI / 2 });
+        world.step();
+        if (side * (world.actors.get(id)!.motion.x - lastBench.x) >= 0) break;
+      }
+      const motion = world.actors.get(id)!.motion;
+      assert.ok(motion.y >= lastBench.top + 0.88, `${id} stalled at x=${motion.x}, y=${motion.y}`);
+      world.remove(id);
+    }
+  } finally { world.close(); }
+});
+
+test("Blackglass gates, the far graveyard and shop counters are physically reachable", async () => {
+  await initializePhysics();
+  const world = new WorldPhysics();
+  try {
+    const { x, z } = OUTLAW_WARD;
+    world.add("gate", { x, z: z - 46, y: 1.1 });
+    for (let tick = 0; tick < WORLD_HZ * 4; tick++) {
+      world.move("gate", { ...NEUTRAL_INPUT, forward: 1, yaw: 0 });
+      world.step();
+    }
+    const gate = world.actors.get("gate")!.motion;
+    assert.ok(inOutlawWard(gate) && gate.z > z - 34);
+    for (const shop of WORLD_SHOPS) {
+      assert.ok(civicLineOfSight({ x: shop.x, z: shop.z + 1.4 }, shop, world.obstacles), shop.id);
+    }
+    const grave = DISTRICTS.find(({ id }) => id === "winterrest")!;
+    world.add("grave", { x: grave.x, z: grave.z + 16, y: 1.1 });
+    for (let tick = 0; tick < WORLD_HZ * 2; tick++) {
+      world.move("grave", { ...NEUTRAL_INPUT, forward: 1, yaw: Math.PI });
+      world.step();
+    }
+    assert.ok(world.actors.get("grave")!.motion.z < grave.z + 11);
+    const project = BUILD_PROJECTS[0];
+    world.setConstruction({ [project.id]: 3 });
+    assert.ok(world.obstacles.some((box) => box.id.startsWith(project.id)));
+    assert.equal(civicLineOfSight({ x: project.x - 6, z: project.z }, project, world.obstacles), false);
+    assert.equal(civicLineOfSight({ x: project.x, z: project.z + 6 }, project, world.obstacles), true);
   } finally { world.close(); }
 });

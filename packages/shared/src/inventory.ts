@@ -1,4 +1,5 @@
 import { hasWallLineOfSight } from "./buildings.ts";
+import { ARTISAN_GEAR_IDS } from "./gear.ts";
 
 export const BASE_INVENTORY_SLOTS = 10;
 export const INVENTORY_SLOTS = 999; // the Infinity Pack's practically unlimited storage
@@ -27,6 +28,11 @@ export function computeResourceCooldownMs(gatherCount: number): number {
 }
 
 export const ITEM_IDS = [
+  ...ARTISAN_GEAR_IDS,
+  "wheat",
+  "corn",
+  "cabbage",
+  "pumpkin",
   "wood",
   "stone",
   "iron",
@@ -64,7 +70,7 @@ export const ITEM_IDS = [
   "strong_healing_potion", "poison_potion", "fire_potion", "lightning_potion",
 ] as const;
 export type ItemId = (typeof ITEM_IDS)[number];
-export type ItemCategory = "resource" | "weapon" | "armor" | "consumable" | "bag";
+export type ItemCategory = "resource" | "weapon" | "armor" | "consumable" | "bag" | "instrument";
 export type ItemRarity = "common" | "rare" | "epic" | "legendary";
 export const EQUIPMENT_SLOT_NAMES = [
   "weapon",
@@ -99,6 +105,18 @@ export interface ItemDefinition {
 }
 
 export const ITEM_DEFINITIONS: Record<ItemId, ItemDefinition> = {
+  quickstep_knife: { id: "quickstep_knife", name: "Quickstep Knife", category: "weapon", rarity: "common", maxStack: 1, equipmentSlot: "weapon", description: "Rapid close strikes every 0.42 seconds within 2.15 m in world combat.", stats: { attack: 7, defense: 0, healHp: 0 } },
+  reedsteel_glaive: { id: "reedsteel_glaive", name: "Reedsteel Glaive", category: "weapon", rarity: "rare", maxStack: 1, equipmentSlot: "weapon", description: "A focused sweeping thrust reaches 4.6 m in world combat.", stats: { attack: 11, defense: 0, healHp: 0 } },
+  hearthbreaker_maul: { id: "hearthbreaker_maul", name: "Hearthbreaker Maul", category: "weapon", rarity: "rare", maxStack: 1, equipmentSlot: "weapon", description: "A slow, heavy world strike costs a defending shield 60% more stamina to block.", stats: { attack: 17, defense: 0, healHp: 0 } },
+  galeweave_bow: { id: "galeweave_bow", name: "Galeweave Bow", category: "weapon", rarity: "rare", maxStack: 1, equipmentSlot: "weapon", description: "Fires a conjured wind arrow up to 16 m for 10 stamina in world combat. Targets can move out of its path.", stats: { attack: 10, defense: 0, healHp: 0 } },
+  stormglass_scepter: { id: "stormglass_scepter", name: "Stormglass Scepter", category: "weapon", rarity: "epic", maxStack: 1, equipmentSlot: "weapon", element: "lightning", description: "Casts a shock bolt up to 12 m for 16 stamina in world combat. Impact inflicts lingering lightning damage.", stats: { attack: 13, defense: 0, healHp: 0 } },
+  hearthsong_lute: { id: "hearthsong_lute", name: "Hearthsong Lute", category: "instrument", rarity: "common", maxStack: 1, equipmentSlot: "offhand", description: "Play with left click in the world to restore 18 HP to you and mutual friends within 6 m. Shared instrument cooldown of 16 seconds.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  wayfarer_flute: { id: "wayfarer_flute", name: "Wayfarer Flute", category: "instrument", rarity: "rare", maxStack: 1, equipmentSlot: "offhand", description: "Play with left click in the world to restore 24 stamina to you and mutual friends within 6 m. Shared instrument cooldown of 12 seconds.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  ironbeat_drum: { id: "ironbeat_drum", name: "Ironbeat Drum", category: "instrument", rarity: "rare", maxStack: 1, equipmentSlot: "offhand", description: "Play with left click in the world to reduce direct damage by 25% for 6 seconds for you and mutual friends within 6 m. Shared instrument cooldown of 18 seconds.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  wheat: { id: "wheat", name: "Golden Acre Wheat", category: "resource", rarity: "common", maxStack: 30, equipmentSlot: null, description: "Fresh grain sold at the farmstand or Blackglass market.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  corn: { id: "corn", name: "Sweet Corn", category: "resource", rarity: "common", maxStack: 30, equipmentSlot: null, description: "A staple from the Golden Acre crop rows.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  cabbage: { id: "cabbage", name: "Greenvalley Cabbage", category: "resource", rarity: "common", maxStack: 30, equipmentSlot: null, description: "Fresh produce for villagers and market traders.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  pumpkin: { id: "pumpkin", name: "Autumn Pumpkin", category: "resource", rarity: "common", maxStack: 20, equipmentSlot: null, description: "A heavy crop worth more at the farmstand.", stats: { attack: 0, defense: 0, healHp: 0 } },
   fire_stone: { id: "fire_stone", name: "Emberheart Stone", category: "resource", rarity: "legendary", maxStack: 99, equipmentSlot: null, description: "An ancient fire stone found only in a first-claim legendary chest.", stats: { attack: 0, defense: 0, healHp: 0 } },
   lightning_stone: { id: "lightning_stone", name: "Stormglass Stone", category: "resource", rarity: "legendary", maxStack: 99, equipmentSlot: null, description: "A captured lightning crystal from a guarded legendary chest.", stats: { attack: 0, defense: 0, healHp: 0 } },
   venom_stone: { id: "venom_stone", name: "Nightshade Stone", category: "resource", rarity: "legendary", maxStack: 99, equipmentSlot: null, description: "Rare alchemical stone recovered from a legendary cache.", stats: { attack: 0, defense: 0, healHp: 0 } },
@@ -480,6 +498,9 @@ export interface WorldNodeState extends ResourceNodeDef {
 }
 
 export const RESOURCE_NODES: readonly ResourceNodeDef[] = [
+  { id: "node-slatefall-stone", definitionId: "stone", quantity: 4, label: "Slatefall Stone", kind: "stone", x: -110, y: 0.45, z: 273, infinite: true },
+  { id: "node-deepstone-iron", definitionId: "iron", quantity: 3, label: "Deepstone Iron Vein", kind: "iron", x: 187, y: 0.5, z: -157, infinite: true },
+  { id: "node-barkwell-wood", definitionId: "wood", quantity: 4, label: "Barkwell Timber", kind: "wood", x: -102, y: 0.45, z: 63, infinite: true },
   // Infinite tree-log nodes placed beside actual TREES
   {
     id: "node-wood-village",
@@ -786,6 +807,10 @@ export interface PublicEquippedItems {
   pants: ItemId | null;
   back: ItemId | null; // shown on the back: the bag, else one unequipped weapon/shield
 }
+export function sparringEquipment(equipment: PublicEquippedItems): PublicEquippedItems {
+  return { ...equipment, weapon: null, offhand: null, back: equipment.back && ITEM_DEFINITIONS[equipment.back].category === "bag" ? equipment.back : null };
+}
+
 export const EMPTY_EQUIPPED_ITEMS: EquippedItems = {
   weapon: null,
   offhand: null,
@@ -808,6 +833,7 @@ export interface LoadoutStats {
   attack: number;
   defense: number;
 }
+export const SPARRING_STATS: LoadoutStats = { attack: 10, defense: 0 };
 export const DEATH_DROP_EXPIRY_MS = 2 * 24 * 60 * 60 * 1000;
 
 export interface GroundDropView {
@@ -824,6 +850,7 @@ export interface GroundDropView {
 }
 
 export interface InventorySnapshot {
+  shadow?: number;
   containerId: string;
   scope: InventoryScope;
   scopeId: string;
@@ -918,6 +945,14 @@ export interface CraftingRecipe {
 }
 
 export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
+  { id: "craft-quickstep-knife", name: "Quickstep Knife", outputId: "quickstep_knife", outputQuantity: 1, pattern: ["I", "I", "W"], legend: { I: "iron", W: "wood" } },
+  { id: "craft-reedsteel-glaive", name: "Reedsteel Glaive", outputId: "reedsteel_glaive", outputQuantity: 1, pattern: ["II", "I ", "W ", "W "], legend: { I: "iron", W: "wood" } },
+  { id: "craft-hearthbreaker-maul", name: "Hearthbreaker Maul", outputId: "hearthbreaker_maul", outputQuantity: 1, pattern: ["SSS", " I ", " I ", " W "], legend: { I: "iron", W: "wood", S: "stone" } },
+  { id: "craft-galeweave-bow", name: "Galeweave Bow", outputId: "galeweave_bow", outputQuantity: 1, pattern: [" WG", "W H", "W H", " W "], legend: { W: "wood", H: "wheat", G: "rare_gem" } },
+  { id: "craft-stormglass-scepter", name: "Stormglass Scepter", outputId: "stormglass_scepter", outputQuantity: 1, pattern: [" L ", "WGW", " W "], legend: { L: "lightning_stone", W: "wood", G: "rare_gem" } },
+  { id: "craft-hearthsong-lute", name: "Hearthsong Lute", outputId: "hearthsong_lute", outputQuantity: 1, pattern: [" W ", " H ", "WHW", " W "], legend: { W: "wood", H: "wheat" } },
+  { id: "craft-wayfarer-flute", name: "Wayfarer Flute", outputId: "wayfarer_flute", outputQuantity: 1, pattern: ["W", "H", "G", "W"], legend: { W: "wood", H: "wheat", G: "rare_gem" } },
+  { id: "craft-ironbeat-drum", name: "Ironbeat Drum", outputId: "ironbeat_drum", outputQuantity: 1, pattern: ["WIW", " S ", "IW "], legend: { W: "wood", I: "iron", S: "stone" } },
   { id: "craft-fire-sword", name: "Emberbrand Sword", outputId: "fire_sword", outputQuantity: 1, pattern: ["F", "I", "W"], legend: { F: "fire_stone", I: "iron", W: "wood" } },
   { id: "craft-lightning-sword", name: "Stormcaller Sword", outputId: "lightning_sword", outputQuantity: 1, pattern: ["L", "I", "W"], legend: { L: "lightning_stone", I: "iron", W: "wood" } },
   { id: "craft-fire-shield", name: "Emberguard Shield", outputId: "fire_shield", outputQuantity: 1, pattern: ["IFI", "III"], legend: { F: "fire_stone", I: "iron" } },

@@ -10,6 +10,7 @@ import {
   POTION_COOLDOWN_MS,
   PROTOCOL_VERSION,
   SPAWN,
+  SPARRING_STATS,
   applyPenaltyToStats,
   canGatherNode,
   civicCommandSchema,
@@ -40,6 +41,8 @@ import {
   type LobbySnapshot,
   type PrivateRoomConfig,
   type WorldSnapshot,
+  type PublicPlayer,
+  type PublicWorldMotion,
 } from "@clash/shared/multiplayer";
 import type { Lease, MultiplayerService } from "./service.js";
 import { WorldPhysics } from "./physics.js";
@@ -54,6 +57,7 @@ import {
 } from "./node-state.js";
 import { HttpError } from "../http-error.js";
 import { CivicController, civicState } from "./civic.js";
+import { readSettlementSave } from "./settlement.js";
 
 interface CreateOptions {
   service: MultiplayerService;
@@ -248,6 +252,50 @@ export class PublicWorldRoom extends SessionRoom {
   readonly nodes: Map<string, LiveNodeState> = createLiveNodes();
   private groundDrops = new Map<string, GroundDropView>();
   private saving = false;
+  private progressReady: Promise<void> | null = null;
+  private savingProgress: Promise<void> | null = null;
+  private progressDirty = false;
+  private lastSnapshotAt = 0;
+  private snapshotPhase = 0;
+  private nextMotionPhase = 0;
+  private readonly motionSubscribers = new Map<string, {
+    phase: number; revision?: string; zone?: "village" | "jail"; residentIds?: string[]; inventoryRevision?: number;
+  }>();
+
+  private loadProgress() {
+    return this.progressReady ??= Promise.all([
+      this.service.prisma.publicWorldProgress.findUnique({ where: { shard: this.shardNumber } }),
+      this.civic!.openEconomy(),
+    ]).then(([row]) => {
+      if (!row) return;
+      const progress = readSettlementSave(row.state);
+      if (!progress) throw new Error("Public world progress has an unsupported save format.");
+      this.civic!.loadProgress(progress);
+    }).catch((error: unknown) => {
+      this.progressReady = null;
+      throw error;
+    });
+  }
+
+  private async saveProgress() {
+    if (!this.progressReady) return;
+    await this.progressReady;
+    if (this.savingProgress) await this.savingProgress.catch(() => {});
+    if (this.civic!.takeProgressChanged()) this.progressDirty = true;
+    if (!this.progressDirty || this.savingProgress) return;
+    const state = this.civic!.saveProgress();
+    if (!state.epoch) return;
+    this.progressDirty = false;
+    this.savingProgress = this.service.prisma.publicWorldProgress.upsert({
+      where: { shard: this.shardNumber },
+      create: { shard: this.shardNumber, state },
+      update: { state },
+    }).then(() => {}).catch((error: unknown) => {
+      this.progressDirty = true;
+      throw error;
+    }).finally(() => { this.savingProgress = null; });
+    await this.savingProgress;
+  }
 
   private async loadGroundDrops() {
     const now = new Date();
@@ -348,13 +396,24 @@ export class PublicWorldRoom extends SessionRoom {
     this.shardNumber = options.shardNumber ?? 1;
     this.physics = new WorldPhysics();
     this.civic = new CivicController({
-      members: this.members, physics: () => this.physics, eligible: () => true,
+      members: this.members, physics: () => this.physics, eligible: () => true, livingWorld: true, worldShard: this.shardNumber,
       challenge: (lease, targetId) => this.duels.startCivicDuel(lease, targetId),
       onPlayerDeathDrop: (lease, x, y, z, zone) =>
         this.spawnDeathDrops(lease, x, y, z, zone),
     }, this.service);
+    this.onMessage("net.public-motion", (client, value: unknown) => {
+      const lease = typeof value === "string" ? this.valid(client, value) : null;
+      if (lease && !this.motionSubscribers.has(lease.userId)) {
+        this.motionSubscribers.set(lease.userId, { phase: this.nextMotionPhase++ % 4 });
+      }
+    });
     void this.loadGroundDrops().catch(() => {});
     this.duels = new DuelCoordinator(this.service, this.roomId, {
+      canStartNewDuel: (a, b) => {
+        if (this.civic!.arena.isEngaged(a.userId) || this.civic!.arena.isEngaged(b.userId)) {
+          throw new HttpError(409, "SPAR_ACTIVE", "This fighter is already booked at Champions’ Arena.");
+        }
+      },
       getMember: (userId) => this.members.get(userId),
       getWorldPosition: (userId) => {
         const motion = this.civic!.physics(userId).actors.get(userId)?.motion;
@@ -382,7 +441,6 @@ export class PublicWorldRoom extends SessionRoom {
     this.onMessage("world.input", (client, payload: unknown) => {
       const parsed = worldInputSchema.safeParse(payload);
       if (!parsed.success) {
-        console.warn("Invalid world input validation error (survival room):", parsed.error.issues, payload);
         client.send("command.error", {
           code: "INVALID_INPUT",
           message: "Invalid world input.",
@@ -424,6 +482,7 @@ export class PublicWorldRoom extends SessionRoom {
         return;
       }
       if (civicState(lease).jailed || this.members.get(parsed.data.targetUserId)?.civic?.jailed) return;
+      if (this.civic!.arena.isEngaged(lease.userId) || this.civic!.arena.isEngaged(parsed.data.targetUserId)) return;
       // Launching a challenge ends post-duel return immunity (D16)
       lease.returnImmuneUntil = null;
       void this.duels
@@ -735,6 +794,7 @@ export class PublicWorldRoom extends SessionRoom {
         return;
       }
       this.enqueueMutation(lease, client, parsed.data.requestId, async () => {
+        if (this.civic!.arena.includes(lease.userId)) throw new HttpError(409, "SPAR_RULES", "Equipment is stowed for this bout.");
         const result = await this.service.inventory.setEquipment({
           userId: lease.userId,
           requestId: parsed.data.requestId,
@@ -855,6 +915,7 @@ export class PublicWorldRoom extends SessionRoom {
         return;
       }
       this.enqueueMutation(lease, client, parsed.data.requestId, async () => {
+        if (this.civic!.arena.includes(lease.userId)) throw new HttpError(409, "SPAR_RULES", "Potions are stowed for this bout.");
         const existingOp =
           await this.service.prisma.inventoryOperation.findUnique({
             where: {
@@ -1036,10 +1097,15 @@ export class PublicWorldRoom extends SessionRoom {
     this.clock.setInterval(() => {
       void this.duels.reconcilePending().catch(() => {});
     }, 2000);
-    this.clock.setInterval(() => {
+    const checkpoint = () => {
       void this.checkpoint().catch(() => {});
+      void this.saveProgress().catch(() => {});
       void this.pruneExpiredGroundDrops().catch(() => {});
-    }, 10000);
+    };
+    this.clock.setTimeout(() => {
+      checkpoint();
+      this.clock.setInterval(checkpoint, 10000);
+    }, 1 + (this.shardNumber * 997) % 10000);
   }
 
   private enqueueMutation(
@@ -1112,6 +1178,7 @@ export class PublicWorldRoom extends SessionRoom {
   }
 
   protected async memberAdded(lease: Lease) {
+    await this.loadProgress();
     const position = await this.service.loadPosition(
       lease,
       this.members.size - 1,
@@ -1166,12 +1233,19 @@ export class PublicWorldRoom extends SessionRoom {
     }
   }
   protected override memberDropped(lease?: Lease) {
-    if (lease) this.duels.handleMemberDropped(lease);
+    if (lease) {
+      this.civic!.arena.leave(lease, Date.now());
+      this.duels.handleMemberDropped(lease);
+    }
   }
   protected override memberReconnected(lease: Lease) {
+    const stream = this.motionSubscribers.get(lease.userId);
+    if (stream) stream.revision = undefined;
     this.duels.handleMemberReconnected(lease);
   }
   protected async memberRemoved(lease: Lease) {
+    this.motionSubscribers.delete(lease.userId);
+    this.civic!.arena.leave(lease, Date.now());
     await this.duels.handleExplicitLeave(lease);
     const actor = this.civic!.physics(lease.userId).actors.get(lease.userId);
     try {
@@ -1228,16 +1302,32 @@ export class PublicWorldRoom extends SessionRoom {
   sendSnapshots() {
     if (!this.physics || this.members.size === 0) return;
     const now = Date.now();
-    const worldPeers: { lease: Lease; motion: NonNullable<ReturnType<WorldPhysics["actors"]["get"]>>["motion"] }[] = [];
+    // Command handlers also request snapshots. Let the periodic tick deliver the newest
+    // state if an update just went out rather than broadcasting once per command.
+    if (now - this.lastSnapshotAt < 40) return;
+    this.lastSnapshotAt = now;
+    this.snapshotPhase = (this.snapshotPhase + 1) % 4;
+    const civic = this.civic!;
+    const worldPeers: { zone: "village" | "jail"; player: PublicPlayer }[] = [];
     for (const peer of this.members.values()) {
       if (peer.locationState !== "WORLD") continue;
-      const m = this.civic!.physics(peer.userId).actors.get(peer.userId)?.motion;
-      if (m) worldPeers.push({ lease: peer, motion: m });
+      const m = civic.physics(peer.userId).actors.get(peer.userId)?.motion;
+      if (!m) continue;
+      const vitals = civic.visibleVitals(peer), state = civicState(peer);
+      worldPeers.push({ zone: civic.zone(peer), player: {
+        id: peer.userId, username: peer.username, appearance: peer.appearance, connected: peer.connected,
+        x: m.x, y: m.y, z: m.z, facing: m.facing, animation: m.animation,
+        hp: vitals.hp, maxHp: vitals.maxHp, equipment: civic.visibleEquipment(peer), inDuel: false,
+        wantedStars: state.concealedUntil > now ? 0 : state.stars,
+      } });
     }
     for (const owner of this.members.values()) {
-      if (!owner.connected || owner.revoked) continue;
-      if (owner.locationState === "ARENA") continue;
-      const actorMotion = this.civic!.physics(owner.userId).actors.get(owner.userId)?.motion;
+      const client = owner.client as (Client & { ref?: { bufferedAmount?: number } }) | undefined;
+      if (!client || !owner.connected || owner.revoked || owner.locationState === "ARENA") continue;
+      // Movement and snapshots are replaceable. Avoid filling a slow socket with stale frames.
+      if ((client.ref?.bufferedAmount ?? 0) > 64 * 1024) continue;
+      const zone = civic.zone(owner);
+      const actorMotion = civic.physics(owner.userId).actors.get(owner.userId)?.motion;
       const activeDuel = owner.duelId
         ? this.duels.duels.get(owner.duelId)
         : undefined;
@@ -1251,29 +1341,32 @@ export class PublicWorldRoom extends SessionRoom {
             }
           : null);
       if (!self) continue;
-      const players = [];
-      for (const { lease: peer, motion: m } of worldPeers) {
-        if (this.civic!.zone(peer) !== this.civic!.zone(owner) || Math.hypot(m.x - self.x, m.z - self.z) > VIEW_DISTANCE) continue;
-        players.push({
-          id: peer.userId,
-          username: peer.username,
-          appearance: peer.appearance,
-          connected: peer.connected,
-          x: m.x,
-          y: m.y,
-          z: m.z,
-          facing: m.facing,
-          animation: m.animation,
-          hp: peer.vitals.hp,
-          maxHp: peer.vitals.maxHp,
-          equipment: peer.inventory.publicEquipment,
-          inDuel: false,
-          wantedStars: civicState(peer).concealedUntil > now ? 0 : civicState(peer).stars,
-        });
+      const players = worldPeers.filter((entry) =>
+        entry.zone === zone && (entry.player.x - self.x) ** 2 + (entry.player.z - self.z) ** 2 <= VIEW_DISTANCE ** 2,
+      ).map((entry) => entry.player);
+      const stream = this.motionSubscribers.get(owner.userId);
+      // Distribute full snapshots evenly across frames, even when the room is busy.
+      if (stream && owner.locationState === "WORLD" && stream.revision === owner.generation &&
+          stream.zone === zone && stream.inventoryRevision === owner.inventory.revision && stream.phase !== this.snapshotPhase) {
+        const residents: PublicWorldMotion["residents"] = [];
+        for (const id of stream.residentIds ?? []) {
+          // Arena guests use their separate state machine and are refreshed in full updates.
+          if (civic.arena.hasGuest(id)) continue;
+          const npc = civic.residents.get(id);
+          if (npc) residents.push([id, npc.x, npc.z, npc.facing]);
+        }
+        const movement: PublicWorldMotion = {
+          locationRevision: owner.generation, serverTick: this.serverTick, serverTime: now, self,
+          lastProcessedInputSeq: owner.lastInputSeq, residents,
+          players: players.map((p) => [p.id, p.x, p.y, p.z, p.facing, p.animation]),
+        };
+        client.send("world.motion", movement);
+        continue;
       }
+      const civicSnapshot = civic.snapshot(owner, now);
       const snapshot: WorldSnapshot = {
         kind: "world",
-        civic: this.civic!.snapshot(owner, now),
+        civic: civicSnapshot,
         protocolVersion: PROTOCOL_VERSION,
         roomId: this.roomId,
         serverTick: this.serverTick,
@@ -1283,13 +1376,14 @@ export class PublicWorldRoom extends SessionRoom {
         userId: owner.userId,
         self,
         vitals: {
-          ...owner.vitals,
+          ...this.civic!.visibleVitals(owner),
           stamina: self.stamina,
         },
         inventory: {
           ...owner.inventory,
+          publicEquipment: this.civic!.visibleEquipment(owner),
           stats: applyPenaltyToStats(
-            owner.inventory.stats,
+            this.civic!.arena.includes(owner.userId) ? SPARRING_STATS : owner.inventory.stats,
             owner.penaltyUntil,
             now,
           ),
@@ -1319,7 +1413,12 @@ export class PublicWorldRoom extends SessionRoom {
             ? owner.returnImmuneUntil
             : null,
       };
-      owner.client?.send("snapshot", snapshot);
+      client.send("snapshot", snapshot);
+      if (stream) {
+        stream.revision = owner.generation; stream.zone = zone;
+        stream.residentIds = civicSnapshot.npcs.map((npc) => npc.id);
+        stream.inventoryRevision = owner.inventory.revision;
+      }
     }
   }
   private async checkpoint() {
@@ -1328,27 +1427,30 @@ export class PublicWorldRoom extends SessionRoom {
     try {
       const updates: Promise<void>[] = [];
       for (const l of this.members.values()) {
+        if (this.civic!.arena.includes(l.userId)) continue;
         const m = this.civic!.physics(l.userId).actors.get(l.userId)?.motion;
         if (!m) continue;
-        const key = `${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)},${l.vitals.hp},${Math.round(m.stamina)},${l.vitals.energy},${l.inventory.revision}`;
-        if (l.lastSavedKey === key + JSON.stringify(l.civic)) continue;
-        l.lastSavedKey = key + JSON.stringify(l.civic);
+        const key = `${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)},${l.vitals.hp},${Math.round(m.stamina)},${l.vitals.energy},${l.inventory.revision}${JSON.stringify(l.civic)}`;
+        if (l.lastSavedKey === key) continue;
         updates.push(
           this.service.savePosition(
             l,
             { ...m },
             { ...l.vitals, stamina: m.stamina },
-          ),
+          ).then(() => { l.lastSavedKey = key; }),
         );
       }
-      if (updates.length > 0) await Promise.all(updates);
+      await Promise.allSettled(updates);
     } finally {
       this.saving = false;
     }
   }
   protected async disposeMode() {
-    await this.checkpoint();
-    this.physics.close();
+    try {
+      await Promise.all([this.checkpoint(), this.saveProgress().catch(() => {})]);
+    } finally {
+      this.physics.close();
+    }
   }
 }
 export class LobbyRoom extends SessionRoom {
@@ -1359,6 +1461,9 @@ export class LobbyRoom extends SessionRoom {
   revision = 0;
   survival!: SurvivalMatchController;
   private queue: Promise<void> = Promise.resolve();
+  private lobbySnapshotKey = "";
+  private lobbyHeartbeatAt = 0;
+  private readonly lobbySnapshotRecipients = new Set<string>();
 
   protected initializeMode(options: CreateOptions) {
     if (!options.config || !options.code || !options.ownerId)
@@ -1531,7 +1636,6 @@ export class LobbyRoom extends SessionRoom {
     this.onMessage("world.input", (client, payload: unknown) => {
       const parsed = worldInputSchema.safeParse(payload);
       if (!parsed.success) {
-        console.warn("Invalid world input validation error (survival room):", parsed.error.issues, payload);
         client.send("command.error", {
           code: "INVALID_INPUT",
           message: "Invalid world input.",
@@ -1889,6 +1993,7 @@ export class LobbyRoom extends SessionRoom {
     await this.survival.handleMemberAdded(lease);
   }
   protected async memberRemoved(lease: Lease) {
+    this.lobbySnapshotRecipients.delete(lease.userId);
     await this.survival.handleMemberRemoved(lease);
   }
   protected override memberDropped(lease?: Lease) {
@@ -1904,6 +2009,7 @@ export class LobbyRoom extends SessionRoom {
     }
   }
   protected override memberReconnected(lease: Lease) {
+    this.lobbySnapshotRecipients.delete(lease.userId);
     this.survival.handleMemberReconnected(lease);
   }
   protected override async disposeMode() {
@@ -1915,6 +2021,7 @@ export class LobbyRoom extends SessionRoom {
       this.survival.status === "ACTIVE" ||
       this.survival.status === "SETTLING"
     ) {
+      this.lobbySnapshotRecipients.clear();
       this.survival.sendSurvivalSnapshots();
       return;
     }
@@ -1924,40 +2031,42 @@ export class LobbyRoom extends SessionRoom {
     ) {
       this.survival.sendSurvivalSnapshots();
     }
-    const startAvailable = this.survival.canStartFromLobby();
+    const common = {
+      ownerId: this.ownerId,
+      revision: this.revision,
+      config: this.survival.frozenConfig ?? this.config,
+      startAvailable: this.survival.canStartFromLobby(),
+      matchStatus: this.survival.status,
+      matchId: this.survival.matchId,
+      countdownEndsAt: this.survival.countdownEndsAt,
+      matchResult: this.survival.matchResult,
+      members: [...this.members.values()].filter((l) => !l.revoked).map((l) => ({
+        id: l.userId, username: l.username, appearance: l.appearance, connected: l.connected,
+        ready: l.ready, joinedAt: l.joinedAt, role: this.survival.participants.get(l.userId)?.role,
+      })),
+    };
+    const key = JSON.stringify(common);
+    const now = Date.now();
+    if (key !== this.lobbySnapshotKey || now >= this.lobbyHeartbeatAt) {
+      this.lobbySnapshotKey = key;
+      this.lobbyHeartbeatAt = now + 2000;
+      this.lobbySnapshotRecipients.clear();
+    }
     for (const lease of this.members.values()) {
-      if (!lease.connected || lease.revoked) continue;
+      if (!lease.connected || lease.revoked || !lease.client || this.lobbySnapshotRecipients.has(lease.userId)) continue;
       const p = this.survival.participants.get(lease.userId);
+      if (this.survival.status !== "LOBBY" && this.survival.status !== "COUNTDOWN" && p) continue;
       const snapshot: LobbySnapshot = {
+        ...common,
         kind: "lobby",
         protocolVersion: PROTOCOL_VERSION,
         roomId: this.roomId,
         locationRevision: lease.generation,
         userId: lease.userId,
-        ownerId: this.ownerId,
-        revision: this.revision,
-        config: { ...(this.survival.frozenConfig ?? this.config) },
         inviteCode: this.code,
-        startAvailable,
-        matchStatus: this.survival.status,
-        matchId: this.survival.matchId,
-        countdownEndsAt: this.survival.countdownEndsAt,
-        matchResult: this.survival.matchResult,
-        members: [...this.members.values()]
-          .filter((l) => !l.revoked)
-          .map((l) => ({
-            id: l.userId,
-            username: l.username,
-            appearance: l.appearance,
-            connected: l.connected,
-            ready: l.ready,
-            joinedAt: l.joinedAt,
-            role: this.survival.participants.get(l.userId)?.role,
-          })),
       };
-      if (this.survival.status === "LOBBY" || this.survival.status === "COUNTDOWN" || !p) {
-        lease.client?.send("snapshot", snapshot);
-      }
+      lease.client.send("snapshot", snapshot);
+      this.lobbySnapshotRecipients.add(lease.userId);
     }
   }
 }

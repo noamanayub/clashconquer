@@ -5,6 +5,7 @@ import {
   INVENTORY_SLOTS,
   ITEM_DEFINITIONS,
   NPC_TRADE_COOLDOWN_MS,
+  SHADOW_ALLOWANCE, SHOP_STOCK_LIMIT, WORLD_SHOPS,
   canEquipInSlot,
   deriveLoadoutStats,
   loadoutVitalLimits,
@@ -22,6 +23,8 @@ import {
 import { HttpError } from "../http-error.js";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
+export type StockChange = { shopId: string; itemId: ItemId; delta: number; minimum?: number };
+export type StockRow = { shopId: string; itemId: string; quantity: number; revision: number };
 
 function assertScope(scope: InventoryScope, scopeId: string) {
   if (scope === "PUBLIC" && scopeId !== "public")
@@ -68,19 +71,52 @@ export class InventoryService {
     });
     return last ? last.createdAt.getTime() + NPC_TRADE_COOLDOWN_MS : 0;
   }
+  async openMarket(shard: number) {
+    await this.prisma.marketStock.createMany({
+      data: WORLD_SHOPS.flatMap((shop) => shop.offers.map((offer) => ({ shard, shopId: shop.id, itemId: offer.item, quantity: offer.openingStock }))),
+      skipDuplicates: true,
+    });
+    return this.prisma.marketStock.findMany({ where: { shard } });
+  }
+
+  private async changeStock(tx: TxClient, shard: number, change: StockChange) {
+    const { shopId, itemId, delta, minimum = 0 } = change;
+    const row = await tx.marketStock.updateManyAndReturn({
+      where: { shard, shopId, itemId, quantity: { gte: Math.max(0, minimum - delta), lte: Math.min(SHOP_STOCK_LIMIT, SHOP_STOCK_LIMIT - delta) } },
+      data: { quantity: { increment: delta }, revision: { increment: 1 } },
+    });
+    if (!row[0]) throw new HttpError(409, "STOCK_CHANGED", delta < 0 ? "This item is out of stock." : "The shop has no room for more of this item.");
+    return row[0];
+  }
+
+  async supplyMarket(shard: number, changes: readonly StockChange[]): Promise<StockRow[] | null> {
+    try {
+      return await this.runSerializable(async (tx) => {
+        const rows = [];
+        for (const change of changes) rows.push(await this.changeStock(tx, shard, change));
+        return rows;
+      });
+    } catch (error) {
+      if (error instanceof HttpError && error.code === "STOCK_CHANGED") return null;
+      throw error;
+    }
+  }
+
   async civicExchange(params: {
     userId: string; scope: InventoryScope; scopeId: string; requestId: string;
     npcId: string; expectedRevision: number; item: ItemId; quantity: number;
     reward: ItemId; rewardQuantity: number; now: number; cooldownMs: number;
     claimId?: string;
+    market?: { shard: number; buy: boolean; price: number };
   }) {
     return this.runSerializable(async (tx) => {
       const existing = await tx.inventoryOperation.findUnique({ where: {
         userId_scopeId_requestId: { userId: params.userId, scopeId: params.scopeId, requestId: params.requestId },
       } });
       if (existing) return { snapshot: await this.loadSnapshotTx(tx, params.userId, params.scope, params.scopeId), replayed: true };
-      const operation = params.claimId ? `civic.loot.${params.claimId}` : `civic.job.${params.npcId}`;
-      const recent = await tx.inventoryOperation.findFirst({ where: {
+      const market = params.market;
+      const operation = market ? `market.${market.buy ? "buy" : "sell"}.${params.npcId}` : params.claimId ? `civic.loot.${params.claimId}` : `civic.job.${params.npcId}`;
+      const recent = market ? null : await tx.inventoryOperation.findFirst({ where: {
         userId: params.userId, operation,
         ...(params.claimId ? {} : { createdAt: { gte: new Date(params.now - Math.max(params.cooldownMs, NPC_TRADE_COOLDOWN_MS)) } }),
       } });
@@ -89,12 +125,18 @@ export class InventoryService {
       const container = await this.ensureContainerTx(tx, params.userId, params.scope, params.scopeId);
       if (container.locked || container.revision !== params.expectedRevision)
         throw new HttpError(409, "INVENTORY_CHANGED", "Your inventory changed. Try again.");
+      const shadowChange = market ? market.price * (market.buy ? -1 : 1) : 0;
+      if (container.shadow + shadowChange < 0) throw new HttpError(409, "INSUFFICIENT_SHADOW", `You need ${market!.price} Shadow.`);
+      const stock = market ? await this.changeStock(tx, market.shard, {
+        shopId: params.npcId, itemId: market.buy ? params.reward : params.item,
+        delta: market.buy ? -params.rewardQuantity : params.quantity,
+      }) : undefined;
       const snapshot = this.formatSnapshot(container);
       const equipped = new Set(container.equipment.map((e) => e.itemStackId));
       const stacks = container.stacks.map((s) => ({ ...s }));
       let needed = params.quantity;
       for (const stack of stacks) {
-        if (stack.definitionId !== params.item || equipped.has(stack.id)) continue;
+        if (stack.definitionId !== params.item || equipped.has(stack.id) || (market && (stack.upgradeLevel ?? 1) > 1)) continue;
         const take = Math.min(needed, stack.quantity);
         stack.quantity -= take; needed -= take;
       }
@@ -120,13 +162,13 @@ export class InventoryService {
         remaining -= add;
       }
       if (remaining) throw new HttpError(409, "BAG_FULL", "Make room for the trade reward first.");
-      await tx.inventoryContainer.update({ where: { id: container.id }, data: { revision: { increment: 1 } } });
+      await tx.inventoryContainer.update({ where: { id: container.id }, data: { revision: { increment: 1 }, ...(market ? { shadow: { increment: shadowChange } } : {}) } });
       await tx.inventoryOperation.create({ data: {
         userId: params.userId, scope: params.scope, scopeId: params.scopeId, requestId: params.requestId,
         operation, resultingRevision: container.revision + 1,
         outcome: { npcId: params.npcId, completedAt: params.now },
       } });
-      return { snapshot: await this.loadSnapshotTx(tx, params.userId, params.scope, params.scopeId), replayed: false };
+      return { snapshot: await this.loadSnapshotTx(tx, params.userId, params.scope, params.scopeId), replayed: false, stock };
     });
   }
   private seeded = false;
@@ -167,6 +209,7 @@ export class InventoryService {
     scopeId: string;
     revision: number;
     locked: boolean;
+    shadow?: number;
     stacks: { id: string; slot: number; definitionId: string; quantity: number; upgradeLevel?: number }[];
     equipment: { slot: string; itemStackId: string }[];
   }): InventorySnapshot {
@@ -210,6 +253,7 @@ export class InventoryService {
       revision: container.revision,
       capacity,
       locked: container.locked,
+      ...(container.scope === "PUBLIC" ? { shadow: container.shadow ?? 0 } : {}),
       items,
       equipment,
       publicEquipment,
@@ -234,6 +278,7 @@ export class InventoryService {
         scopeId,
         revision: 0,
         locked: false,
+        shadow: scope === "PUBLIC" ? SHADOW_ALLOWANCE : 0,
       },
       update: {},
       include: {
@@ -285,18 +330,8 @@ export class InventoryService {
     scope: InventoryScope = "PUBLIC",
     scopeId = "public",
   ): Promise<InventorySnapshot> {
-    assertScope(scope, scopeId);
     await this.ensureCatalog();
-    const container = await this.prisma.inventoryContainer.upsert({
-      where: { userId_scope_scopeId: { userId, scope, scopeId } },
-      create: { userId, scope, scopeId, revision: 0, locked: false },
-      update: {},
-      include: {
-        stacks: { orderBy: { slot: "asc" } },
-        equipment: true,
-      },
-    });
-    return this.formatSnapshot(container);
+    return this.loadSnapshotTx(this.prisma, userId, scope, scopeId);
   }
 
   /**

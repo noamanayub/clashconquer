@@ -127,6 +127,7 @@ export class DuelCoordinator {
   readonly duels = new Map<string, ActiveDuelSession>();
   private queue: Promise<void> = Promise.resolve();
   private seededMoves = false;
+  private reconciling = false;
   prepareTimeoutMs = PREPARE_DEADLINE_MS;
   arenaReconnectSeconds = ARENA_RECONNECT_SECONDS;
   /** Test hook to simulate transient DB write failure during result persistence */
@@ -1362,6 +1363,17 @@ export class DuelCoordinator {
 
   /** Reconciliation worker for pending outcomes or interrupted transfers */
   async reconcilePending() {
+    // A newly created room has a unique ID. Without live duels there are no
+    // unapplied outcomes owned by this room, so idle lobbies need no SQL polls.
+    if (this.reconciling || ![...this.duels.values()].some((duel) => duel.state === "RESULT_PENDING")) return;
+    this.reconciling = true;
+    try {
+      await this.reconcileOutcomes();
+    } finally {
+      this.reconciling = false;
+    }
+  }
+  private async reconcileOutcomes() {
     for (const duel of [...this.duels.values()]) {
       if (duel.state === "RESULT_PENDING" && !duel.finalizing) {
         await this.finalizeDuel(duel);

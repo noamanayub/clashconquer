@@ -30,6 +30,7 @@ import type {
   LocationChangedEvent,
   MatchResultEvent,
   PublicPlayer,
+  PublicWorldMotion,
   RoomSnapshot,
   SpectatorProjection,
   SurvivalState,
@@ -112,6 +113,8 @@ export class RealmConnection {
   );
   room: Room<unknown, unknown> | null = null;
   latest: WorldSnapshot | null = null;
+  private npcs = new Map<string, NonNullable<WorldSnapshot["civic"]>["npcs"][number]>();
+  npcById(id: string) { return this.npcs.get(id); }
   frames: RemoteFrame[] = [];
   nextInputSeq = 1;
   nextArenaInputSeq = 1;
@@ -119,6 +122,8 @@ export class RealmConnection {
   private active = true;
   private timer?: ReturnType<typeof setInterval>;
   private fingerprint = "";
+  private nodeSignature = "";
+  private publicMotionRequested = false;
   private epoch = "";
   private readySentForDuelId = "";
   private view: ConnectionView = {
@@ -253,6 +258,7 @@ export class RealmConnection {
         return;
       }
       this.room = room;
+      this.publicMotionRequested = false;
       room.reconnection.maxRetries = 20;
       room.reconnection.minDelay = 250;
       room.reconnection.maxDelay = 1500;
@@ -260,6 +266,7 @@ export class RealmConnection {
       room.reconnection.maxEnqueuedMessages = 0;
       this.store();
       room.onMessage("snapshot", (value: RoomSnapshot) => this.receive(value));
+      room.onMessage("world.motion", (value: PublicWorldMotion) => this.receiveWorldMotion(value));
       room.onMessage("net.pong", (sent: number) => {
         if (typeof sent === "number")
           this.update({
@@ -429,6 +436,37 @@ export class RealmConnection {
         });
     }
   }
+  private receiveWorldMotion(movement: PublicWorldMotion) {
+    const previous = this.latest;
+    if (!this.active || !previous || this.view.status !== "connected" || this.view.locationState !== "WORLD" ||
+        movement.locationRevision !== this.epoch || movement.locationRevision !== previous.locationRevision ||
+        movement.serverTime <= previous.serverTime) return;
+    const peers = new Map(previous.players.map((player) => [player.id, player]));
+    const players: PublicPlayer[] = [];
+    for (const [id, x, y, z, facing, animation] of movement.players) {
+      const player = peers.get(id);
+      if (player) players.push({ ...player, x, y, z, facing, animation });
+    }
+    const currentResidents = new Map(movement.residents.map(([id, x, z, facing]) => [id, { x, z, facing }]));
+    const civic = previous.civic && {
+      ...previous.civic,
+      npcs: previous.civic.npcs.map((npc) => {
+        const pose = currentResidents.get(npc.id);
+        return pose ? { ...npc, ...pose } : npc;
+      }),
+    };
+    this.recordWorldFrame({
+      ...previous, civic, players, self: movement.self, serverTime: movement.serverTime,
+      serverTick: movement.serverTick, lastProcessedInputSeq: movement.lastProcessedInputSeq,
+    });
+  }
+  private recordWorldFrame(snapshot: WorldSnapshot) {
+    this.latest = snapshot;
+    this.npcs.clear();
+    for (const npc of snapshot.civic?.npcs ?? []) this.npcs.set(npc.id, npc);
+    this.frames.push({ receivedAt: performance.now(), snapshot });
+    if (this.frames.length > 8) this.frames.shift();
+  }
   private receive(snapshot: RoomSnapshot) {
     if (
       !this.active ||
@@ -445,23 +483,25 @@ export class RealmConnection {
       return;
     }
     if (snapshot.kind === "world") {
+      if (this.mode === "public" && !this.publicMotionRequested) {
+        this.publicMotionRequested = true;
+        this.room?.send("net.public-motion", snapshot.locationRevision);
+      }
       if (this.epoch !== snapshot.locationRevision || this.latest?.civic?.zone !== snapshot.civic?.zone) {
         this.epoch = snapshot.locationRevision;
         this.frames = [];
         this.nextInputSeq = snapshot.lastProcessedInputSeq + 1;
       }
-      this.latest = snapshot;
-      this.frames.push({ receivedAt: performance.now(), snapshot });
-      if (this.frames.length > 8) this.frames.shift();
+      this.recordWorldFrame(snapshot);
       const playerSig = snapshot.players
         .map(
           (p) =>
             `${p.id}:${p.connected}:${p.appearance.cape}:${p.appearance.hair}:${p.appearance.skin}:${p.hp}:${p.wantedStars ?? 0}:${p.equipment?.weapon ?? ""}:${p.equipment?.offhand ?? ""}:${p.equipment?.chest ?? ""}`,
         )
         .join("|");
-      const nodeSig = (snapshot.nodes ?? [])
-        .map((n) => `${n.id}:${n.available ? 1 : 0}`)
-        .join("|");
+      const nodeSig = JSON.stringify(snapshot.nodes);
+      const nodes = nodeSig === this.nodeSignature ? this.view.nodes : snapshot.nodes ?? [];
+      this.nodeSignature = nodeSig;
       const invRevision = snapshot.inventory?.revision ?? 0;
       const progRevision = snapshot.progression?.revision ?? 0;
       const challengeSig = snapshot.activeChallenge?.challengeId ?? "";
@@ -474,8 +514,14 @@ export class RealmConnection {
         ? `${snapshot.spectatorProjection.mode}:${snapshot.spectatorProjection.targetId ?? ""}:${snapshot.spectatorProjection.arenaState?.frame ?? 0}`
         : "";
       const vitalsSig = `${snapshot.vitals?.hp ?? 100}:${Math.round(snapshot.vitals?.stamina ?? 100)}:${snapshot.vitals?.energy ?? 100}`;
-      const civicSig = snapshot.civic ? JSON.stringify({ ...snapshot.civic, npcs: snapshot.civic.npcs.map(({ x: _x, z: _z, facing: _facing, ...npc }) => npc) }) : "";
-      const signature = `${playerSig}#${nodeSig}#${invRevision}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${specSig}#${vitalsSig}#${civicSig}`;
+      const civic = snapshot.civic;
+      if (civic && this.view.civic?.zone === civic.zone) {
+        if (JSON.stringify(civic.crops) === JSON.stringify(this.view.civic.crops)) civic.crops = this.view.civic.crops;
+        if (JSON.stringify(civic.construction) === JSON.stringify(this.view.civic.construction)) civic.construction = this.view.civic.construction;
+        if (JSON.stringify(civic.legendaryChests) === JSON.stringify(this.view.civic.legendaryChests)) civic.legendaryChests = this.view.civic.legendaryChests;
+      }
+      const civicSig = civic ? JSON.stringify({ ...civic, npcs: civic.npcs.map(({ x: _x, z: _z, facing: _facing, ...npc }) => npc) }) : "";
+      const signature = `${playerSig}#${nodeSig}#${invRevision}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${specSig}#${vitalsSig}#${civicSig}#${JSON.stringify(snapshot.groundDrops)}`;
       if (snapshot.prepare && this.readySentForDuelId !== snapshot.prepare.duelId) {
         this.confirmArenaReady(snapshot.prepare.duelId);
       }
@@ -503,7 +549,7 @@ export class RealmConnection {
           survival: snapshot.survival ?? null,
           spectatorProjection: snapshot.spectatorProjection ?? null,
           matchResult: snapshot.survival?.matchResult ?? this.view.matchResult,
-          nodes: snapshot.nodes ?? [],
+          nodes,
           groundDrops: snapshot.groundDrops ?? [],
           civic: snapshot.civic ?? null,
           ...(this.view.civic?.zone !== snapshot.civic?.zone ? { tradeTarget: null } : {}),
@@ -579,9 +625,12 @@ export class RealmConnection {
     this.room.send("world.input", command);
     return command;
   }
-  civicCommand(action: import("@clash/shared").CivicCommand["action"], targetId: string, phase: import("@clash/shared").CivicCommand["phase"] = "complete", requestId = crypto.randomUUID(), offerId?: import("@clash/shared").CivicCommand["offerId"], hand?: "weapon" | "offhand") {
+  civicCommand(action: import("@clash/shared").CivicCommand["action"], targetId: string, phase: import("@clash/shared").CivicCommand["phase"] = "complete", requestId = crypto.randomUUID(), offerId?: import("@clash/shared").CivicCommand["offerId"], hand?: "weapon" | "offhand", shopItem?: import("@clash/shared").ItemId) {
     if (!this.room || this.view.status !== "connected" || !this.latest) return;
-    this.room.send("civic.command", { action, targetId, phase, requestId, ...(offerId ? { offerId } : {}), ...(hand ? { hand } : {}), locationRevision: this.latest.locationRevision });
+    this.room.send("civic.command", { action, targetId, phase, requestId, ...(offerId ? { offerId } : {}), ...(hand ? { hand } : {}), ...(shopItem ? { shopItem } : {}), locationRevision: this.latest.locationRevision });
+  }
+  shopOrder(shopId: string, item: import("@clash/shared").ItemId, buy: boolean) {
+    this.civicCommand(buy ? "shop_buy" : "shop_sell", shopId, "complete", crypto.randomUUID(), undefined, undefined, item);
   }
   closeTrade = () => this.update({ tradeTarget: null });
   clearCivicNotice = () => this.update({ civicNotice: "" });

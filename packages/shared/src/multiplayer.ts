@@ -465,6 +465,10 @@ export interface WorldSnapshot {
   capacity?: number;
   region: "local";
 }
+export type PublicWorldMotion = Pick<WorldSnapshot, "locationRevision" | "serverTick" | "serverTime" | "self" | "lastProcessedInputSeq"> & {
+  players: [id: string, x: number, y: number, z: number, facing: number, animation: PublicPlayer["animation"]][];
+  residents: [id: string, x: number, z: number, facing: number][];
+};
 export interface ArenaSnapshot {
   kind: "arena";
   protocolVersion: number;

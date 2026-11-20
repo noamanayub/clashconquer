@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Skull } from "lucide-react";
 import {
-  CIVIC_HOLD_MS,
-  ITEM_DEFINITIONS,
+  CIVIC_HOLD_MS, CIVIC_RANGE,
+  ITEM_DEFINITIONS, instrumentAbility,
   LEGENDARY_CHESTS, isPotion, isShield,
   JAIL_BEDS,
   JAIL_CHESTS,
   JAIL_DOORS,
   JAIL_BOXES, MAP_COLLIDERS,
   civicLineOfSight, isCastleGuardian,
+  inOutlawWard, nearbyCrop, WORLD_SHOP_BY_ID,
   nearestResourceNode,
   prisonTradeOfferForNpc,
   type CivicCommand,
@@ -16,11 +17,17 @@ import {
 import type { ConnectionView, RealmConnection } from "../network/connection";
 import { Modal } from "../components/ui";
 import { ItemArtwork } from "./InventoryPanel";
+import { MerchantShop } from "./MerchantShop";
 import { nearbyCivicTarget as selectCivicTarget } from "./civic-target";
 
 type Agreement = "attack" | "friend" | "trade";
 export function nearbyCivicTarget(connection: RealmConnection) {
   return selectCivicTarget(connection.latest, connection.userId);
+}
+/** any nearby NPC, arena regulars and spectators included, who could be asked to fight */
+function challengeTarget(connection: RealmConnection) {
+  const target = selectCivicTarget(connection.latest, connection.userId, false, undefined, CIVIC_RANGE + 1.5, true);
+  return target?.npc && !isCastleGuardian(target.id) && connection.latest?.civic?.zone === "village" ? target : null;
 }
 export default function CivicHud({ connection, view, blocked }: { connection: RealmConnection; view: ConnectionView; blocked: boolean }) {
   const hold = useRef<{ action: Agreement; targetId: string; start: number; key: string; sent: number } | null>(null);
@@ -61,6 +68,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
       }
       if (event.code === "KeyE" && !current.current.blocked && !current.current.view.tradeTarget) {
         const snap = connection.latest;
+        if (snap?.civic?.crops && nearbyCrop(snap.self, snap.civic.crops)) return;
         if (snap?.civic) {
           const chest = LEGENDARY_CHESTS.find((c) => c.zone === snap.civic!.zone && Math.hypot(c.x - snap.self.x, c.z - snap.self.z) <= 3 && civicLineOfSight(snap.self, c, c.zone === "jail" ? JAIL_BOXES : MAP_COLLIDERS));
           if (chest) {
@@ -100,6 +108,13 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
             return;
           }
         }
+      }
+      if (event.code === "KeyR" && !current.current.blocked && !current.current.view.tradeTarget) {
+        const foe = challengeTarget(connection);
+        if (!foe) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        connection.civicCommand("challenge", foe.id, "complete");
+        return;
       }
       const action = ({ KeyE: "trade", KeyF: "attack", KeyG: "friend" } as Record<string, Agreement>)[event.code];
       const nearest = nearbyCivicTarget(connection);
@@ -144,16 +159,21 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
   const civic = view.civic;
   if (!civic) return null;
   const merchant = civic.npcs.find((n) => n.id === view.tradeTarget);
+  const stock = merchant ? civic.shops?.[merchant.id] : undefined;
+  const shop = stock && merchant ? WORLD_SHOP_BY_ID.get(merchant.id) : undefined;
   const holdButton = (action: Agreement, key: string, text: string) => <button type="button" className={`civic-action ${action}`} onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); begin(action); }} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop} onKeyDown={(e) => { if ((e.code === "Space" || e.code === "Enter") && !e.repeat) { e.preventDefault(); begin(action, e.code); } }} onKeyUp={stop} onBlur={stop} aria-label={`Hold ${key} to ${text}`}><kbd>{key}</kbd><span>{text}</span></button>;
   const friendly = target && (target.npc?.friend || civic.friends.includes(target.id));
   const inAttackMode =
     civic.attackTargets.length > 0 ||
     civic.stars > 0 ||
     !!civic.pendingFight;
-  const canTradeTarget = !!target?.npc && (!inAttackMode || !!friendly);
+  const targetShop = target ? civic.shops?.[target.id] && WORLD_SHOP_BY_ID.get(target.id) : undefined;
+  const canTradeTarget = !!target?.npc && (!inAttackMode || !!friendly || !!civic.outlawWard) && !target.npc.fightingPlayer;
+  const foe = challengeTarget(connection);
+  const challengeButton = foe && <button type="button" className="civic-action attack" onClick={() => connection.civicCommand("challenge", foe.id, "complete")} aria-label={`Press R to challenge ${foe.name} to a fight`}><kbd>R</kbd><span>Challenge</span></button>;
   const freeWantedCombat =
     !!target &&
-    (civic.zone === "jail" || isCastleGuardian(target.id) || civic.stars > 0 || target.wantedStars >= 2);
+    (civic.zone === "jail" || isCastleGuardian(target.id) || civic.stars > 0 || target.wantedStars >= 2 || (civic.outlawWard && inOutlawWard(target)));
   const disguisedAsGuard = view.inventory.publicEquipment.chest === "guard_uniform";
   const tradeOffer =
     merchant && civic.zone === "jail"
@@ -166,7 +186,8 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
   const canCancelAttack = !!permitted && !!cancelDeadline && cancelDeadline > now;
   const offer = civic.friendshipOffers.find((o) => o.targetId === connection.userId);
   const leftItem = view.inventory.publicEquipment.offhand;
-  const leftAction = isPotion(leftItem) ? leftItem && ITEM_DEFINITIONS[leftItem].stats.healHp > 0 ? "Click LMB to drink" : "Click LMB to throw flask" : isShield(leftItem) ? "Hold LMB to block" : leftItem ? "Click LMB for left sword" : "Click LMB to punch";
+  const musicCooldown = Math.ceil(((civic.performanceReadyAt ?? 0) - now) / 1000);
+  const leftAction = instrumentAbility(leftItem) ? musicCooldown > 0 ? `Music ready in ${musicCooldown}s` : "Click LMB to play" : isPotion(leftItem) ? leftItem && ITEM_DEFINITIONS[leftItem].stats.healHp > 0 ? "Click LMB to drink" : "Click LMB to throw flask" : isShield(leftItem) ? "Hold LMB to block" : leftItem ? "Click LMB for left-hand attack" : "Click LMB to punch";
   return <>
     <aside className="civic-reputation hud-panel" aria-label="Wanted status">
       <span className="civic-stars" aria-label={`${civic.stars} wanted stars`}>
@@ -176,7 +197,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
         {Array.from({ length: 5 }, (_, i) => <span key={i} className={i < civic.stars ? "active" : ""}>★</span>)}
       </span>
       <strong>
-        {civic.zone === "jail"
+        {civic.outlawWard ? "Blackglass Ward · Lawless" : civic.zone === "jail"
           ? "Greykeep Penitentiary"
           : civic.stars >= 5
             ? "5★ MAX WANTED · Elite Hunters"
@@ -185,7 +206,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
               : "Good standing"}
       </strong>
       <small>
-        {civic.concealedUntil > now && civic.stars
+        {civic.outlawWard ? `Open combat · The watch stays outside${civic.stars ? ` · ${civic.stars} wanted stars` : ""}` : civic.concealedUntil > now && civic.stars
           ? `Identity concealed · ${Math.ceil((civic.concealedUntil - now) / 3600000)}h left`
           : civic.stars === 1
             ? "1★: Only Watch Guards attack you (5 kills for 2★)"
@@ -200,6 +221,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
                     : "Residents and guards welcome you"}
       </small>
       <small>RMB: right-hand attack · {leftAction}</small>
+      {(civic.wardUntil ?? 0) > now && <small>Ironbeat ward · {Math.ceil(((civic.wardUntil ?? 0) - now) / 1000)}s</small>}
       {civic.effects?.filter((e) => e.targetId === connection.userId && e.expiresAt > now).map((e) => <small key={e.element}>{e.element.toUpperCase()} · {Math.ceil((e.expiresAt - now) / 1000)}s</small>)}
     </aside>
     {civic.zone === "jail" && (
@@ -267,9 +289,13 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
         </button>
       </div>
     )}
+    {foe && foe.id !== target?.id && !blocked && !view.tradeTarget && <section className="civic-interaction hud-panel" aria-label={`Challenge ${foe.name}`}>
+      <div className="civic-target"><strong>{foe.name}</strong><small>{foe.npc?.activity}</small></div>
+      <div className="civic-actions">{challengeButton}</div>
+    </section>}
     {view.civicNotice && <div className="civic-notice" role="status">{view.civicNotice}<button type="button" onClick={connection.clearCivicNotice} aria-label="Dismiss notice">×</button></div>}
     {offer && !blocked && <div className="civic-friend-offer" role="status">{view.players.find((p) => p.id === offer.userId)?.username ?? "A nearby player"} is offering friendship. Both hold G together.<progress max={CIVIC_HOLD_MS} value={Math.min(CIVIC_HOLD_MS, now - offer.startedAt)} aria-label="Their friendship hold" /></div>}
-    {target && !isCastleGuardian(target.id) && !blocked && !view.tradeTarget && !permitted && <section className="civic-interaction hud-panel" aria-label={`Interact with ${target.name}`}>
+    {target && !isCastleGuardian(target.id) && !blocked && !view.tradeTarget && (!permitted || targetShop) && <section className="civic-interaction hud-panel" aria-label={`Interact with ${target.name}`}>
       <div className="civic-target"><strong>{target.name}</strong><small>{target.npc?.title ?? (friendly ? "Friend · damage protected" : civic.zone === "jail" ? "Fellow prisoner" : "Adventurer · arena challenge")}</small></div>
       <div className="civic-actions">
         {target.npc && (
@@ -286,17 +312,24 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
             aria-label="Press E to Trade / help"
           >
             <kbd>E</kbd>
-            <span>{canTradeTarget ? "Trade / help" : "Trade (Friends only)"}</span>
+            <span>{canTradeTarget ? targetShop ? `Shop · ${targetShop.name}` : "Trade / help" : "Trade unavailable"}</span>
           </button>
         )}
         {!permitted && holdButton("attack", "F", friendly ? "Break peace" : target.npc || civic.zone === "jail" ? "Agree to attack" : "Challenge to duel")}
         {(!target.npc || target.npc.job === "criminal") && holdButton("friend", "G", friendly ? "Friends" : "Become friends")}
+        {foe?.id === target.id && challengeButton}
       </div>
       {hold.current ? <div className="civic-hold"><progress value={progress} max={1} aria-label="Agreement progress" /><small>{progress === 1 && hold.current.action === "friend" ? "Keep holding while they also hold G…" : `Hold to confirm ${hold.current.action} · ${Math.round(progress * 100)}%`}</small></div> : <small>{freeWantedCombat ? "Wanted mode — Right mouse button to strike without F" : permitted ? (canCancelAttack ? `Fight mode active — Right-click to strike · Press C to cancel (${Math.ceil((cancelDeadline! - now) / 1000)}s)` : "Fight mode active — Right mouse button to strike this character") : friendly ? "Protected from each other's damage. Either person can hold F to break peace." : "Hold a key or button. Release to cancel."}</small>}
     </section>}
-    {merchant && tradeOffer && <Modal title={`${merchant.name} · ${merchant.job === "criminal" ? "Inmate Trader" : merchant.job}`} onClose={connection.closeTrade}>
+    {merchant && tradeOffer && <Modal title={shop?.name ?? `${merchant.name} · ${merchant.job === "criminal" ? "Inmate Trader" : merchant.job}`} onClose={connection.closeTrade}>
+      {shop && stock && <MerchantShop shopId={shop.id} stock={stock} inventory={view.inventory} pending={pending} order={(item, buy) => {
+        setPending(true);
+        connection.clearCivicNotice();
+        connection.shopOrder(shop.id, item, buy);
+      }} />}
       {merchant.job !== "jail_guard" ? (
-        <>
+        <details className="merchant-barter" open={!shop || undefined}>
+          <summary>{civic.zone === "jail" ? "Inmate trade" : "Barter for supplies"}</summary>
           <div className="civic-job">
             <p className="eyebrow">{civic.zone === "jail" ? "Inmate Specialty Trade" : "Available Trade"}</p>
             <h3>{tradeOffer.reason}</h3>
@@ -324,8 +357,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
             <small>One trade with this person every 24 hours. {tradeOnCooldown ? `Available again in ${Math.ceil((tradeAvailableAt - now) / 3600000)} hours.` : "Choose carefully; you can visit other traders afterward."}</small>
           </div>
           <button className="button button-primary" disabled={pending || merchant.health <= 0 || tradeOnCooldown} onClick={() => { setPending(true); connection.clearCivicNotice(); connection.civicCommand("exchange", merchant.id, "complete", crypto.randomUUID(), civic.zone === "jail" ? tradeOffer.reward as CivicCommand["offerId"] : undefined); }}>{tradeOnCooldown ? "Already traded today" : pending ? "Exchanging supplies…" : "Deliver supplies & trade"}</button>
-          {view.civicNotice && <p role="status">{view.civicNotice}</p>}
-        </>
+        </details>
       ) : (
         <div className="civic-job">
           <p className="eyebrow">No Trade Available</p>
@@ -334,6 +366,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
           <button className="button button-quiet" type="button" onClick={connection.closeTrade}>Close</button>
         </div>
       )}
+      {view.civicNotice && <p role="status">{view.civicNotice}</p>}
     </Modal>}
   </>;
 }

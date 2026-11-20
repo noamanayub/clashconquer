@@ -55,7 +55,7 @@ export function buildApp(config: Config) {
   const app = Fastify({
     logger: config.NODE_ENV !== "test",
     bodyLimit: 16 * 1024,
-    trustProxy: false,
+    trustProxy: config.TRUST_LOOPBACK_PROXY === "1" ? "loopback" : false,
     requestTimeout: 15000,
   });
   const prisma = new PrismaClient({
@@ -97,7 +97,7 @@ export function buildApp(config: Config) {
       const csrf = request.headers["x-csrf-token"];
       const stored = request.cookies.cc_csrf;
       if (
-        !originAllowed ||
+        !request.headers.origin || !originAllowed ||
         typeof csrf !== "string" ||
         !stored ||
         !equal(csrf, stored)

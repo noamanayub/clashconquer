@@ -26,9 +26,11 @@ import {
   effectiveItemStats,
   equipmentVitalBonus,
   getRecipeIngredients,
+  isArtisanGear,
   matchCraftingGrid,
   upgradeStepForItem,
   type Appearance,
+  type ArtisanGearId,
   type EquipmentSlotName,
   type InventorySlotItem,
   type InventorySnapshot,
@@ -40,8 +42,32 @@ import { Notice } from "../components/ui";
 import type { InventoryNotice } from "../network/connection";
 import CharacterPreview from "./CharacterPreview";
 
+const artisanIcons: Record<ArtisanGearId, { color: string; shape: string }> = {
+  quickstep_knife: { color: "#d1dce5", shape: "M7 30l7-8m-4-4l8 8m-5-5 5-9 12-7-6 13-8 6" },
+  reedsteel_glaive: { color: "#c2d3bd", shape: "M6 32l16-19m-4 4 5-10 9-3-3 9-9 6" },
+  hearthbreaker_maul: { color: "#bdb3ce", shape: "M8 31l13-14M14 9l7-6 12 12-7 7zM17 12l7-6m-1 13 7-7" },
+  galeweave_bow: { color: "#93dcca", shape: "M9 4c20 3 20 25 0 28V4zm0 14h24m-6-5 6 5-6 5" },
+  stormglass_scepter: { color: "#9fbaf8", shape: "M8 32l14-17m-5-4 6-8 8 4v7l-8 6zM23 3v17m8-13-14 4" },
+  hearthsong_lute: { color: "#e3bd7e", shape: "M22 18c3 4 0 8-7 12-6 4-14-3-10-9 4-6 9-9 13-6L28 4l4 4-11 11zm-7 5 12-13m-15 8 5 5" },
+  wayfarer_flute: { color: "#8bcee1", shape: "M5 27l22-22 5 5-22 22zM10 23l4 4m9-17 4 4m-11 7h1m2-4h1m2-4h1" },
+  ironbeat_drum: { color: "#d5ab80", shape: "M5 13c0-6 26-6 26 0s-26 6-26 0zm0 0v13c0 6 26 6 26 0V13M6 19l5 8 7-8 7 8 5-8" },
+};
+
+function recipeMaterials(ingredients: ReturnType<typeof getRecipeIngredients>, output: ItemId, separator: string) {
+  return Object.entries(ingredients).map(([id, quantity]) => {
+    const name = ITEM_DEFINITIONS[id as ItemId].name;
+    return `${quantity}× ${isArtisanGear(output) ? name : name.split(" ")[0]}`;
+  }).join(separator);
+}
+
 export function ItemArtwork({ id }: { id: ItemId }) {
   const def = ITEM_DEFINITIONS[id];
+  if (isArtisanGear(id)) {
+    const icon = artisanIcons[id];
+    return <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+      <path d={icon.shape} fill="none" stroke={icon.color} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>;
+  }
   const element = def.element ?? (id === "fire_stone" ? "fire" : id === "lightning_stone" ? "lightning" : id === "venom_stone" ? "poison" : undefined);
   if (element) {
     const color = ELEMENT_COLORS[element];
@@ -51,6 +77,28 @@ export function ItemArtwork({ id }: { id: ItemId }) {
     </svg>;
   }
   switch (id) {
+    case "wheat":
+      return <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+        <path d="M10 30L17 18M18 31V11M25 30L22 17" stroke="#a9a455" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M17 20c-6-1-8-5-5-8 3 1 5 4 5 8zm1-6c-5-4-3-8 0-11 3 3 5 7 0 11zm4 6c-1-5 0-8 4-10 3 4 1 8-4 10zm-4 2c-4-2-6-5-4-8 3 0 5 4 4 8zm1-4c0-5 1-8 5-9 2 4-1 8-5 9z" fill="#e1bc65" stroke="#a17842" strokeWidth="0.65" />
+      </svg>;
+    case "corn":
+      return <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+        <path d="M10 25c0-7 5-17 12-20 4-2 7 1 6 5-1 8-6 18-13 20-3 1-5-1-5-5z" fill="#e9bd4f" stroke="#aa7f39" />
+        <path d="M15 13l11 5m-14 1l10 4m-4-15l10 5m-6-7c-1 7-4 15-8 20" fill="none" stroke="#ae823d" />
+        <path d="M10 31c-4-5-5-11-3-16 3 3 6 5 7 10 2-3 6-4 11-6-3 7-7 12-15 12z" fill="#77954d" stroke="#456939" />
+      </svg>;
+    case "cabbage":
+      return <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+        <path d="M18 6c5-1 13 3 13 12s-5 12-13 12S5 26 5 18 12 5 18 6z" fill="#91ad67" stroke="#597a49" strokeWidth="1.5" />
+        <path d="M9 13c6-1 10 5 9 14 5-5 3-13 9-16M11 23c3-1 11-2 16 1M15 9c1 2 4 3 7 3" fill="none" stroke="#6d9255" strokeWidth="1.7" strokeLinecap="round" />
+      </svg>;
+    case "pumpkin":
+      return <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+        <path d="M18 13c-2-4 0-8 3-8" fill="none" stroke="#788d55" strokeWidth="3" strokeLinecap="round" />
+        <path d="M17 12c4-3 5 0 8 0 5 0 7 3 7 8 0 7-5 10-14 10S4 27 4 20c0-4 3-8 7-8 2 0 3-3 6 0z" fill="#e59450" stroke="#a45b33" strokeWidth="1.4" />
+        <path d="M12 13c-5 6-3 13 1 15m11-15c5 6 3 13-1 15m-6-16c-4 6-4 12 1 17 5-5 5-11 0-17" fill="none" stroke="#bb6839" strokeWidth="1.3" />
+      </svg>;
     case "wood":
       return (
         <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
@@ -1505,12 +1553,7 @@ export default function InventoryPanel({
                           {matchedRecipe.name} ×{matchedRecipe.outputQuantity}
                         </strong>
                         <span style={{ fontSize: 11, opacity: 0.78, display: "block" }}>
-                          {Object.entries(matchedIngredients)
-                            .map(
-                              ([id, qty]) =>
-                                `${qty}× ${ITEM_DEFINITIONS[id as ItemId].name.split(" ")[0]}`,
-                            )
-                            .join(" + ")}
+                          {recipeMaterials(matchedIngredients, matchedRecipe.outputId, " + ")}
                         </span>
                         {(() => {
                           const tags = formatStatTags(ITEM_DEFINITIONS[matchedRecipe.outputId], 1);
@@ -1520,6 +1563,7 @@ export default function InventoryPanel({
                             </span>
                           ) : null;
                         })()}
+                        {isArtisanGear(matchedRecipe.outputId) && <small>{ITEM_DEFINITIONS[matchedRecipe.outputId].description}</small>}
                       </div>
                     </div>
                     <button
@@ -1596,12 +1640,7 @@ export default function InventoryPanel({
                           {recipe.name}
                         </div>
                         <div style={{ fontSize: 10, opacity: 0.75 }}>
-                          {Object.entries(reqs)
-                            .map(
-                              ([id, qty]) =>
-                                `${qty}× ${ITEM_DEFINITIONS[id as ItemId].name.split(" ")[0]}`,
-                            )
-                            .join(" · ")}
+                          {recipeMaterials(reqs, recipe.outputId, " · ")}
                         </div>
                         {(() => {
                           const tags = formatStatTags(ITEM_DEFINITIONS[recipe.outputId], 1);

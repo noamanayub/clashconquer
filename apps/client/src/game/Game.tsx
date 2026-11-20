@@ -1,5 +1,5 @@
-import { Suspense, useCallback, useEffect, useState, useRef } from "react";
-import { Canvas } from "@react-three/fiber";
+import { Suspense, useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
 import { Physics } from "@react-three/rapier";
 import { Link, useNavigate } from "react-router-dom";
 import {
@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import {
   CHALLENGE_RANGE,
+  BUILD_PROJECTS, OUTLAW_WARD, WORLD_SHOPS, nearbyCrop,
+  ARENA_KNOCKDOWN_HP, ARENA_STEWARD_ID, CHAMPIONS_ARENA, nearArenaSteward,
   CONTENT_VERSION,
   HOUSES,
   ITEM_DEFINITIONS,
@@ -32,6 +34,8 @@ import {
   JAIL_DOORS,
   MANIFEST,
   WORLD_HALF,
+  weekdayTime,
+  HUB_HALF,
   HUB_ROADS,
   HUB_CROSSROADS,
   DISTRICTS,
@@ -66,6 +70,22 @@ import { isDoorOpen, nearestDoor } from "./doors";
 import { findSeat } from "./seats";
 function SceneReady({ onReady }: { onReady: () => void }) {
   useEffect(onReady, [onReady]);
+  return null;
+}
+type SceneQuality = "low" | "medium" | "high";
+const sceneQualities = ["low", "medium", "high"] as const;
+function SceneFrameBudget({ quality, onSlow }: { quality: SceneQuality; onSlow: () => void }) {
+  const window = useRef({ seconds: 0, frames: 0 });
+  useEffect(() => { window.current = { seconds: 0, frames: 0 }; }, [quality]);
+  useFrame((_, delta) => {
+    if (quality === "low" || document.hidden || delta > 2) return;
+    const sample = window.current;
+    sample.seconds += delta;
+    sample.frames++;
+    if (sample.seconds < 2.5 || sample.frames < 4) return;
+    if (sample.seconds / sample.frames > 1 / 26) onSlow();
+    sample.seconds = sample.frames = 0;
+  });
   return null;
 }
 export default function Game() {
@@ -123,7 +143,12 @@ export function ConnectedGame({
     stamina: 100,
     grounded: true,
   });
-  const onState = useCallback((next: PlayerState) => setPlayer(next), []);
+  const onState = useCallback((next: PlayerState) => setPlayer((previous) =>
+    previous.x === next.x && previous.y === next.y && previous.z === next.z &&
+    previous.yaw === next.yaw && previous.seated === next.seated && previous.grounded === next.grounded &&
+    Math.round(previous.stamina) === Math.round(next.stamina) &&
+    previous.serverX === next.serverX && previous.serverZ === next.serverZ &&
+    previous.pendingInputs === next.pendingInputs ? previous : next), []);
   const onCapture = useCallback((next: boolean) => {
     setLocked(next);
     if (next) setFocusLost(false);
@@ -255,7 +280,24 @@ export function ConnectedGame({
     };
   }, []);
   const prefs = profile!.preferences;
-  useAmbience(prefs.volume, sound && !focusLost);
+  const [qualityLimit, setQualityLimit] = useState(2);
+  useEffect(() => setQualityLimit(2), [prefs.quality]);
+  const quality = sceneQualities[Math.min(sceneQualities.indexOf(prefs.quality), qualityLimit)]!;
+  const reduceSceneQuality = useCallback(() => setQualityLimit(Math.max(0, sceneQualities.indexOf(quality) - 1)), [quality]);
+  const legendaryChests = view.civic?.legendaryChests;
+  const inJailZone = view.civic?.zone === "jail";
+  const zoneNodes = useMemo(() => [
+    ...LEGENDARY_CHESTS.filter((c) => c.zone === (inJailZone ? "jail" : "village")).map((c) => {
+      const opened = legendaryChests?.find((state) => state.id === c.id)?.opened !== false;
+      return { ...c, definitionId: "fire_stone" as const, quantity: 6, kind: "chest" as const, legendary: true, loot: LEGENDARY_LOOT, available: !opened, opened, respawnAt: null };
+    }),
+    ...view.nodes.filter((n) => inJailZone ? n.id.startsWith("jail-node-") : !n.id.startsWith("jail-node-")),
+  ], [inJailZone, view.nodes, legendaryChests]);
+  const championsArena = view.civic?.arena;
+  const worldClock = view.civic?.settlement;
+  const arenaDistance = connection.latest ? Math.hypot(connection.latest.self.x - CHAMPIONS_ARENA.x, connection.latest.self.z - CHAMPIONS_ARENA.z) : Infinity;
+  useAmbience(prefs.volume, sound && !focusLost, championsArena?.cheerAt, Math.min(1, Math.max(0, (45 - arenaDistance) / 25)),
+    view.civic?.performances, connection.latest?.self, connection.latest?.serverTime);
   if (error)
     return (
       <main className="center-page">
@@ -308,11 +350,6 @@ export function ConnectedGame({
     );
   const key = (action: keyof typeof prefs.bindings) =>
     prefs.bindings[action].replace("Key", "").replace("Left", "");
-  const inJailZone = view.civic?.zone === "jail";
-  const legendaryNodes = LEGENDARY_CHESTS.filter((c) => c.zone === (inJailZone ? "jail" : "village")).map((c) => ({ ...c, definitionId: "fire_stone" as const, quantity: 6, kind: "chest" as const, legendary: true, loot: LEGENDARY_LOOT, available: view.civic?.legendaryChests?.find((s) => s.id === c.id)?.opened === false, opened: view.civic?.legendaryChests?.find((s) => s.id === c.id)?.opened !== false, respawnAt: null }));
-  const zoneNodes = [...legendaryNodes, ...view.nodes.filter((n) =>
-    inJailZone ? n.id.startsWith("jail-node-") : !n.id.startsWith("jail-node-"),
-  )];
   const activeNode = nearestResourceNode(
     zoneNodes,
     player.x,
@@ -321,7 +358,7 @@ export function ConnectedGame({
     undefined,
     !inJailZone,
   );
-  const nearestPeer = view.players
+  const nearestPeer = (connection.latest?.players ?? view.players)
     .filter((p) => p.id !== profile!.id && p.connected && !p.inDuel)
     .map((p) => ({
       peer: p,
@@ -393,6 +430,7 @@ export function ConnectedGame({
     <main
       className="game-shell"
       aria-label="Greenvalley exploration"
+      data-render-quality={quality}
       data-player-x={player.x}
       data-player-y={player.y}
       data-player-z={player.z}
@@ -427,11 +465,11 @@ export function ConnectedGame({
         }}
       >
         <Canvas
-          shadows={prefs.quality !== "low"}
+          shadows={quality !== "low"}
           dpr={
-            prefs.quality === "low"
-              ? 1
-              : [1, prefs.quality === "high" ? 1.5 : 1.15]
+            quality === "low"
+              ? 0.75
+              : [1, quality === "high" ? 1.5 : 1.15]
           }
           camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 380 }}
           gl={{
@@ -449,6 +487,7 @@ export function ConnectedGame({
           aria-label="Playable 3D fantasy village"
         >
           <Suspense fallback={null}>
+            <SceneFrameBudget quality={quality} onSlow={reduceSceneQuality} />
             <Physics key={view.civic?.zone ?? "village"} timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
               {view.civic?.zone === "jail" ? (
                 <Jail
@@ -457,11 +496,15 @@ export function ConnectedGame({
                 />
               ) : (
                 <World
-                  quality={prefs.quality}
+                  quality={quality}
                   reducedMotion={prefs.reducedMotion}
+                  connection={connection}
+                  settlementStage={worldClock?.stage}
+                  crops={view.civic?.crops}
+                  construction={view.civic?.construction}
                 />
               )}
-              <Residents connection={connection} npcs={view.civic?.npcs ?? []} labels={labels.current} />
+              <Residents connection={connection} npcs={view.civic?.npcs ?? []} labels={labels.current} quality={quality} reduced={prefs.reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches} />
               <CivicEffects connection={connection} civic={view.civic} />
               <ResourceNodes
                 nodes={zoneNodes}
@@ -530,8 +573,9 @@ export function ConnectedGame({
               isSkeleton ||
               npc.id.startsWith("chamber-") ||
               (isGuard && hasWantedStars);
-            const canFightBack = npcFightsBack(npc.job);
-            const labelColor = !canFightBack
+            // peaceful villagers who have fought turn into combatants (yellow); killers are criminals (red)
+            const canFightBack = npcFightsBack(npc.job) || !!npc.combatant;
+            const labelColor = npc.criminal ? "#ff453a" : npc.honor ? "#efcc81" : npc.arenaActivity ? "#e6c998" : !canFightBack
               ? "#4da6ff"
               : alwaysAggressive || isFightingNow
                 ? "#ff453a"
@@ -566,16 +610,16 @@ export function ConnectedGame({
                   {npc.friend ? " · Friend" : ""}
                 </strong>
                 <small>
-                  {npc.job} · {npc.activity}
+                  {npc.arenaActivity ? npc.activity : `${npc.job} · ${npc.activity}`}
                 </small>
-                <progress
+                {(!npc.arenaActivity || npc.arenaActivity === "fighting" || npc.arenaActivity === "bandaging" || npc.arenaActivity === "drinking") && <><progress
                   value={npc.health}
                   max={npc.hp}
                   aria-label={`${npc.name} health`}
                 />
                 <span>
                   {npc.health} / {npc.hp}
-                </span>
+                </span></>}
               </div>
             );
           })}
@@ -665,6 +709,7 @@ export function ConnectedGame({
         </div>
         <div>
           <strong>{profile!.username}</strong>
+          {inventory.shadow !== undefined && <span className="world-wallet" aria-label="Shadow wallet">{inventory.shadow} Shadow</span>}
           <span className="hud-class">
             {(() => {
               const weaponId = inventory.publicEquipment.weapon;
@@ -768,9 +813,25 @@ export function ConnectedGame({
       <div className="world-location">
         <Compass size={20} />
         <span>
-          {view.civic?.zone === "jail" ? "GREYKEEP PENITENTIARY" : districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}<small>THE EMBER KINGDOM · EXPLORATION LOBBY</small>
+          {view.civic?.zone === "jail" ? "GREYKEEP PENITENTIARY" : districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}
+          {!worldClock && <small>THE EMBER KINGDOM · EXPLORATION LOBBY</small>}
         </span>
       </div>
+      {worldClock && <div className="world-clock" aria-label="World time">
+        <strong>{weekdayTime(worldClock.day, worldClock.minute)}</strong>
+        <small>{["Building lamp posts", "Arena lit · Lighting the bazaar", "Bazaar lit · Lighting the farmlands", "Arena, bazaar and farmlands lit"][worldClock.stage]} · {worldClock.provisions} provisions</small>
+      </div>}
+      {championsArena && arenaDistance < 33 && <section className="champions-hud" aria-label="Champions’ Arena">
+        <strong key={championsArena.call}>{championsArena.call}</strong>
+        <div className="champions-fighters">
+          {championsArena.fighters.map((fighter) => <div key={fighter.id}>
+            <span>{fighter.name}{fighter.level ? ` · Lv. ${fighter.level}` : ""}</span>
+            <progress value={fighter.hp} max={fighter.maxHp} aria-label={`${fighter.name} HP`} />
+            <small>{fighter.hp} / {fighter.maxHp} HP</small>
+          </div>)}
+        </div>
+        <small>{championsArena.player === "queued" ? "You’re next. Stay by the steward." : championsArena.player === "fighting" ? "Right click to punch · Hold left click to guard · 20 HP ends the bout" : "Hand-to-hand sparring · 20 HP ends the bout"}</small>
+      </section>}
       <div className="game-tools">
         <button
           className="hud-button"
@@ -818,12 +879,22 @@ export function ConnectedGame({
           role="img"
           aria-label={`Your position: ${Math.round(player.x)}, ${Math.round(player.z)}`}
         >
-          <rect x={-WORLD_HALF} y={-WORLD_HALF} width={WORLD_HALF * 2} height={WORLD_HALF * 2} fill="#71825c" />
+          {/* wilderness biomes around the Greenvalley core: snow N, desert S, forest W, highlands E */}
+          {([["#dfe6ea", -1, 0], ["#d7c08d", 1, 0], ["#4f6b3a", 0, -1], ["#8d9468", 0, 1]] as const).map(([fill, nz, nx]) => {
+            const W = WORLD_HALF, H = HUB_HALF, pts = nz
+              ? [[-W, nz * W], [W, nz * W], [H, nz * H], [-H, nz * H]]
+              : [[nx * W, -W], [nx * W, W], [nx * H, H], [nx * H, -H]];
+            return <polygon key={fill} points={pts.map((p) => p.join(",")).join(" ")} fill={fill} />;
+          })}
+          <rect x={-HUB_HALF} y={-HUB_HALF} width={HUB_HALF * 2} height={HUB_HALF * 2} fill="#71825c" />
           <path d={`M${-WORLD_HALF} -29 H${WORLD_HALF}`} stroke="#79aaa3" strokeWidth="10" />
           {HUB_ROADS.map((x) => <path key={x} d={`M${x} ${-WORLD_HALF} V${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
           {HUB_CROSSROADS.map((z) => <path key={z} d={`M${-WORLD_HALF} ${z} H${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
           {FARM.fields.map((f) => <rect key={f.id} x={f.x0} y={f.z0} width={f.x1 - f.x0} height={f.z1 - f.z0} fill="#c5b164" />)}
           {DISTRICTS.map((d) => <circle key={d.id} cx={d.x} cy={d.z} r="8" fill={d.color} stroke="#3d4937" strokeWidth="2"><title>{d.name}</title></circle>)}
+          {mapOpen && <rect x={OUTLAW_WARD.x - OUTLAW_WARD.radius} y={OUTLAW_WARD.z - OUTLAW_WARD.radius} width={2 * OUTLAW_WARD.radius} height={2 * OUTLAW_WARD.radius} fill="#a85a4544" stroke="#d88c71" strokeWidth="2" strokeDasharray="3 3"><title>Blackglass Ward · open combat</title></rect>}
+          {mapOpen && WORLD_SHOPS.map((shop) => <circle key={shop.id} cx={shop.x} cy={shop.z} r="3.2" fill="#e6c785"><title>{shop.name}</title></circle>)}
+          {mapOpen && BUILD_PROJECTS.map((project) => <rect key={project.id} x={project.x - 3} y={project.z - 3} width="6" height="6" fill="#b9aa8c"><title>{project.name} · {view.civic?.construction?.[project.id] ?? 0}/3 built</title></rect>)}
           {mapOpen && DISTRICTS.map((d) => <text key={d.id} x={d.x} y={d.z - 12} fontSize="11" textAnchor="middle" fill="#fff9d9" stroke="#2b3326" strokeWidth="2.5" paintOrder="stroke">{d.name}</text>)}
           {HOUSES.map((h) => (
             <rect
@@ -856,7 +927,7 @@ export function ConnectedGame({
         </p>
       </aside>
       )}
-      {!locked && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && (
+      {!locked && !player.seated && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && (
         <div className="capture-hint">
           <span className="mouse-symbol" />
           <strong>Click or drag to look around</strong>
@@ -1036,8 +1107,11 @@ export function ConnectedGame({
         </div>
       )}
       {(() => {
-        // same priority as the E key in Player: resource nodes within 2.5m, then stand up, then doors, then seats
         const inJail = view.civic?.zone === "jail";
+        const crop = inJail ? undefined : nearbyCrop(player, view.civic?.crops ?? []);
+        const cropAction = crop ? crop.stage === 3 ? `Harvest ${ITEM_DEFINITIONS[crop.crop].name}` : `${ITEM_DEFINITIONS[crop.crop].name} is growing` : null;
+        const sparAction = championsArena?.player === "fighting" ? "Leave bout" : championsArena?.player === "queued" ? "Leave the queue" : championsArena && !player.seated && nearArenaSteward(player)
+          ? vitals.hp <= ARENA_KNOCKDOWN_HP ? "Recover above 20 HP to fight" : "Ask Steward Talin to fight" : null;
         const door =
           inJail || activeNode || player.seated
             ? null
@@ -1141,10 +1215,11 @@ export function ConnectedGame({
               : player.grounded && findSeat(player.x, player.y, player.z)
                 ? "Sit"
                 : null;
-        return action ? (
+        const prompt = player.seated ? "Stand up" : sparAction ?? cropAction ?? action;
+        return prompt ? (
           <div
             role="status"
-            data-interact-prompt={activeNode?.id ?? "world"}
+            data-interact-prompt={sparAction ? ARENA_STEWARD_ID : crop?.id ?? activeNode?.id ?? "world"}
             style={{
               position: "absolute",
               left: "50%",
@@ -1161,7 +1236,7 @@ export function ConnectedGame({
               pointerEvents: "none",
             }}
           >
-            <kbd>E</kbd> {action}
+            {(!crop || crop.stage === 3 || player.seated || sparAction) && <kbd>E</kbd>} {prompt}
           </div>
         ) : null;
       })()}

@@ -12,7 +12,7 @@ import {
   SphereGeometry,
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { FARM, FENCES, type LandmarkBox } from "@clash/shared";
+import { CROP_PLOTS, FARM, FENCES, type CropKind, type CropView, type LandmarkBox } from "@clash/shared";
 import { timberPartsGeometry } from "./camp-geometry";
 import { Lod } from "./lod";
 import { shared } from "./materials";
@@ -73,19 +73,21 @@ function cropGeometry(crop: string): BufferGeometry {
 const SPACING: Record<string, number> = { wheat: 0.5, corn: 1.0, cabbage: 0.8, pumpkin: 1.4 };
 const SOIL: Record<string, string> = { wheat: "#6a5236", corn: "#5a4630", cabbage: "#5c4a34", pumpkin: "#66503a" };
 
-function FieldProxy({ f }: { f: (typeof FARM.fields)[number] }) {
+type FieldLayout = { crop: CropKind; x0: number; x1: number; z0: number; z1: number };
+function FieldProxy({ f, stage }: { f: FieldLayout; stage: number }) {
   const cx = (f.x0 + f.x1) / 2, cz = (f.z0 + f.z1) / 2;
   const width = f.x1 - f.x0, depth = f.z1 - f.z0;
   const cropColor = { wheat: "#b7a157", corn: "#6f9346", cabbage: "#73995a", pumpkin: "#a98b49" }[f.crop];
   return <group>
     <mesh position={[cx, 0.025, cz]} rotation={[-Math.PI / 2, 0, 0]} material={shared("dirt", 2.2, SOIL[f.crop], 3)}><planeGeometry args={[width, depth]} /></mesh>
-    {Array.from({ length: 8 }, (_, row) => <mesh key={row} position={[f.x0 + (row + 0.5) * width / 8, 0.035, cz]} rotation={[-Math.PI / 2, 0, 0]}>
+    {stage > 0 && Array.from({ length: 8 }, (_, row) => <mesh key={row} position={[f.x0 + (row + 0.5) * width / 8, 0.035, cz]} rotation={[-Math.PI / 2, 0, 0]}>
       <planeGeometry args={[width / 11, depth - 1]} /><meshStandardMaterial color={cropColor} roughness={1} />
     </mesh>)}
   </group>;
 }
-function Field({ f }: { f: (typeof FARM.fields)[number] }) {
+function Field({ f, stage = 3 }: { f: FieldLayout; stage?: number }) {
   const geometry = useMemo(() => cropGeometry(f.crop), [f.crop]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
   const sp = SPACING[f.crop],
     nx = Math.floor((f.x1 - f.x0 - 1.2) / sp),
     nz = Math.floor((f.z1 - f.z0 - 1.2) / sp),
@@ -93,36 +95,36 @@ function Field({ f }: { f: (typeof FARM.fields)[number] }) {
   const populate = useCallback((m: InstancedMesh | null) => {
     if (!m) return;
     const o = new Object3D(),
-      c = new Color();
+      c = new Color(), seedling = new Color("#71994d");
     let i = 0;
     for (let a = 0; a < nx; a++)
       for (let b = 0; b < nz; b++) {
         const k = a * 131 + b;
         o.position.set(f.x0 + 0.6 + a * sp + (rnd(k) - 0.5) * sp * 0.25, 0.04, f.z0 + 0.6 + b * sp + (rnd(k + 7) - 0.5) * sp * 0.25);
         o.rotation.set(0, rnd(k + 3) * 6.28, 0);
-        const s = 0.8 + rnd(k + 5) * 0.45;
+        const s = (0.8 + rnd(k + 5) * 0.45) * (stage === 1 ? 0.3 : stage === 2 ? 0.68 : 1);
         o.scale.set(s, s * (0.85 + rnd(k + 11) * 0.3), s);
         o.updateMatrix();
         m.setMatrixAt(i, o.matrix);
-        m.setColorAt(i, c.setScalar(0.85 + rnd(k + 2) * 0.3));
+        m.setColorAt(i, c.setScalar(0.85 + rnd(k + 2) * 0.3).lerp(seedling, stage === 3 ? 0 : 0.35));
         i++;
       }
     m.instanceMatrix.needsUpdate = true;
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
-  }, [nx, nz, sp, f.x0, f.z0]);
+  }, [nx, nz, sp, f.x0, f.z0, stage]);
   const cx = (f.x0 + f.x1) / 2,
     cz = (f.z0 + f.z1) / 2,
     w = f.x1 - f.x0,
     d = f.z1 - f.z0;
   return (
-    <Lod x={cx} z={cz} near={70} r={Math.hypot(w, d) / 2} proxy={<FieldProxy f={f} />}>
+    <Lod x={cx} z={cz} near={70} r={Math.hypot(w, d) / 2} proxy={<FieldProxy f={f} stage={stage} />}>
       <mesh position={[cx, 0.02, cz]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[w, d]} />
         <primitive object={shared("dirt", 2.2, SOIL[f.crop], 3)} attach="material" />
       </mesh>
-      <instancedMesh ref={populate} args={[geometry, undefined, count]} frustumCulled={false} castShadow>
+      {stage > 0 && <instancedMesh ref={populate} args={[geometry, undefined, count]} frustumCulled={false} castShadow>
         <meshStandardMaterial vertexColors roughness={0.9} side={2} />
-      </instancedMesh>
+      </instancedMesh>}
     </Lod>
   );
 }
@@ -205,12 +207,13 @@ function Silo({ x, z }: { x: number; z: number }) {
     </Lod>
   );
 }
-export function Farm() {
+export function Farm({ crops }: { crops?: CropView[] }) {
   return (
     <>
       {FARM.fields.map((f) => (
         <Field key={f.id} f={f} />
       ))}
+      {CROP_PLOTS.map((plot) => <Field key={plot.id} f={plot} stage={crops?.find((crop) => crop.id === plot.id)?.stage ?? 3} />)}
       <Fences />
       {FARM.scarecrows.map((s) => (
         <Scarecrow key={s[0] + "," + s[1]} x={s[0]} z={s[1]} />

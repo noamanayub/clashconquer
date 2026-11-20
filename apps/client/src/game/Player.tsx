@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   CapsuleCollider,
@@ -17,9 +17,11 @@ import {
 import {
   SKIN_COLORS,
   buildingAt,
+  ARENA_STEWARD_ID, nearArenaSteward, nearbyCrop,
   CIVIC_RANGE,
   CIVIC_STRIKE_COOLDOWN_MS,
   ITEM_DEFINITIONS, DRINK_TIME_MS, STRIKE_CONTACT_MS, isPotion, isShield, ELEMENT_COLORS,
+  instrumentAbility, isArtisanGear, weaponAbility, type ArtisanGearId,
   nearestResourceNode,
   type GameInput,
   type Appearance,
@@ -51,6 +53,7 @@ import { cameraBlocker } from "./camera-collision";
 import { bindExplorationCombat, bindExplorationControls } from "./controls";
 import { nearbyCivicTarget } from "./civic-target";
 import { findSeat, seated } from "./seats";
+import { createGearModel } from "./GearModel";
 export interface PlayerState {
   seated?: boolean;
   serverX?: number;
@@ -89,6 +92,7 @@ export default function Player({
   const fpPotion = useRef<Group>(null);
   const keys = useRef(new Set<string>());
   const look = useRef({ yaw: Math.PI, pitch: 0.12 });
+  const sparringMode = useRef(false);
   const initial = useRef(connection.latest?.self ?? initialMotion());
   const state = useRef<MotionState>({ ...initial.current });
   const pending = useRef<WorldInput[]>([]);
@@ -137,29 +141,40 @@ export default function Player({
     });
     let contactTimer: ReturnType<typeof setTimeout> | undefined;
     let drinkTimer: ReturnType<typeof setTimeout> | undefined;
+    let strikeReadyAt = 0;
     const attack = (hand: "weapon" | "offhand") => {
       const now = performance.now(), inventory = connection.getView().inventory;
-      if (now - combat.attack < CIVIC_STRIKE_COOLDOWN_MS || now - combat.drink < DRINK_TIME_MS) return;
-      const held = inventory.publicEquipment[hand];
+      const sparring = connection.latest?.civic?.arena?.player === "fighting";
+      if (now < strikeReadyAt || now - combat.drink < DRINK_TIME_MS) return;
+      const held = sparring ? null : inventory.publicEquipment[hand];
       if (held && ITEM_DEFINITIONS[held].category !== "weapon" && !isPotion(held)) return;
+      const profile = weaponAbility(held);
+      const throwing = isPotion(held);
+      strikeReadyAt = now + (throwing ? 1500 : profile?.cooldownMs ?? CIVIC_STRIKE_COOLDOWN_MS);
       combat.defend = false; combat.attack = now; combat.attackHand = hand;
       const stackId = inventory.equipment[hand];
       contactTimer = setTimeout(() => {
-        if (blocked || combat.attack !== now || connection.getView().inventory.equipment[hand] !== stackId) return;
-        const throwing = isPotion(held);
-        const target = nearbyCivicTarget(connection.latest, connection.userId, true, look.current.yaw, throwing ? 8 : CIVIC_RANGE);
+        if (blocked || combat.attack !== now || (connection.latest?.civic?.arena?.player === "fighting") !== sparring || (!sparring && connection.getView().inventory.equipment[hand] !== stackId)) return;
+        const target = nearbyCivicTarget(connection.latest, connection.userId, true, look.current.yaw, throwing ? 8 : profile?.range ?? CIVIC_RANGE, false, profile?.minimumDot);
         if (target) connection.civicCommand(throwing ? "throw_potion" : "strike", target.id, "complete", crypto.randomUUID(), undefined, hand);
-      }, STRIKE_CONTACT_MS);
+      }, profile?.contactMs ?? STRIKE_CONTACT_MS);
     };
     const disposeCombat = bindExplorationCombat({
       pointer: document, canvas: gl.domElement, blocked: () => blocked || !!seated.current,
       onGuard: (active) => { combat.defend = active; },
       onAttack: () => attack("weapon"),
       onLeftAction: () => {
+        if (connection.latest?.civic?.arena?.player === "fighting") {
+          if (performance.now() - combat.attack >= CIVIC_STRIKE_COOLDOWN_MS) combat.defend = true;
+          return;
+        }
         const inventory = connection.getView().inventory, offhand = inventory.publicEquipment.offhand;
         const now = performance.now();
         if (now - combat.drink < DRINK_TIME_MS) return;
-        if (offhand && isPotion(offhand) && ITEM_DEFINITIONS[offhand].stats.healHp > 0) {
+        if (offhand && instrumentAbility(offhand)) {
+          combat.defend = false;
+          connection.civicCommand("perform", offhand, "complete", crypto.randomUUID());
+        } else if (offhand && isPotion(offhand) && ITEM_DEFINITIONS[offhand].stats.healHp > 0) {
           const vitals = connection.latest?.vitals;
           if (!vitals || vitals.hp >= vitals.maxHp || now - combat.attack < CIVIC_STRIKE_COOLDOWN_MS) return;
           const stackId = inventory.equipment.offhand;
@@ -197,21 +212,44 @@ export default function Player({
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
   }, [blocked]);
-  // E: collect nearest resource node within 2.5m, else stand up if seated, else open / close door, else sit
+  // Standing up is local, so it still works while the realm reconnects.
   useEffect(() => {
     const interact = (event: KeyboardEvent) => {
       if (
         event.code !== "KeyE" ||
         event.repeat ||
         blocked ||
-        connection.getView().status !== "connected" ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement
       )
         return;
+      if (seated.current) {
+        seated.current = null;
+        return;
+      }
+      if (connection.getView().status !== "connected") return;
       const s = state.current;
       const inJail = connection.latest?.civic?.zone === "jail";
+      const arena = connection.latest?.civic?.arena;
+      if (arena?.player) {
+        connection.civicCommand("spar_leave", ARENA_STEWARD_ID);
+        return;
+      }
+      if (arena && nearArenaSteward(s)) {
+        connection.civicCommand("spar_join", ARENA_STEWARD_ID);
+        return;
+      }
+      const crop = nearbyCrop(s, connection.latest?.civic?.crops ?? []);
+      if (crop) {
+        if (crop.stage === 3) {
+          reach.start = performance.now();
+          reach.dx = crop.x - s.x;
+          reach.dz = crop.z - s.z;
+          connection.civicCommand("harvest_crop", crop.id);
+        }
+        return;
+      }
       const groundDrop = connection
         .getView()
         .groundDrops.find(
@@ -247,10 +285,6 @@ export default function Player({
         return;
       }
       if (inJail) return;
-      if (seated.current) {
-        seated.current = null;
-        return;
-      }
       if (performance.now() - reach.start < REACH_TIME * 1000) return;
       const d = nearestDoor(s.x, s.y, s.z, look.current.yaw);
       if (!d) {
@@ -305,6 +339,15 @@ export default function Player({
       });
     };
     const snapshot = connection.latest;
+    const sparring = snapshot.civic?.arena?.player === "fighting";
+    if (sparring !== sparringMode.current) {
+      sparringMode.current = sparring;
+      pending.current = [];
+      combat.defend = false;
+      combat.drink = -10000;
+      const opponent = sparring ? snapshot.civic?.npcs.find((npc) => npc.id === snapshot.civic?.arena?.opponentId) : null;
+      if (opponent) look.current.yaw = Math.atan2(opponent.x - snapshot.self.x, opponent.z - snapshot.self.z);
+    }
     if (
       snapshot.serverTick !== lastSnapshot.current ||
       snapshot.locationRevision !== epoch.current
@@ -540,7 +583,7 @@ export default function Player({
             <sphereGeometry args={[0.055, 10, 10]} />
             <meshStandardMaterial color={skinColor} roughness={0.75} />
           </mesh>
-          {rightWeapon && ITEM_DEFINITIONS[rightWeapon].category === "weapon" && <HeldSword itemId={rightWeapon} />}
+          {isArtisanGear(rightWeapon) ? <HeldGear itemId={rightWeapon} /> : rightWeapon && ITEM_DEFINITIONS[rightWeapon].category === "weapon" && <HeldSword itemId={rightWeapon} />}
         </group>
         <group ref={fpLeftHand} position={[-0.32, -0.28, -0.46]} rotation={[-0.25, -0.25, -0.15]}>
           <mesh position={[0, -0.06, 0.14]} rotation={[Math.PI / 2, 0, 0]}>
@@ -551,7 +594,7 @@ export default function Player({
             <sphereGeometry args={[0.055, 10, 10]} />
             <meshStandardMaterial color={skinColor} roughness={0.75} />
           </mesh>
-          {leftOffhand && ITEM_DEFINITIONS[leftOffhand].category === "weapon" && <HeldSword itemId={leftOffhand} />}
+          {isArtisanGear(leftOffhand) ? <HeldGear itemId={leftOffhand} /> : leftOffhand && ITEM_DEFINITIONS[leftOffhand].category === "weapon" && <HeldSword itemId={leftOffhand} />}
           <group ref={fpPotion} visible={isPotion(leftOffhand)} position={[0, 0.03, -0.05]}>
             <mesh><sphereGeometry args={[0.065, 12, 10]} /><meshStandardMaterial color={leftOffhand && ITEM_DEFINITIONS[leftOffhand].element ? ELEMENT_COLORS[ITEM_DEFINITIONS[leftOffhand].element!] : "#be343b"} roughness={0.18} /></mesh>
             <mesh position={[0, 0.075, 0]}><cylinderGeometry args={[0.02, 0.025, 0.07, 10]} /><meshStandardMaterial color="#bacbd0" metalness={0.4} roughness={0.2} /></mesh>
@@ -595,6 +638,11 @@ export default function Player({
       </group>
     </>
   );
+}
+
+function HeldGear({ itemId }: { itemId: ArtisanGearId }) {
+  const model = useMemo(() => createGearModel(itemId), [itemId]);
+  return <group rotation={[-0.55, 0, -0.2]} scale={0.65}><primitive object={model} /></group>;
 }
 
 function HeldSword({ itemId }: { itemId: NonNullable<PublicEquippedItems["weapon"]> }) {

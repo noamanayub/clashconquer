@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
   BASE_INVENTORY_SLOTS,
+  ARTISAN_GEAR_IDS,
   CONTENT_VERSION,
   CRAFTING_RECIPES,
   EMPTY_EQUIPPED_ITEMS,
@@ -19,6 +20,10 @@ import {
   canGatherNode,
   computeResourceCooldownMs,
   deriveLoadoutStats,
+  getRecipeIngredients,
+  canEquipInSlot,
+  instrumentAbility,
+  weaponAbility,
   matchCraftingGrid,
   nearestResourceNode,
 } from "./index.ts";
@@ -30,7 +35,8 @@ import {
 } from "./multiplayer.ts";
 
 test("item catalog defines all phase 3+ items with bounded stack limits and stats", () => {
-  assert.deepEqual(ITEM_IDS, [
+  assert.deepEqual([...ITEM_IDS].sort(), [
+    ...ARTISAN_GEAR_IDS, "wheat", "corn", "cabbage", "pumpkin",
     "wood",
     "stone",
     "iron",
@@ -64,7 +70,7 @@ test("item catalog defines all phase 3+ items with bounded stack limits and stat
     "key_chest_infirmary",
     "treasure_key",
     "fire_stone", "lightning_stone", "venom_stone", "fire_sword", "lightning_sword", "fire_shield", "lightning_shield", "strong_healing_potion", "poison_potion", "fire_potion", "lightning_potion",
-  ]);
+  ].sort());
   assert.equal(ITEM_DEFINITIONS.wood.maxStack, 99);
   assert.equal(ITEM_DEFINITIONS.stone.maxStack, 99);
   assert.equal(ITEM_DEFINITIONS.iron.maxStack, 99);
@@ -78,6 +84,33 @@ test("item catalog defines all phase 3+ items with bounded stack limits and stat
   assert.ok(ITEM_DEFINITIONS.chest_armor.stats.defense > 0);
   assert.equal(ITEM_DEFINITIONS.healing_potion.maxStack, 5);
   assert.equal(ITEM_DEFINITIONS.healing_potion.stats.healHp, 30);
+});
+
+test("artisan recipes match the published ingredients and each item equips for its world ability", () => {
+  const ingredients = {
+    quickstep_knife: { iron: 2, wood: 1 },
+    reedsteel_glaive: { iron: 3, wood: 2 },
+    hearthbreaker_maul: { stone: 3, iron: 2, wood: 1 },
+    galeweave_bow: { wood: 4, wheat: 2, rare_gem: 1 },
+    stormglass_scepter: { lightning_stone: 1, wood: 3, rare_gem: 1 },
+    hearthsong_lute: { wood: 4, wheat: 2 },
+    wayfarer_flute: { wood: 2, wheat: 1, rare_gem: 1 },
+    ironbeat_drum: { wood: 3, iron: 2, stone: 1 },
+  };
+  for (const id of ARTISAN_GEAR_IDS) {
+    const recipe = CRAFTING_RECIPES.find((entry) => entry.outputId === id)!;
+    assert.deepEqual(getRecipeIngredients(recipe), ingredients[id]);
+    assert.equal(matchCraftingGrid(buildPatternGrid(recipe))?.outputId, id);
+    const def = ITEM_DEFINITIONS[id];
+    if (def.category === "instrument") {
+      assert.ok(instrumentAbility(id));
+      assert.ok(canEquipInSlot(def, "offhand"));
+      assert.ok(!canEquipInSlot(def, "weapon"));
+    } else {
+      assert.ok(weaponAbility(id));
+      assert.ok(canEquipInSlot(def, "weapon"));
+    }
+  }
 });
 
 test("gear and potions only spawn in treasure boxes, while natural resources are infinite with escalating 5s->23s->5s cooldown", () => {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DISTRICTS, FARM, HOUSES } from "@clash/shared";
+import { DISTRICTS, FARM, HOUSES, WORLD_HALF } from "@clash/shared";
 import { grassTuftGeometry } from "./grass-geometry.ts";
 import { DISTANT_GRASS_SETTINGS, GRASS_CELL, GRASS_SETTINGS, grassAllowed, grassCellSamples, grassPatchSlots } from "./grass-layout.ts";
 
@@ -25,7 +25,10 @@ test("grass stays off paths, rivers, building floors, crop fields and district p
   for (const house of HOUSES) assert.equal(grassAllowed(house.x, house.z), false);
   for (const field of FARM.fields) assert.equal(grassAllowed((field.x0 + field.x1) / 2, (field.z0 + field.z1) / 2), false);
   for (const district of DISTRICTS) assert.equal(grassAllowed(district.x, district.z), false);
-  assert.equal(grassAllowed(250, 100), false);
+  assert.equal(grassAllowed(WORLD_HALF + 10, 100), false);
+  assert.equal(grassAllowed(30, 400), false, "no grass on desert sand");
+  assert.equal(grassAllowed(30, -400), false, "no grass on tundra snow");
+  assert.equal(grassAllowed(350, 150), true, "highland meadows keep their grass");
 });
 
 test("streamed patches reproduce identical dense grass when revisiting distant areas", () => {

@@ -1,8 +1,37 @@
 // Shared layout for rendering, navigation, and authoritative collision.
-export const WORLD_HALF = 240;
+// Greenvalley is the meadow core (HUB_HALF); the wilderness biomes fill the ring out to WORLD_HALF.
+export const HUB_HALF = 240;
+export const WORLD_HALF = 600;
+export const OUTLAW_WARD = { x: 112, z: 512, radius: 40 } as const;
+export const OUTLAW_CROSSING = { x: 112, z: 461 } as const;
+export function inOutlawWard(point: { x: number; z: number }) {
+  return Math.max(Math.abs(point.x - OUTLAW_WARD.x), Math.abs(point.z - OUTLAW_WARD.z)) <= OUTLAW_WARD.radius;
+}
+export type Biome = "meadow" | "forest" | "desert" | "snow" | "highlands";
+/** Ring weight 0 (core) .. 1 (wilderness) and north/south vs east/west weight. Mirrored in the ground shader (biomeGlsl). */
+export function biomeMix(x: number, z: number) {
+  const wobble = 12 * Math.sin(x * 0.031) + 10 * Math.sin(z * 0.027);
+  const t = (Math.max(Math.abs(x), Math.abs(z)) + wobble - (HUB_HALF - 10)) / 40;
+  const s = (Math.abs(z) - Math.abs(x) + 40) / 80;
+  const smooth = (v: number) => { const c = Math.min(1, Math.max(0, v)); return c * c * (3 - 2 * c); };
+  return { outer: smooth(t), ns: smooth(s) };
+}
+export function biomeAt(x: number, z: number): Biome {
+  const { outer, ns } = biomeMix(x, z);
+  if (outer < 0.5) return "meadow";
+  return ns >= 0.5 ? (z < 0 ? "snow" : "desert") : x < 0 ? "forest" : "highlands";
+}
+export const biomeGlsl = `
+vec4 biomeWeights(vec2 p){ // x snow, y desert, z forest, w highlands
+  float wob = 12.0 * sin(p.x * 0.031) + 10.0 * sin(p.y * 0.027);
+  float outer = smoothstep(0.0, 1.0, (max(abs(p.x), abs(p.y)) + wob - ${(HUB_HALF - 10).toFixed(1)}) / 40.0);
+  float ns = smoothstep(0.0, 1.0, (abs(p.y) - abs(p.x) + 40.0) / 80.0);
+  return outer * vec4(ns * step(p.y, 0.0), ns * step(0.0, p.y), (1.0 - ns) * step(p.x, 0.0), (1.0 - ns) * step(0.0, p.x));
+}`;
 export const HUB_ROADS = [-112, 0, 112] as const;
 export const HUB_CROSSROADS = [-176, -96, 64, 144] as const;
-export type LandmarkKind = "fountain" | "tower" | "ruins" | "mine" | "shrine" | "arena" | "portal" | "spring" | "dock" | "camp";
+export const ARENA_BENCH_ROWS = [0, 1, 2, 3].map((row) => ({ x: 14 + row * 1.6, height: 1 + row * 1.1, width: 1.6 }));
+export type LandmarkKind = "fountain" | "tower" | "ruins" | "mine" | "shrine" | "arena" | "portal" | "spring" | "dock" | "camp" | "graveyard" | "outlaw" | "quarry";
 export interface District {
   id: string;
   name: string;
@@ -28,6 +57,15 @@ export const DISTRICTS: District[] = [
   { id: "caravan", name: "Wanderers' Caravan", x: -184, z: 144, color: "#c7ab7c", kind: "camp" },
   { id: "springs", name: "Jade Hot Springs", x: 112, z: 176, color: "#88b7a6", kind: "spring" },
   { id: "portal", name: "Wayfarer Portal Garden", x: 0, z: 80, color: "#91b8d3", kind: "portal" },
+  // wilderness landmarks at the end of the main roads, one per biome
+  { id: "frostfang", name: "Frostfang Watchtower", x: 0, z: -400, color: "#bcd3e6", kind: "tower" },
+  { id: "sunscar", name: "Sunscar Ruins", x: 0, z: 400, color: "#d8b27a", kind: "ruins" },
+  { id: "deepwood", name: "Deepwood Shrine", x: -400, z: 64, color: "#6fa27a", kind: "shrine" },
+  { id: "stonecrest", name: "Stonecrest Camp", x: 400, z: 64, color: "#a7a08e", kind: "camp" },
+  { id: "morrowfield", name: "Morrowfield Graves", x: -112, z: 324, color: "#91868a", kind: "graveyard" },
+  { id: "winterrest", name: "Winterrest Necropolis", x: 0, z: -522, color: "#9aacc0", kind: "graveyard" },
+  { id: "quarry", name: "Slatefall Quarry", x: -112, z: 270, color: "#9d9691", kind: "quarry" },
+  { id: "blackglass", name: "Blackglass Ward", x: OUTLAW_WARD.x, z: OUTLAW_WARD.z, color: "#a86556", kind: "outlaw" },
 ];
 export function districtAt(x: number, z: number) {
   let nearest: District | undefined, distance = 43;
@@ -46,7 +84,7 @@ export const HUB_STALLS = [-132, -122, -102, -92].flatMap((x) =>
 );
 export const HUB_TREES = Array.from({ length: 210 }, (_, i) => {
   const hash = (n: number) => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };
-  return [(hash(i + 2) - 0.5) * 448, (hash(i + 713) - 0.5) * 448, 0.9 + hash(i + 51) * 0.8] as const;
+  return [(hash(i + 2) - 0.5) * (HUB_HALF - 16) * 2, (hash(i + 713) - 0.5) * (HUB_HALF - 16) * 2, 0.9 + hash(i + 51) * 0.8] as const;
 }).filter(([x, z]) => (Math.abs(x) > 76 || Math.abs(z) > 76) &&
   !(z > -39 && z < -19) && !onHubRoad(x, z, 8) &&
   !DISTRICTS.some((d) => Math.hypot(x - d.x, z - d.z) < 35) &&
@@ -113,13 +151,46 @@ export function landmarkBoxes(kind: LandmarkKind): LandmarkBox[] {
     for (const x of [-2.8, 2.8]) box(x, 2.8, 1, 0.45, 5.6, 0.5, "#70523a");
     box(0, 5.5, 1, 6.4, 0.5, 0.5, "#70523a");
   } else if (kind === "arena") {
-    for (const side of [-1, 1]) for (let step = 0; step < 4; step++) {
-      box(side * (14 + step * 1.6), 0.5 + step * 0.55, 0, 1.6, 1 + step * 1.1, 30, "#9b998a");
-      for (const half of [-1, 1]) box(half * 8.5, 0.5 + step * 0.55, side * (14 + step * 1.6), 9, 1 + step * 1.1, 1.6, "#9b998a");
+    for (const side of [-1, 1]) for (const [row, bench] of ARENA_BENCH_ROWS.entries()) {
+      box(side * bench.x, bench.height / 2, 0, bench.width, bench.height, 30, "#9b998a");
+      for (const half of [-1, 1]) box(half * 8.5, bench.height / 2, side * bench.x, 9, bench.height, bench.width, "#9b998a");
+      const lower = ARENA_BENCH_ROWS[row - 1]?.height ?? 0;
+      const rise = bench.height - lower;
+      for (const z of [-10.5, 10.5]) for (let stair = 1; stair <= 2; stair++) {
+        const h = rise * stair / 3;
+        box(side * (bench.x - bench.width / 2 - (3 - stair) * 0.52 + 0.26), lower + h / 2, z, 0.52, h, 1.65, "#b1ab98");
+      }
     }
   } else if (kind === "dock") {
     box(0, 0.12, -9, 12, 0.24, 18, "#95724e");
     for (const x of [-5, 5]) for (const z of [-16, -8, -1]) box(x, 0.8, z, 0.35, 1.6, 0.35, "#614b34");
+  } else if (kind === "graveyard") {
+    for (const side of [-1, 1]) {
+      box(side * 15, 0.8, 0, 0.9, 1.6, 29, "#55555b");
+      box(side * 9, 0.8, -14, 12, 1.6, 0.9, "#67616b");
+      box(side * 9, 0.8, 14, 12, 1.6, 0.9, "#67616b");
+      for (const x of [4.5, 8, 11.5]) for (const z of [-8, -4, 0, 4, 8]) {
+        const height = 0.62 + (Math.abs(z + x) % 3) * 0.2;
+        box(side * x, height / 2, z - 0.65, 0.8, height, 0.29, "#85848d");
+        box(side * x, 0.115, z + 0.25, 0.86, 0.23, 1.58, "#6b646e");
+      }
+      box(side * 2.5, 1.75, -9, 1.1, 3.5, 3.7, "#89838e");
+    }
+    box(0, 3.5, -9, 6.1, 1, 4.1, "#55555f");
+  } else if (kind === "outlaw") {
+    for (const side of [-1, 1]) {
+      box(side * 35, 2, 0, 1.1, 4, 70, "#4e4846");
+      for (const end of [-1, 1]) {
+        box(side * 20, 2, end * 35, 30, 4, 1.1, "#5a4c4b");
+        box(side * 5, 3.1, end * 35, 1.6, 6.2, 2.4, "#665251");
+      }
+      for (const z of [-7, 7]) box(side * 8.5, 0.5, z, 2.2, 1, 3.3, "#805a46");
+    }
+  } else if (kind === "quarry") {
+    for (const side of [-1, 1]) for (const [index, z] of [-10, -3, 4, 11].entries()) {
+      box(side * (7 + index % 2), 1.1, z, 3.8, 2.2, 3.9, "#77747b");
+      box(side * (7 - index % 2), 2.6, z + 0.45, 2.1, 1.1, 2.35, "#a59c96");
+    }
   } else {
     box(0, 0.3, 0, 1.8, 0.6, 1.8, "#6b665b");
     for (const bench of CAMP_LAYOUT.benches)

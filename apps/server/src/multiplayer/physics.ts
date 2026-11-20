@@ -1,5 +1,5 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import { BUILDINGS, canReachDoor, DOORS, DOOR_COLLIDERS, groundFloorBox, MAP_COLLIDERS, JAIL_BOXES, JAIL_DOORS, toWorld } from "@clash/shared";
+import { BUILDINGS, BUILD_PROJECTS, canReachDoor, constructionObstacles, DOORS, DOOR_COLLIDERS, groundFloorBox, MAP_COLLIDERS, JAIL_BOXES, JAIL_DOORS, projectBoxes, toWorld, type BuildProject, type ConstructionView, type Obstacle } from "@clash/shared";
 import {
   initialMotion,
   NEUTRAL_INPUT,
@@ -24,6 +24,9 @@ interface Actor {
   combatYaw?: number;
   guardingUntil?: number;
   doors: number; // bitmask of doors this player has open
+  checkedDoors: number;
+  checkedConstruction: number;
+  groundedRestTicks: number;
   body: RAPIER.RigidBody;
   collider: RAPIER.Collider;
   controller: RAPIER.KinematicCharacterController;
@@ -34,6 +37,36 @@ export class WorldPhysics {
   readonly actors = new Map<string, Actor>();
   // door colliders always exist; open doors are filtered out of each player's movement query
   readonly doorByHandle = new Map<number, number>();
+  private readonly constructionStages: ConstructionView = {};
+  private readonly projectColliders = new Map<string, RAPIER.Collider[]>();
+  private villageBoxes: Obstacle[] = MAP_COLLIDERS;
+  private constructionRevision = 0;
+  get obstacles() { return this.villageBoxes; }
+
+  canBuild(project: BuildProject, stage: number) {
+    const newParts = projectBoxes(project, stage).slice(projectBoxes(project, stage - 1).length);
+    return newParts.every((box) => [...this.actors.values()].every(({ motion }) => (
+      Math.abs(motion.x - box.x) > box.w / 2 + 0.34 || Math.abs(motion.z - box.z) > box.d / 2 + 0.34 || Math.abs(motion.y - box.y) > box.h / 2 + 0.92
+    )));
+  }
+
+  setConstruction(stages: ConstructionView) {
+    let changed = false;
+    for (const project of BUILD_PROJECTS) {
+      const stage = stages[project.id] ?? 0;
+      if (stage === (this.constructionStages[project.id] ?? 0)) continue;
+      this.constructionStages[project.id] = stage;
+      for (const collider of this.projectColliders.get(project.id) ?? []) this.world.removeCollider(collider, false);
+      this.projectColliders.set(project.id, projectBoxes(project, stage).map((box) => this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(box.w / 2, box.h / 2, box.d / 2).setTranslation(box.x, box.y, box.z),
+      )));
+      changed = true;
+    }
+    if (!changed) return;
+    this.world.step();
+    this.villageBoxes = [...MAP_COLLIDERS, ...constructionObstacles(stages)];
+    this.constructionRevision++;
+  }
   constructor(readonly jail = false) {
     this.world.timestep = WORLD_DT;
     for (const shape of jail ? JAIL_BOXES.map((b) => ({ half: b.size.map((n) => n / 2) as [number, number, number], position: b.position })) : mapHalfExtents)
@@ -81,7 +114,7 @@ export class WorldPhysics {
     controller.enableSnapToGround(0.3);
     controller.setMaxSlopeClimbAngle(Math.PI / 4);
     this.actors.set(id, {
-      doors: 0,
+      doors: 0, checkedDoors: -1, checkedConstruction: -1, groundedRestTicks: 0,
       body,
       collider,
       controller,
@@ -100,6 +133,7 @@ export class WorldPhysics {
       tick: actor.motion.tick,
       stamina,
     };
+    actor.groundedRestTicks = 0;
     actor.body.setTranslation(position, false);
     actor.body.setNextKinematicTranslation(position);
   }
@@ -129,7 +163,10 @@ export class WorldPhysics {
       m.stamina >= (m.maxStamina ?? 100) &&
       !m.exhausted &&
       !m.knockbackX && !m.knockbackZ &&
-      m.vertical === 0 &&
+      m.vertical <= 0 &&
+      actor.checkedDoors === actor.doors &&
+      actor.checkedConstruction === this.constructionRevision &&
+      actor.groundedRestTicks >= 3 &&
       m.dodgeUntil <= m.tick &&
       m.dodgeReady <= m.tick &&
       input.forward === 0 &&
@@ -139,6 +176,8 @@ export class WorldPhysics {
     ) {
       m.tick += 1;
       m.animation = "Idle";
+      m.jumpHeld = m.dodgeHeld = false;
+      if (input.block) m.spentTick = m.tick;
       return false;
     }
     const prevX = m.x;
@@ -166,6 +205,11 @@ export class WorldPhysics {
       };
     });
     actor.body.setNextKinematicTranslation(actor.motion);
+    const stable = m.grounded && actor.motion.grounded && Math.abs(actor.motion.y - prevY) < 0.001 &&
+      actor.motion.x === prevX && actor.motion.z === prevZ;
+    actor.groundedRestTicks = stable ? actor.groundedRestTicks + 1 : 0;
+    actor.checkedDoors = actor.doors;
+    actor.checkedConstruction = this.constructionRevision;
     return (
       actor.motion.x !== prevX ||
       actor.motion.y !== prevY ||

@@ -1,9 +1,16 @@
 import { WORLD_HALF, HUB_ROADS, HUB_STALLS, HUB_TREES, DISTRICTS, landmarkColliders } from "./hub.ts";
 export * from "./hub.ts";
+export * from "./biomes.ts";
+import { BIOME_OBSTACLES } from "./biomes.ts";
+import { WORLD_SHOPS, shopBoxes } from "./settlement-trade.ts";
+export * from "./settlement-trade.ts";
 export * from "./inventory.ts";
+export * from "./gear.ts";
 export * from "./combat.ts";
 export * from "./civic.ts";
+export * from "./living-world.ts";
 export * from "./npc-combat.ts";
+export * from "./free-will.ts";
 import { ITEM_DEFINITIONS, RESOURCE_NODES } from "./inventory.ts";
 import { MOVE_FRAME_DATA } from "./combat.ts";
 import { z } from "zod";
@@ -397,6 +404,7 @@ export const OBSTACLES: Obstacle[] = [
   ...at(DECOR.windmill[0], DECOR.windmill[1], 0, [[0, 3.5, 0, 4.6, 7, 4.6]], "windmill"),
   ...at(DECOR.sign[0], DECOR.sign[1], 0, [[0, 1, 0, 0.3, 2, 0.3]], "sign"),
   ...FARM_OBSTACLES,
+  ...BIOME_OBSTACLES,
   ...DISTRICTS.flatMap((district) => landmarkColliders(district.kind).map((box, i) => ({
     id: `landmark-${district.id}-${i}`,
     position: [district.x + box.x, box.y, district.z + box.z] as [number, number, number],
@@ -404,13 +412,24 @@ export const OBSTACLES: Obstacle[] = [
   }))),
 ];
 export const SPAWN: [number, number, number] = [0, 1.1, 12];
+const GROUND_TILE = 120;
+function groundTiles(id: string, z0: number, z1: number, y: number, h: number): Obstacle[] {
+  const tiles: Obstacle[] = [];
+  for (let x = -WORLD_HALF; x < WORLD_HALF; x += GROUND_TILE)
+    for (let z = z0; z < z1; z += GROUND_TILE) {
+      const zEnd = Math.min(z + GROUND_TILE, z1);
+      tiles.push({ id: `${id}-${x}-${z}`, position: [x + GROUND_TILE / 2, y, (z + zEnd) / 2], size: [GROUND_TILE, h, zEnd - z] });
+    }
+  return tiles;
+}
 export const MAP_COLLIDERS: Obstacle[] = [
-  { id: "south-ground", position: [0, -0.5, (WORLD_HALF - 24) / 2], size: [WORLD_HALF * 2, 1, WORLD_HALF + 24] },
-  { id: "north-ground", position: [0, -0.5, -(WORLD_HALF + 34) / 2], size: [WORLD_HALF * 2, 1, WORLD_HALF - 34] },
-  { id: "riverbed", position: [0, -1.2, -29], size: [WORLD_HALF * 2, 1, 10] },
+  // ground is tiled: one ~1 km box lets the character controller sink ~0.15 m into it (Rapier)
+  ...groundTiles("south-ground", -24, WORLD_HALF, -0.5, 1),
+  ...groundTiles("north-ground", -WORLD_HALF, -34, -0.5, 1),
+  ...groundTiles("riverbed", -34, -24, -1.2, 1),
   // two shallow steps on each bank so you can walk out of the river
-  { id: "bank-south", position: [0, -0.525, -24.8], size: [WORLD_HALF * 2, 0.35, 1.6] },
-  { id: "bank-north", position: [0, -0.525, -33.2], size: [WORLD_HALF * 2, 0.35, 1.6] },
+  ...groundTiles("bank-south", -25.6, -24, -0.525, 0.35),
+  ...groundTiles("bank-north", -34, -32.4, -0.525, 0.35),
   { id: "bridge-deck", position: [0, 0.08, -29], size: [5.2, 0.45, 10.4] },
   { id: "bridge-west-rail", position: [-2.4, 0.8, -29], size: [0.32, 1, 10] },
   { id: "bridge-east-rail", position: [2.4, 0.8, -29], size: [0.32, 1, 10] },
@@ -426,6 +445,9 @@ export const MAP_COLLIDERS: Obstacle[] = [
   ]),
   { id: "altar-crystal", position: [0, 1.65, -44], size: [1.4, 1.8, 1.4] },
   ...OBSTACLES,
+  ...WORLD_SHOPS.flatMap((shop) => shopBoxes(shop).map((box, index): Obstacle => ({
+    id: `shop-${shop.id}-${index}`, position: [box.x, box.y, box.z], size: [box.w, box.h, box.d],
+  }))),
 ];
 export const MANIFEST = {
   version: CONTENT_VERSION,
@@ -434,7 +456,7 @@ export const MANIFEST = {
   map: {
     id: "greenvalley",
     name: "Greenvalley",
-    collisionVersion: "greenvalley-collision-v7",
+    collisionVersion: "greenvalley-collision-v9",
     bounds: MOVE.bounds,
     spawn: SPAWN,
     obstacles: OBSTACLES,
