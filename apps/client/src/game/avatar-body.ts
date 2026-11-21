@@ -61,11 +61,10 @@ function band(rings: Ring[], y0: number, y1: number, grow: number, n = 2): Ring[
 const trouserLeg = (side: number, bone: number): LoftOpts => ({
   ...legSkin(bone),
   x0: side * HIP_X,
-  seg: 22,
+  seg: 14,
   uRep: 5,
   vRep: 10,
-  // wrinkles need rings: dense at the hip crease and knee, sparse on the smooth runs
-  step: 0.011,
+  step: 0.024,
   shape: (y, c, s) => {
     const a = Math.atan2(s, c);
     return (
@@ -82,10 +81,10 @@ const trouserLeg = (side: number, bone: number): LoftOpts => ({
 const bootShaft = (side: number, bone: number): LoftOpts => ({
   ...legSkin(bone),
   x0: side * HIP_X,
-  seg: 22,
+  seg: 14,
   uRep: 4,
   vRep: 9,
-  step: 0.01,
+  step: 0.022,
   shape: (y, c, s) => {
     const a = Math.atan2(s, c);
     return (
@@ -100,11 +99,11 @@ const bootShaft = (side: number, bone: number): LoftOpts => ({
 });
 const pelvis: LoftOpts = {
   ...TORSO,
-  seg: 36,
+  seg: 20,
   sq: 2.3,
   uRep: 9,
   vRep: 10,
-  step: 0.012,
+  step: 0.024,
   shape: (y, c, s) =>
     0.006 * bump(y - 0.915, 0.05) * clamp(-s) * (bump(Math.abs(c) - 0.5, 0.42) - 0.55 * bump(c, 0.12)) + // seat
     0.003 * Math.sin((y - Math.abs(c) * 0.07) * 125) * bump(y - 0.89, 0.04) * clamp(s),
@@ -114,22 +113,22 @@ const pelvis: LoftOpts = {
 const tabs = (c: number, s: number) => Math.sin(Math.atan2(s, c) * 4);
 const skirt: LoftOpts = {
   ...TORSO,
-  seg: 96,
+  seg: 44,
   sq: 2.3,
   uRep: 8,
   vRep: 9,
-  step: 0.012,
+  step: 0.024,
   shape: (y, c, s) => (0.003 * Math.abs(tabs(c, s)) - 0.006 * bump(tabs(c, s), 0.14)) * ramp(1.02, 0.96, y),
   lift: (y, c, s) => 0.02 * bump(tabs(c, s), 0.3) * ramp(0.99, 0.91, y),
   shade: (y, c, s) => 1 - 0.5 * bump(tabs(c, s), 0.12) * ramp(1.02, 0.97, y) - 0.3 * ramp(1.0, 1.03, y) + 0.22 * ramp(0.93, 0.91, y) * (1 - bump(tabs(c, s), 0.3)),
 };
 const jerkin: LoftOpts = {
   ...TORSO,
-  seg: 48,
+  seg: 28,
   sq: 2.25,
   uRep: 11,
   vRep: 12,
-  step: 0.012,
+  step: 0.024,
   lift: (y, _c, s) => tilt(y, s),
   shape: (y, c, s) => {
     const a = Math.atan2(s, c);
@@ -146,14 +145,14 @@ const jerkin: LoftOpts = {
     0.12 * bump(fromFront(c, s) - 0.42, 0.3) * bump(y - 1.335, 0.07) * clamp(s) - // worn where it stands proud
     0.14 * ramp(1.075, 1.045, y),
 };
-const belt: LoftOpts = { ...TORSO, seg: 48, sq: 2.25, uRep: 10, vRep: 10, step: 0.008, shade: (y) => 1 - 0.32 * (bump(y - 1.034, 0.003) + bump(y - 1.066, 0.003)) };
+const belt: LoftOpts = { ...TORSO, seg: 28, sq: 2.25, uRep: 10, vRep: 10, step: 0.016, shade: (y) => 1 - 0.32 * (bump(y - 1.034, 0.003) + bump(y - 1.066, 0.003)) };
 const cowl: LoftOpts = {
   ...TORSO,
-  seg: 48,
+  seg: 28,
   sq: 2.2,
   uRep: 7,
   vRep: 8,
-  step: 0.01,
+  step: 0.022,
   // the lower edge rides up over the shoulders and dips to a point on the chest
   lift: (y, c, s) => tilt(y, s) + ramp(1.46, 1.345, y) * (0.04 * (1 - Math.abs(s) ** 1.5) - 0.022 * bump(fromFront(c, s), 0.4)),
   shape: (y, c, s) => {
@@ -165,10 +164,10 @@ const cowl: LoftOpts = {
 const sleeve = (side: number, bone: number): LoftOpts => ({
   ...armSkin(bone),
   x0: side * SHOULDER_X,
-  seg: 20,
+  seg: 14,
   uRep: 4,
   vRep: 9,
-  step: 0.0095,
+  step: 0.022,
   shape: (y, c, s) => {
     const a = Math.atan2(s, c),
       // ruching: compressed folds, deepest in the elbow crook
@@ -185,10 +184,10 @@ const sleeve = (side: number, bone: number): LoftOpts => ({
 const bracer = (side: number, bone: number): LoftOpts => ({
   ...armSkin(bone),
   x0: side * SHOULDER_X,
-  seg: 20,
+  seg: 14,
   uRep: 3,
   vRep: 8,
-  step: 0.01,
+  step: 0.022,
   // a stiffened plate along the outside of the forearm, laced shut along the inside
   shape: (y, c) => 0.0028 * clamp(c * 1.6) * bump(y - 0.995, 0.085) + 0.0014 * bump(1 + c, 0.06),
   shade: (y, c) => 0.94 + 0.16 * clamp(c * 1.6) * bump(y - 0.995, 0.085) - 0.4 * bump(1 + c, 0.06) * (0.5 + 0.5 * Math.sin(y * 330)),
@@ -196,10 +195,10 @@ const bracer = (side: number, bone: number): LoftOpts => ({
 const neck: LoftOpts = {
   bone0: 1,
   joints: [[2, 1.54, 0.055]],
-  seg: 28,
+  seg: 16,
   uRep: 5,
   vRep: 12,
-  step: 0.012,
+  step: 0.024,
   lift: (y, _c, s) => -0.02 * s * ramp(1.54, 1.47, y),
   shape: (y, c, s) => {
     const front = fromFront(c, s); // 0 at the throat, PI at the nape
@@ -290,11 +289,11 @@ const buckleOn = (f: Frame, across: number, along: number, bar = 0.004, lift = 0
 function pouch(f: Frame, w: number, h: number, d: number) {
   return {
     leather: [
-      mount(mergeVertices(new RoundedBoxGeometry(h, w, d, 3, d * 0.42)), f, d / 2 - 0.004, 0.74),
-      mount(mergeVertices(new RoundedBoxGeometry(h * 0.52, w * 1.06, d, 3, d * 0.42)), shift(f, h * 0.27, 0), d / 2 - 0.001, 0.98),
+      mount(mergeVertices(new RoundedBoxGeometry(h, w, d, 1, d * 0.38)), f, d / 2 - 0.004, 0.74),
+      mount(mergeVertices(new RoundedBoxGeometry(h * 0.52, w * 1.06, d, 1, d * 0.38)), shift(f, h * 0.27, 0), d / 2 - 0.001, 0.98),
       mount(new BoxGeometry(0.07, 0.014, 0.004), shift(f, h * 0.56, 0), 0.004, 0.85), // belt loop
     ],
-    metal: [mount(new SphereGeometry(0.0055, 10, 8), shift(f, h * 0.06, 0), d + 0.0005)],
+    metal: [mount(new SphereGeometry(0.0055, 8, 6), shift(f, h * 0.06, 0), d + 0.0005)],
   };
 }
 
@@ -319,8 +318,8 @@ function pauldron() {
   const plates = shapes.flatMap((at, k) =>
     [true, false].map((flip) =>
       grid(
-        24,
-        8,
+        14,
+        5,
         (u, v) => ({
           p: at(u, v),
           uv: [u * 3, v * 1.2],
@@ -333,7 +332,7 @@ function pauldron() {
   );
   // rolled edge along every lip
   const edges = shapes.map((at) =>
-    tube(Array.from({ length: 33 }, (_, i) => new Vector3(...at(i / 32, 1))), { seg: 6, up: new Vector3(0, 1, 0), radius: () => 0.0034, vRep: 6, shade: () => 1.15 }),
+    tube(Array.from({ length: 17 }, (_, i) => new Vector3(...at(i / 16, 1))), { seg: 5, up: new Vector3(0, 1, 0), radius: () => 0.0034, vRep: 6, shade: () => 1.15 }),
   );
   const rivets = shapes.flatMap((at, k) => (k ? [0.07, 0.93] : [0.2, 0.35, 0.5, 0.65, 0.8]).map((u) => G(new SphereGeometry(0.0046, 8, 6), at(u, k ? 0.62 : 0.86))));
   return { plates, edges, rivets };

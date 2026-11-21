@@ -722,11 +722,18 @@ export class SurvivalMatchController {
     for (const p of this.aliveParticipants()) {
       const lease = this.room.members.get(p.userId);
       if (!lease || lease.locationState !== "WORLD") continue;
-      const command =
-        lease.connected && !lease.revoked ? lease.inputs.shift() : undefined;
       const actorPhysics = this.room.civic?.physics(lease.userId) ?? this.physics;
-      actorPhysics.move(lease.userId, command?.input ?? NEUTRAL_INPUT);
-      if (command) lease.lastInputSeq = command.inputSeq;
+      if (lease.connected && !lease.revoked && lease.inputs.length > 0) {
+        const drain = lease.inputs.length > 8 ? 3 : lease.inputs.length > 3 ? 2 : 1;
+        for (let step = 0; step < drain; step++) {
+          const command = lease.inputs.shift();
+          if (!command) break;
+          actorPhysics.move(lease.userId, command.input);
+          lease.lastInputSeq = command.inputSeq;
+        }
+      } else {
+        actorPhysics.move(lease.userId, NEUTRAL_INPUT);
+      }
       const actor = (this.room.civic?.physics(lease.userId) ?? this.physics).actors.get(lease.userId);
       if (actor) {
         lease.vitals.stamina = actor.motion.stamina;

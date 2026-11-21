@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BoxGeometry, DoubleSide, MeshStandardMaterial, Shape, type Group } from "three";
+import { BoxGeometry, type BufferGeometry, DoubleSide, MeshStandardMaterial, PlaneGeometry, Shape, type Group } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { StairStep, StairRailings } from "./Stairs";
 import { shared } from "./materials";
@@ -23,18 +23,41 @@ import {
 const flat = (color: string, extra: Partial<ConstructorParameters<typeof MeshStandardMaterial>[0]> = {}) =>
   new MeshStandardMaterial({ color, roughness: 1, ...extra });
 
+const glassCache = new Map<string, MeshStandardMaterial>();
+function getGlassMat(color: string) {
+  let m = glassCache.get(color);
+  if (!m) {
+    // Realistic architectural glass: cool sky-reflective panes by day, cozy warm candlelight glow by dusk/night
+    m = new MeshStandardMaterial({
+      color: "#6b8ba8",
+      emissive: color,
+      emissiveIntensity: 0.14,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      side: DoubleSide,
+      roughness: 0.08,
+      metalness: 0.72,
+    });
+    glassCache.set(color, m);
+  }
+  return m;
+}
+/** Smoothly transitions window glass from cool daytime sky reflections to warm golden interior candlelight at dusk/night. */
+export function updateWindowGlassLighting(daylight: number) {
+  const night = Math.max(0, Math.min(1, 1.1 - daylight * 1.15));
+  const emissiveIntensity = 0.08 + night * 0.88;
+  const opacity = 0.46 + night * 0.28;
+  const metalness = 0.76 - night * 0.42;
+  for (const m of glassCache.values()) {
+    m.emissiveIntensity = emissiveIntensity;
+    m.opacity = opacity;
+    m.metalness = metalness;
+  }
+}
+
 function WindowGlass({ color }: { color: string }) {
-  return (
-    <meshStandardMaterial
-      color={color}
-      transparent
-      opacity={0.16}
-      depthWrite={false}
-      side={DoubleSide}
-      roughness={0.15}
-      metalness={0}
-    />
-  );
+  return <primitive object={getGlassMat(color)} attach="material" />;
 }
 
 interface Theme {
@@ -117,6 +140,30 @@ const Chimney = ({ x, y, z, h = 2.6, glow = false }: { x: number; y: number; z: 
   </group>
 );
 
+const castleCrenelCache = new Map<number, BufferGeometry>();
+function getCastleCrenelGeo(top: number) {
+  let g = castleCrenelCache.get(top);
+  if (g) return g;
+  const parts: BufferGeometry[] = [];
+  const push = (x: number, y: number, z: number, w: number, h: number, d: number) => {
+    const b = new BoxGeometry(w, h, d);
+    b.translate(x, y, z);
+    parts.push(b);
+  };
+  for (let i = -11; i <= 11; i++) {
+    push(i * 2.2, top + 0.85, 10.15, 1.2, 1.3, 0.8);
+    push(i * 2.2, top + 0.85, -10.15, 1.2, 1.3, 0.8);
+  }
+  for (let i = -4; i <= 4; i++) {
+    push(24.15, top + 0.85, i * 2.2, 0.8, 1.3, 1.2);
+    push(-24.15, top + 0.85, i * 2.2, 0.8, 1.3, 1.2);
+  }
+  g = mergeGeometries(parts)!;
+  parts.forEach((p) => p.dispose());
+  castleCrenelCache.set(top, g);
+  return g;
+}
+
 function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme; detailed?: boolean }) {
   const top = def.floors * def.floorH,
     f = def.foot;
@@ -178,27 +225,15 @@ function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme
         </>
       );
     case "castle": {
-      // flat battlemented roof + a central keep tower with a flag
-      const stone = shared("stone", 3.2),
-        crenel = [];
-      for (let i = -11; detailed && i <= 11; i++) {
-        crenel.push([i * 2.2, top + 0.85, 10.15, 1.2, 1.3, 0.8]);
-        crenel.push([i * 2.2, top + 0.85, -10.15, 1.2, 1.3, 0.8]);
-      }
-      for (let i = -4; detailed && i <= 4; i++) {
-        crenel.push([24.15, top + 0.85, i * 2.2, 0.8, 1.3, 1.2]);
-        crenel.push([-24.15, top + 0.85, i * 2.2, 0.8, 1.3, 1.2]);
-      }
+      // flat battlemented roof (64 crenellations merged into 1 draw call!) + central keep tower with flags
+      const stone = shared("stone", 3.2);
+      const crenelGeo = detailed ? getCastleCrenelGeo(top) : null;
       return (
         <>
           <mesh position={[0, top + 0.2, 0]} material={stone} castShadow receiveShadow>
             <boxGeometry args={[49.4, 0.4, 21.4]} />
           </mesh>
-          {crenel.map((c, i) => (
-            <mesh key={i} position={[c[0], c[1], c[2]]} material={stone} castShadow>
-              <boxGeometry args={[c[3], c[4], c[5]]} />
-            </mesh>
-          ))}
+          {crenelGeo && <mesh geometry={crenelGeo} material={stone} castShadow />}
           <mesh position={[0, top + 5, -1]} material={stone} castShadow>
             <boxGeometry args={[14, 9.6, 10]} />
           </mesh>
@@ -278,7 +313,7 @@ type Item =
   | { t: "wall" | "slab" | "stair"; b: Box }
   | { t: "prop"; b: Box; color: string; glow?: boolean };
 const CELL = 8;
-export function Building({ def }: { def: BuildingDef }) {
+export const Building = memo(function Building({ def }: { def: BuildingDef }) {
   const bigRef = useRef<Group>(null),
     cellRefs = useRef<(Group | null)[]>([]),
     tick = useRef(0),
@@ -315,35 +350,121 @@ export function Building({ def }: { def: BuildingDef }) {
     groundFloor = groundFloorBox(def),
     th = def.thick ?? THICK,
     trimMat = useMemo(() => flat(theme.trim), [theme]);
-  const { cells, bigSolid, bigRest } = useMemo(() => {
-    const map = new Map<string, { x: number; z: number; solid: Item[]; rest: Item[] }>(),
-      bigSolid: Item[] = [],
+  const { cells, bigRest } = useMemo(() => {
+    const map = new Map<string, { x: number; z: number; rest: Item[] }>(),
       bigRest: Item[] = [],
       add = (item: Item) => {
-        const b = item.b,
-          solid = item.t === "wall" || item.t === "slab" || item.t === "stair";
-        if (Math.max(b.w, b.d) > 9) return void (solid ? bigSolid : bigRest).push(item);
+        const b = item.b;
+        if (Math.max(b.w, b.d) > 9) return void bigRest.push(item);
         const gx = Math.floor(b.x / CELL),
           gz = Math.floor(b.z / CELL),
           k = gx + "," + gz;
         let c = map.get(k);
-        if (!c) map.set(k, (c = { x: (gx + 0.5) * CELL, z: (gz + 0.5) * CELL, solid: [], rest: [] }));
-        (solid ? c.solid : c.rest).push(item);
+        if (!c) map.set(k, (c = { x: (gx + 0.5) * CELL, z: (gz + 0.5) * CELL, rest: [] }));
+        c.rest.push(item);
       };
-    walls.filter((w) => w.inner).forEach((w) => add({ t: "wall", b: w.box }));
-    slabBoxes(def).forEach((b) => add({ t: "slab", b }));
-    stairBoxes(def).forEach((b) => add({ t: "stair", b }));
     def.props.forEach((p) => {
       if (!p.hidden) add({ t: "prop", b: propBox(def, p), color: p.color, glow: p.glow });
     });
     return {
       cells: [...map.values()].map((c) => ({ ...c, w: toWorld(def, { x: c.x, z: c.z, y: 0, w: 0, h: 0, d: 0 }) })),
-      bigSolid,
       bigRest,
     };
-  }, [def, walls]);
+  }, [def]);
   const cellsRef = useRef(cells);
   cellsRef.current = cells;
+  const { extWallGeo, innerWallGeo, slabGeo, trimGeo, glassGeo, stairs } = useMemo(() => {
+    const extParts: BufferGeometry[] = [];
+    const innerParts: BufferGeometry[] = [];
+    for (const w of walls) {
+      const g = new BoxGeometry(w.box.w, w.box.h, w.box.d);
+      g.translate(w.box.x, w.box.y, w.box.z);
+      if (w.inner) innerParts.push(g);
+      else extParts.push(g);
+    }
+    const slabParts: BufferGeometry[] = [];
+    for (const b of slabBoxes(def)) {
+      const g = new BoxGeometry(b.w, b.h, b.d);
+      g.translate(b.x, b.y, b.z);
+      slabParts.push(g);
+    }
+    const trimParts: BufferGeometry[] = [];
+    const glassParts: BufferGeometry[] = [];
+    const addBox = (arr: BufferGeometry[], bw: number, bh: number, bd: number, x: number, y: number, z: number) => {
+      const g = new BoxGeometry(bw, bh, bd);
+      g.translate(x, y, z);
+      arr.push(g);
+    };
+    for (const wl of def.walls) {
+      const alongX = wl.a[1] === wl.b[1],
+        sign = alongX ? Math.sign(wl.b[0] - wl.a[0]) : Math.sign(wl.b[1] - wl.a[1]),
+        base = (wl.floor ?? 0) * def.floorH;
+      for (const o of wl.open ?? []) {
+        const cx = alongX ? wl.a[0] + sign * o.t : wl.a[0],
+          cz = alongX ? wl.a[1] : wl.a[1] + sign * o.t,
+          h = o.h ?? (o.door ? 2.4 : 1.2),
+          y = base + (o.door ? h / 2 : (o.sill ?? 0.9) + h / 2);
+        if (o.door) {
+          for (const s of [-1, 1]) {
+            addBox(
+              trimParts,
+              alongX ? 0.14 : th + 0.1,
+              h,
+              alongX ? th + 0.1 : 0.14,
+              alongX ? cx + (s * o.w) / 2 : cx,
+              y,
+              alongX ? cz : cz + (s * o.w) / 2,
+            );
+          }
+          continue;
+        }
+        const gp = new PlaneGeometry(o.w, h);
+        if (!alongX) gp.rotateY(Math.PI / 2);
+        gp.translate(cx, y, cz);
+        glassParts.push(gp);
+        for (const side of [-1, 1]) {
+          const sx = alongX ? cx : cx + side * (th / 2 + 0.02);
+          const sz = alongX ? cz + side * (th / 2 + 0.02) : cz;
+          // vertical mullion, horizontal transom, and sill
+          addBox(trimParts, alongX ? 0.07 : 0.09, h + 0.12, alongX ? 0.09 : 0.07, sx, y, sz);
+          addBox(trimParts, alongX ? o.w + 0.14 : 0.09, 0.07, alongX ? 0.09 : o.w + 0.14, sx, y, sz);
+          addBox(
+            trimParts,
+            alongX ? o.w + 0.3 : 0.22,
+            0.1,
+            alongX ? 0.22 : o.w + 0.3,
+            alongX ? sx : sx + side * 0.06,
+            y - h / 2 - 0.05,
+            alongX ? sz + side * 0.06 : sz,
+          );
+        }
+      }
+    }
+    const mergeAndFree = (arr: BufferGeometry[]) => {
+      if (!arr.length) return null;
+      const merged = mergeGeometries(arr);
+      for (const g of arr) g.dispose();
+      return merged;
+    };
+    return {
+      extWallGeo: mergeAndFree(extParts),
+      innerWallGeo: mergeAndFree(innerParts),
+      slabGeo: mergeAndFree(slabParts),
+      trimGeo: mergeAndFree(trimParts),
+      glassGeo: mergeAndFree(glassParts),
+      stairs: stairBoxes(def),
+    };
+  }, [def, th, walls]);
+  useEffect(
+    () => () => {
+      extWallGeo?.dispose();
+      innerWallGeo?.dispose();
+      slabGeo?.dispose();
+      trimGeo?.dispose();
+      glassGeo?.dispose();
+    },
+    [extWallGeo, innerWallGeo, slabGeo, trimGeo, glassGeo],
+  );
   const mesh = (it: Item, i: number) => it.t === "stair" ? (
     <StairStep key={i} box={it.b} stone={def.style === "castle"} />
   ) : (
@@ -358,15 +479,9 @@ export function Building({ def }: { def: BuildingDef }) {
   );
   return (
     <group position={[def.x, 0, def.z]} rotation={[0, def.yaw, 0]}>
-      {/* exterior shell: camera is kept from clipping through it */}
+      {/* exterior shell: merged into 1 wall draw call for fast rendering */}
       <group userData={{ cameraObstacle: true }}>
-        {walls
-          .filter((w) => !w.inner)
-          .map((w, i) => (
-            <mesh key={i} position={[w.box.x, w.box.y, w.box.z]} material={theme.wall} castShadow receiveShadow>
-              <boxGeometry args={[w.box.w, w.box.h, w.box.d]} />
-            </mesh>
-          ))}
+        {extWallGeo && <mesh geometry={extWallGeo} material={theme.wall} castShadow receiveShadow />}
         {def.style === "castle" &&
           [-1, 1].flatMap((sx) => [-1, 1].map((sz) => (
             <mesh key={`${sx}${sz}`} position={[sx * 25.2, (2 * def.floorH + 5) / 2, sz * 11.2]} material={theme.wall} castShadow receiveShadow>
@@ -379,66 +494,29 @@ export function Building({ def }: { def: BuildingDef }) {
       <mesh position={[groundFloor.x, groundFloor.y, groundFloor.z]} material={floorMat} receiveShadow>
         <boxGeometry args={[groundFloor.w, groundFloor.h, groundFloor.d]} />
       </mesh>
-      <group userData={{ cameraObstacle: true, lodInterior: true }}>{bigSolid.map(mesh)}</group>
+      {/* merged interior walls, floor slabs, and stairs (cuts 100+ meshes per building to ~3!) */}
+      <group userData={{ cameraObstacle: true, lodInterior: true }}>
+        {innerWallGeo && <mesh geometry={innerWallGeo} material={inner} receiveShadow />}
+        {slabGeo && <mesh geometry={slabGeo} material={floorMat} receiveShadow />}
+        {stairs.map((b, i) => <StairStep key={i} box={b} stone={def.style === "castle"} />)}
+      </group>
       <group ref={bigRef} userData={{ lodInterior: true }}>{bigRest.map(mesh)}</group>
       {cells.map((c, i) => (
         <group
           key={i}
+          ref={(g) => { cellRefs.current[i] = g; }}
           userData={{ lodInterior: true }}
         >
-          <group userData={{ cameraObstacle: true }}>{c.solid.map(mesh)}</group>
-          <group ref={(g) => { cellRefs.current[i] = g; }}>{c.rest.map(mesh)}</group>
+          {c.rest.map(mesh)}
         </group>
       ))}
       <StairRailings def={def} />
       {DOORS.filter((d) => d.building === def.id).map((d) => (
         <DoorLeaf key={d.index} d={d} mat={doorMat} />
       ))}
-      {/* windows (glass + frame on both faces) and door frames */}
-      {def.walls.map((wl, wi) => {
-        const alongX = wl.a[1] === wl.b[1],
-          sign = alongX ? Math.sign(wl.b[0] - wl.a[0]) : Math.sign(wl.b[1] - wl.a[1]),
-          base = (wl.floor ?? 0) * def.floorH;
-        return (wl.open ?? []).map((o, oi) => {
-          const cx = alongX ? wl.a[0] + sign * o.t : wl.a[0],
-            cz = alongX ? wl.a[1] : wl.a[1] + sign * o.t,
-            h = o.h ?? (o.door ? 2.4 : 1.2),
-            y = base + (o.door ? h / 2 : (o.sill ?? 0.9) + h / 2);
-          if (o.door)
-            return [-1, 1].map((s) => (
-              <mesh
-                key={`${wi}-${oi}-${s}`}
-                position={[alongX ? cx + (s * o.w) / 2 : cx, y, alongX ? cz : cz + (s * o.w) / 2]}
-                material={trimMat}
-                castShadow
-              >
-                <boxGeometry args={alongX ? [0.14, h, th + 0.1] : [th + 0.1, h, 0.14]} />
-              </mesh>
-            ));
-          return <group key={`${wi}-${oi}`}>
-            <mesh position={[cx, y, cz]} rotation={[0, alongX ? 0 : Math.PI / 2, 0]}>
-              <planeGeometry args={[o.w, h]} />
-              <WindowGlass color={theme.glass} />
-            </mesh>
-            {[-1, 1].map((side) => (
-            <group
-              key={`${wi}-${oi}-${side}`}
-              position={[alongX ? cx : cx + side * (th / 2 + 0.02), y, alongX ? cz + side * (th / 2 + 0.02) : cz]}
-              rotation={[0, alongX ? 0 : Math.PI / 2, 0]}
-            >
-              <mesh material={trimMat}>
-                <boxGeometry args={[0.07, h + 0.12, 0.09]} />
-              </mesh>
-              <mesh material={trimMat}>
-                <boxGeometry args={[o.w + 0.14, 0.07, 0.09]} />
-              </mesh>
-              <mesh position={[0, -h / 2 - 0.05, side * 0.06]} material={trimMat}>
-                <boxGeometry args={[o.w + 0.3, 0.1, 0.22]} />
-              </mesh>
-            </group>
-          ))}</group>;
-        });
-      })}
+      {/* merged windows (glass + frame on both faces) and door frames — 2 draw calls total */}
+      {trimGeo && <mesh geometry={trimGeo} material={trimMat} castShadow />}
+      {glassGeo && <mesh geometry={glassGeo} material={getGlassMat(theme.glass)} />}
       {def.style === "manor" && (
         <>
           {/* cream plinth and corner quoins */}
@@ -484,7 +562,7 @@ export function Building({ def }: { def: BuildingDef }) {
       )}
     </group>
   );
-}
+});
 export const HOUSE_LOOK: Record<string, { wall: string; roof: string; hipped: boolean }> = {
   hearth: { wall: "#ecdcb8", roof: "#b04a32", hipped: true },
   forge: { wall: "#7d7a74", roof: "#3a3d45", hipped: false },
@@ -495,25 +573,51 @@ export const HOUSE_LOOK: Record<string, { wall: string; roof: string; hipped: bo
   barn: { wall: "#c4624a", roof: "#8a3a30", hipped: false },
 };
 
-// The distant shell uses the same wall openings, materials, and roof shapes, without rooms or furniture.
-export function BuildingProxy({ def }: { def: BuildingDef }) {
+const proxyGeoCache = new Map<string, { walls: BufferGeometry; glassGeo: BufferGeometry | null }>();
+function getBuildingProxyGeos(def: BuildingDef) {
+  let cached = proxyGeoCache.get(def.id);
+  if (cached) return cached;
+  const parts = wallBoxes(def, { windowOpenings: true }).filter((w) => !w.inner).map(({ box }) => {
+    const geo = new BoxGeometry(box.w, box.h, box.d);
+    geo.translate(box.x, box.y, box.z);
+    return geo;
+  });
+  const merged = mergeGeometries(parts)!;
+  parts.forEach((g) => g.dispose());
+  const glassParts: BufferGeometry[] = [];
+  for (const wl of def.walls) {
+    const alongX = wl.a[1] === wl.b[1],
+      sign = alongX ? Math.sign(wl.b[0] - wl.a[0]) : Math.sign(wl.b[1] - wl.a[1]),
+      base = (wl.floor ?? 0) * def.floorH;
+    for (const o of wl.open ?? []) {
+      if (o.door) continue;
+      const cx = alongX ? wl.a[0] + sign * o.t : wl.a[0],
+        cz = alongX ? wl.a[1] : wl.a[1] + sign * o.t,
+        h = o.h ?? 1.2,
+        y = base + (o.sill ?? 0.9) + h / 2;
+      const gp = new PlaneGeometry(o.w, h);
+      if (!alongX) gp.rotateY(Math.PI / 2);
+      gp.translate(cx, y, cz);
+      glassParts.push(gp);
+    }
+  }
+  const glassMerged = glassParts.length ? mergeGeometries(glassParts) : null;
+  glassParts.forEach((g) => g.dispose());
+  cached = { walls: merged, glassGeo: glassMerged };
+  proxyGeoCache.set(def.id, cached);
+  return cached;
+}
+
+// The distant shell uses the same wall openings, reflective window glass, materials, and roof shapes, without rooms or furniture.
+export const BuildingProxy = memo(function BuildingProxy({ def }: { def: BuildingDef }) {
   const theme = useMemo(() => makeTheme(def.style), [def.style]);
-  const walls = useMemo(() => {
-    const parts = wallBoxes(def, { windowOpenings: true }).filter((w) => !w.inner).map(({ box }) => {
-      const geo = new BoxGeometry(box.w, box.h, box.d);
-      geo.translate(box.x, box.y, box.z);
-      return geo;
-    });
-    const merged = mergeGeometries(parts)!;
-    parts.forEach((g) => g.dispose());
-    return merged;
-  }, [def]);
-  useEffect(() => () => walls.dispose(), [walls]);
-  return <group position={[def.x, 0, def.z]} rotation={[0, def.yaw, 0]}>
-    <mesh geometry={walls} material={theme.wall} />
+  const { walls, glassGeo } = useMemo(() => getBuildingProxyGeos(def), [def]);
+  return <group position={[def.x, 0, def.z]} rotation={[0, def.yaw, 0]} dispose={null}>
+    <mesh geometry={walls} material={theme.wall} castShadow receiveShadow />
+    {glassGeo && <mesh geometry={glassGeo} material={getGlassMat(theme.glass)} />}
     <Roofs def={def} theme={theme} detailed={false} />
     {def.style === "castle" && [-1, 1].flatMap((sx) => [-1, 1].map((sz) =>
-      <mesh key={`${sx}-${sz}`} position={[sx * 25.2, (2 * def.floorH + 5) / 2, sz * 11.2]} material={theme.wall}>
+      <mesh key={`${sx}-${sz}`} position={[sx * 25.2, (2 * def.floorH + 5) / 2, sz * 11.2]} material={theme.wall} castShadow>
         <cylinderGeometry args={[2.4, 2.6, 2 * def.floorH + 5, 8]} />
       </mesh>))}
     {DOORS.filter((d) => d.building === def.id).map((d) =>
@@ -521,4 +625,4 @@ export function BuildingProxy({ def }: { def: BuildingDef }) {
         <boxGeometry args={d.local.alongX ? [d.w, d.h, 0.08] : [0.08, d.h, d.w]} />
       </mesh>)}
   </group>;
-}
+});

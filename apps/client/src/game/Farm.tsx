@@ -85,9 +85,14 @@ function FieldProxy({ f, stage }: { f: FieldLayout; stage: number }) {
     </mesh>)}
   </group>;
 }
+const cropGeoCache = new Map<string, BufferGeometry>();
+function getCropGeometry(crop: string): BufferGeometry {
+  let cached = cropGeoCache.get(crop);
+  if (!cached) cropGeoCache.set(crop, (cached = cropGeometry(crop)));
+  return cached;
+}
 function Field({ f, stage = 3 }: { f: FieldLayout; stage?: number }) {
-  const geometry = useMemo(() => cropGeometry(f.crop), [f.crop]);
-  useEffect(() => () => geometry.dispose(), [geometry]);
+  const geometry = useMemo(() => getCropGeometry(f.crop), [f.crop]);
   const sp = SPACING[f.crop],
     nx = Math.floor((f.x1 - f.x0 - 1.2) / sp),
     nz = Math.floor((f.z1 - f.z0 - 1.2) / sp),
@@ -122,7 +127,7 @@ function Field({ f, stage = 3 }: { f: FieldLayout; stage?: number }) {
         <planeGeometry args={[w, d]} />
         <primitive object={shared("dirt", 2.2, SOIL[f.crop], 3)} attach="material" />
       </mesh>
-      {stage > 0 && <instancedMesh ref={populate} args={[geometry, undefined, count]} frustumCulled={false} castShadow>
+      {stage > 0 && <instancedMesh ref={populate} args={[geometry, undefined, count]} frustumCulled={false}>
         <meshStandardMaterial vertexColors roughness={0.9} side={2} />
       </instancedMesh>}
     </Lod>

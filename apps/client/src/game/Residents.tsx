@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Group, Vector3 } from "three";
+import { CapsuleGeometry, CylinderGeometry, Group, MeshStandardMaterial, SphereGeometry, Vector3 } from "three";
 import { EMPTY_PUBLIC_EQUIPMENT, type NpcState } from "@clash/shared";
 import type { RealmConnection } from "../network/connection";
 import { NpcAttackEffects, npcRenderTime } from "./NpcCombat";
@@ -9,7 +9,22 @@ import { getNpcProfile } from "./npc-gear";
 
 const bareHanded: RoleGear = { showCape: false, showTabard: false, showScabbard: false };
 const workAction = /^(Cutting|Breaking|Mining|Chopping|Building|Forging) /;
-const reducedDetail = { low: 24, medium: 40, high: 55 };
+const reducedDetail = { low: 18, medium: 28, high: 40 };
+
+// Shared proxy geometries & cached materials for distant NPC silhouettes (zero per-NPC GPU allocations)
+const PROXY_LEGS = new CylinderGeometry(0.16, 0.14, 0.56, 7);
+const PROXY_TORSO = new CapsuleGeometry(0.21, 0.34, 4, 8);
+const PROXY_HEAD = new SphereGeometry(0.155, 8, 6);
+const PROXY_PANTS_MAT = new MeshStandardMaterial({ color: "#3c404a", roughness: 0.9 });
+const PROXY_SKIN_MAT = new MeshStandardMaterial({ color: "#c49472", roughness: 0.8 });
+const proxyColorMats = new Map<string, MeshStandardMaterial>();
+function getProxyMat(color: string) {
+  let m = proxyColorMats.get(color);
+  if (!m) proxyColorMats.set(color, (m = new MeshStandardMaterial({ color, roughness: 0.85 })));
+  return m;
+}
+// Global mount throttle: max 1 NPC upgrades to a full <Avatar> per 80ms so entering the village never spikes!
+let lastNpcDetailUpgradeMs = 0;
 
 const Resident = memo(function Resident({
   npc,
@@ -28,25 +43,47 @@ const Resident = memo(function Resident({
     point = useRef(new Vector3());
   const lastServerPos = useRef(new Vector3(npc.x, 0, npc.z));
   const lastMoveTime = useRef(0);
+  const farFrame = useRef(Math.floor(Math.random() * 4));
   const { camera, size } = useThree();
   const profile = useMemo(() => getNpcProfile(npc), [npc.job, npc.id, npc.tier]);
   const arenaDressed = !!npc.arenaActivity && npc.arenaActivity !== "steward";
   const pose = useRef<NpcAvatarPose>({ sitting: false, cheer: 0, punch: 0, leftPunch: false });
   const [animation, setAnimation] = useState<AnimationName>("Idle");
   const detailRange = reducedDetail[quality];
-  const [detailed, setDetailed] = useState(() => {
-    const self = connection.latest?.self;
-    return !self || Math.hypot(npc.x - self.x, npc.z - self.z) <= detailRange;
-  });
+  const [detailed, setDetailed] = useState(false);
+  const torsoMat = useMemo(() => getProxyMat(npc.color), [npc.color]);
 
   useFrame((state, dt) => {
     const current = connection.npcById(npc.id);
     if (!root.current || !current) return;
+    const dx = current.x - camera.position.x, dz = current.z - camera.position.z;
+    const distSq = dx * dx + dz * dz;
+    // Far-away NPCs (> 65m) only need coarse position updates every 4th frame — zero wasted CPU!
+    if (!detailed && distSq > 65 * 65) {
+      if ((++farFrame.current & 3) !== 0) return;
+      const sitting = current.pose === "sitting", sleeping = current.pose === "sleeping";
+      const ground = current.elevation ?? 0;
+      root.current.position.set(current.x, ground + (sitting ? -0.52 : sleeping ? 0.23 : 0), current.z);
+      root.current.rotation.y = current.facing;
+      const label = labels.get(npc.id);
+      if (label && !label.hidden) label.hidden = true;
+      return;
+    }
+
+    const planarDistance = Math.sqrt(distSq);
+    const shouldDetail = planarDistance <= detailRange + (detailed ? 10 : 0);
+    if (shouldDetail && !detailed) {
+      const nowMs = performance.now();
+      if (nowMs - lastNpcDetailUpgradeMs >= 80) {
+        lastNpcDetailUpgradeMs = nowMs;
+        setDetailed(true);
+      }
+    } else if (!shouldDetail && detailed) {
+      setDetailed(false);
+    }
+
     const sitting = current.pose === "sitting", sleeping = current.pose === "sleeping";
     const ground = current.elevation ?? 0;
-    const planarDistance = Math.hypot(current.x - camera.position.x, current.z - camera.position.z);
-    const shouldDetail = planarDistance <= detailRange + (detailed ? 5 : 0);
-    if (detailed !== shouldDetail) setDetailed(shouldDetail);
 
     // Smooth movement interpolation without frame jitter
     root.current.position.lerp(
@@ -60,66 +97,72 @@ const Resident = memo(function Resident({
     root.current.rotation.y +=
       Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 10));
 
-    // Movement hysteresis: detect if server waypoint has moved
-    const distTarget = Math.hypot(
-      current.x - lastServerPos.current.x,
-      current.z - lastServerPos.current.z,
-    );
-    if (distTarget > 0.02) {
-      lastServerPos.current.set(current.x, 0, current.z);
-      lastMoveTime.current = performance.now();
+    if (detailed) {
+      // Movement hysteresis: detect if server waypoint has moved
+      const distTarget = Math.hypot(
+        current.x - lastServerPos.current.x,
+        current.z - lastServerPos.current.z,
+      );
+      if (distTarget > 0.02) {
+        lastServerPos.current.set(current.x, 0, current.z);
+        lastMoveTime.current = performance.now();
+      }
+      const distToTarget = Math.hypot(
+        current.x - root.current.position.x,
+        current.z - root.current.position.z,
+      );
+      const isMoving = performance.now() - lastMoveTime.current < 450 && distToTarget > 0.04;
+
+      const fleeing = current.activity === "Fleeing",
+        fighting = current.activity === "Fighting back";
+      const attack = current.attack,
+        now = npcRenderTime(connection);
+      const attacking =
+        !!attack && now >= attack.startedAt && now < attack.releasedAt + 220;
+      const tillAction = (current.actionAt ?? 0) - now;
+      const boxing = current.arenaActivity === "fighting";
+      const residentPose = pose.current;
+      residentPose.sitting = sitting;
+      residentPose.cheer = sitting && tillAction <= 0 && tillAction > -1750
+        ? reduced ? 0.65 : 0.65 + 0.35 * Math.sin(state.clock.elapsedTime * 9)
+        : 0;
+      residentPose.punch = boxing && tillAction < 450 && tillAction > -200
+        ? 1 - Math.abs(tillAction) / (tillAction > 0 ? 450 : 200)
+        : 0;
+      residentPose.leftPunch = (tillAction > 0 ? 1 - (current.punchHand ?? 0) : current.punchHand) === 1;
+      residentPose.recovery = current.arenaActivity === "bandaging" || current.arenaActivity === "drinking" ? current.arenaActivity : undefined;
+
+      // Natural workstation working animations for idle workers (blacksmith, farmer, miner)
+      const isWorking = !reduced && !isMoving && !fleeing && !fighting && !attacking && workAction.test(current.activity);
+      const workCycle = isWorking && ((state.clock.elapsedTime + (npc.x * 0.7 + npc.z * 0.3)) % 4.2 < 2.4);
+
+      const nextAnim: AnimationName = sitting || sleeping || residentPose.recovery ? "Idle" : boxing ? "Block" : attacking
+        ? "Punch"
+        : fighting
+          ? "Block"
+          : fleeing
+            ? "Run"
+            : isMoving
+              ? "Walk"
+              : workCycle
+                ? "Punch"
+                : "Idle";
+
+      if (nextAnim !== animation) setAnimation(nextAnim);
     }
-    const distToTarget = Math.hypot(
-      current.x - root.current.position.x,
-      current.z - root.current.position.z,
-    );
-    const isMoving = performance.now() - lastMoveTime.current < 450 && distToTarget > 0.04;
-
-    const fleeing = current.activity === "Fleeing",
-      fighting = current.activity === "Fighting back";
-    const attack = current.attack,
-      now = npcRenderTime(connection);
-    const attacking =
-      !!attack && now >= attack.startedAt && now < attack.releasedAt + 220;
-    const tillAction = (current.actionAt ?? 0) - now;
-    const boxing = current.arenaActivity === "fighting";
-    const residentPose = pose.current;
-    residentPose.sitting = sitting;
-    residentPose.cheer = sitting && tillAction <= 0 && tillAction > -1750
-      ? reduced ? 0.65 : 0.65 + 0.35 * Math.sin(state.clock.elapsedTime * 9)
-      : 0;
-    residentPose.punch = boxing && tillAction < 450 && tillAction > -200
-      ? 1 - Math.abs(tillAction) / (tillAction > 0 ? 450 : 200)
-      : 0;
-    residentPose.leftPunch = (tillAction > 0 ? 1 - (current.punchHand ?? 0) : current.punchHand) === 1;
-    residentPose.recovery = current.arenaActivity === "bandaging" || current.arenaActivity === "drinking" ? current.arenaActivity : undefined;
-
-    // Natural workstation working animations for idle workers (blacksmith, farmer, miner)
-    const isWorking = !reduced && !isMoving && !fleeing && !fighting && !attacking && workAction.test(current.activity);
-    const workCycle = isWorking && ((state.clock.elapsedTime + (npc.x * 0.7 + npc.z * 0.3)) % 4.2 < 2.4);
-
-    const nextAnim: AnimationName = sitting || sleeping || residentPose.recovery ? "Idle" : boxing ? "Block" : attacking
-      ? "Punch"
-      : fighting
-        ? "Block"
-        : fleeing
-          ? "Run"
-          : isMoving
-            ? "Walk"
-            : workCycle
-              ? "Punch"
-              : "Idle";
-
-    if (nextAnim !== animation) setAnimation(nextAnim);
 
     const label = labels.get(npc.id);
     if (label) {
-      point.current.set(current.x, ground + (sitting ? 1.5 : sleeping ? 1 : 2.5), current.z).project(camera);
-      label.hidden =
-        point.current.z > 1 ||
-        point.current.z < -1 ||
-        planarDistance > (sitting ? 9 : 38);
-      label.style.transform = `translate(${((point.current.x + 1) * size.width) / 2}px,${((1 - point.current.y) * size.height) / 2}px) translate(-50%,-100%)`;
+      if (planarDistance > (sitting ? 9 : 38)) {
+        if (!label.hidden) label.hidden = true;
+      } else {
+        point.current.set(current.x, ground + (sitting ? 1.5 : sleeping ? 1 : 2.5), current.z).project(camera);
+        const hidden = point.current.z > 1 || point.current.z < -1;
+        label.hidden = hidden;
+        if (!hidden) {
+          label.style.transform = `translate(${((point.current.x + 1) * size.width) / 2}px,${((1 - point.current.y) * size.height) / 2}px) translate(-50%,-100%)`;
+        }
+      }
     }
   }, -45);
 
@@ -132,9 +175,10 @@ const Resident = memo(function Resident({
           roleGear={arenaDressed ? bareHanded : profile.roleGear}
           animation={animation}
           npcPose={pose}
-        /> : <group position={[0, npc.pose === "sitting" ? 0.54 : 0.72, 0]}>
-          <mesh><capsuleGeometry args={[0.25, 0.62, 3, 6]} /><meshStandardMaterial color={npc.color} roughness={0.9} /></mesh>
-          <mesh position={[0, 0.58, 0]}><sphereGeometry args={[0.15, 6, 5]} /><meshStandardMaterial color="#af8463" roughness={0.9} /></mesh>
+        /> : <group position={[0, npc.pose === "sitting" ? 0.54 : 0.72, 0]} dispose={null}>
+          <mesh position={[0, -0.22, 0]} geometry={PROXY_LEGS} material={PROXY_PANTS_MAT} />
+          <mesh position={[0, 0.18, 0]} geometry={PROXY_TORSO} material={torsoMat} />
+          <mesh position={[0, 0.62, 0]} geometry={PROXY_HEAD} material={PROXY_SKIN_MAT} />
         </group>}
       </group>
       {npc.attack && <NpcAttackEffects npc={npc} connection={connection} />}
@@ -142,7 +186,7 @@ const Resident = memo(function Resident({
   );
 });
 
-export default function Residents({
+export default memo(function Residents({
   connection,
   npcs,
   labels,
@@ -167,4 +211,4 @@ export default function Residents({
         quality={quality}
       />
     ));
-}
+});

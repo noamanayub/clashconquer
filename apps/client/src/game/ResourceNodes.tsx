@@ -250,7 +250,7 @@ function RareGemNodeMesh({ available }: { available: boolean }) {
   );
 }
 
-function ResourceNodeItem({
+const ResourceNodeItem = memo(function ResourceNodeItem({
   node,
   highlighted,
   reducedMotion,
@@ -262,19 +262,22 @@ function ResourceNodeItem({
   const beacon = useRef<Mesh>(null);
   const floatGroup = useRef<Group>(null);
   const root = useRef<Group>(null);
-  useFrame(({ clock, camera }) => {
+  const cullTick = useRef(Math.random() * 0.25);
+  useFrame(({ clock, camera }, delta) => {
     if (!root.current) return;
-    root.current.visible = (node.x - camera.position.x) ** 2 + (node.z - camera.position.z) ** 2 < 64 ** 2;
-    if (!root.current.visible || reducedMotion) return;
+    cullTick.current += delta;
+    if (cullTick.current >= 0.25) {
+      cullTick.current = 0;
+      root.current.visible = (node.x - camera.position.x) ** 2 + (node.z - camera.position.z) ** 2 < 64 ** 2;
+    }
+    if (!root.current.visible || reducedMotion || !highlighted) return;
     const t = clock.elapsedTime;
     if (beacon.current && node.available) {
-      const scale = highlighted ? 1.08 + Math.sin(t * 5) * 0.08 : 0.92;
+      const scale = 1.08 + Math.sin(t * 5) * 0.08;
       beacon.current.scale.set(scale, scale, 1);
     }
-    if (floatGroup.current && node.available && highlighted) {
+    if (floatGroup.current && node.available) {
       floatGroup.current.position.y = Math.sin(t * 3.5) * 0.04;
-    } else if (floatGroup.current) {
-      floatGroup.current.position.y = 0;
     }
   });
   return (
@@ -312,7 +315,7 @@ function ResourceNodeItem({
       )}
     </group>
   );
-}
+});
 
 function ResourceNodes({
   nodes,

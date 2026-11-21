@@ -15,6 +15,8 @@ export class Cloth {
   private previousFrame: Matrix4 | null = null;
   private transport = new Matrix4();
   private particle = new Vector3();
+  private centerScratch = new Vector3();
+  private backDirScratch = new Vector3();
   private accumulator = 0;
   private rowHeight: number;
   /** the braided hem is heavier than the cloth, so it is moved less by its links and swings longer */
@@ -94,13 +96,15 @@ export class Cloth {
     }
     if (!this.ready || Math.hypot(pos[0] - anchors[0].x, pos[1] - anchors[0].y, pos[2] - anchors[0].z) > 2) {
       const drop = this.rowHeight,
-        center = anchors[0].clone().add(anchors[nx - 1]).multiplyScalar(0.5);
+        center = this.centerScratch.copy(anchors[0]).add(anchors[nx - 1]).multiplyScalar(0.5);
       for (let j = 0; j < ny; j++)
         for (let i = 0; i < nx; i++) {
           const a = anchors[i], k = (j * nx + i) * 3;
           const spread = this.widths[j] / this.widths[0];
-          pos.set([center.x + (a.x - center.x) * spread, a.y - j * drop, center.z + (a.z - center.z) * spread], k);
-          prev.set(pos.subarray(k, k + 3), k);
+          pos[k] = center.x + (a.x - center.x) * spread;
+          pos[k + 1] = a.y - j * drop;
+          pos[k + 2] = center.z + (a.z - center.z) * spread;
+          prev[k] = pos[k]; prev[k + 1] = pos[k + 1]; prev[k + 2] = pos[k + 2];
         }
       this.ready = true;
     }
@@ -117,9 +121,9 @@ export class Cloth {
         nrm[k + 1] = nyv / l;
         nrm[k + 2] = nzv / l;
       }
-    const h = 1 / 120;
+    const h = 1 / 60;
     this.accumulator += Math.min(dt, 1 / 30);
-    const steps = Math.floor((this.accumulator + 1e-9) / h);
+    const steps = Math.min(2, Math.floor((this.accumulator + 1e-9) / h));
     this.accumulator = Math.max(0, this.accumulator - steps * h);
     for (let s = 0; s < steps; s++) {
       for (let p = nx; p < n; p++) {
@@ -148,7 +152,7 @@ export class Cloth {
         prev[k + 1] = pos[k + 1] = a.y;
         prev[k + 2] = pos[k + 2] = a.z;
       }
-      for (let it = 0; it < 5; it++) {
+      for (let it = 0; it < 4; it++) {
         for (let l = 0; l < this.rest.length; l++) {
           const a = this.links[l * 2], b = this.links[l * 2 + 1],
             ka = a * 3, kb = b * 3,
@@ -167,7 +171,9 @@ export class Cloth {
         }
         for (let p = nx; p < n; p++) {
           const k = p * 3;
-          for (const c of spheres) {
+          for (let ci = 0; ci < spheres.length; ci++) {
+            const c = spheres[ci]!;
+            if (c.r <= 0) continue;
             const dx = pos[k] - c.p.x, dy = pos[k + 1] - c.p.y, dz = pos[k + 2] - c.p.z,
               d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < c.r * c.r) {
@@ -200,11 +206,37 @@ export class Cloth {
       }
     }
     const attr = this.geo.getAttribute("position"),
-      v = new Vector3();
+      v = this.particle;
     for (let p = 0; p < n; p++) {
       v.set(pos[p * 3], pos[p * 3 + 1], pos[p * 3 + 2]).applyMatrix4(inv);
       attr.setXYZ(p, v.x, v.y, v.z);
     }
+    attr.needsUpdate = true;
+    this.geo.computeVertexNormals();
+  }
+  /** Ultra-lightweight analytical wind drape for distant NPCs/players (zero Verlet collision overhead). */
+  updateSimple(inv: Matrix4, anchors: Vector3[], backNormal: Vector3, time: number, speed: number) {
+    const { nx, ny, pos } = this;
+    const drop = this.rowHeight;
+    const center = this.centerScratch.copy(anchors[0]).add(anchors[nx - 1]).multiplyScalar(0.5);
+    const back = this.backDirScratch.copy(backNormal).normalize();
+    const attr = this.geo.getAttribute("position"), v = this.particle;
+    for (let j = 0; j < ny; j++) {
+      const frac = j / (ny - 1);
+      const spread = this.widths[j] / this.widths[0];
+      const billow = (0.04 + speed * 0.28) * frac * frac;
+      for (let i = 0; i < nx; i++) {
+        const a = anchors[i], idx = j * nx + i, k = idx * 3;
+        const wave = Math.sin(time * 3.8 - j * 0.55 + i * 0.7) * (0.015 + speed * 0.035) * frac;
+        const wx = center.x + (a.x - center.x) * spread + back.x * (billow + wave);
+        const wy = a.y - j * drop + billow * 0.35;
+        const wz = center.z + (a.z - center.z) * spread + back.z * (billow + wave);
+        pos[k] = wx; pos[k + 1] = wy; pos[k + 2] = wz;
+        v.set(wx, wy, wz).applyMatrix4(inv);
+        attr.setXYZ(idx, v.x, v.y, v.z);
+      }
+    }
+    this.ready = false;
     attr.needsUpdate = true;
     this.geo.computeVertexNormals();
   }

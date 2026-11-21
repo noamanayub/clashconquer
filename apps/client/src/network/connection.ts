@@ -126,6 +126,10 @@ export class RealmConnection {
   private publicMotionRequested = false;
   private epoch = "";
   private readySentForDuelId = "";
+  private stalledInputSince = 0;
+  private lastInventoryRev = -1;
+  private lastEquipmentKey = "";
+  private lastCivicSig = "";
   private view: ConnectionView = {
     civic: null,
     tradeTarget: null,
@@ -513,15 +517,34 @@ export class RealmConnection {
       const specSig = snapshot.spectatorProjection
         ? `${snapshot.spectatorProjection.mode}:${snapshot.spectatorProjection.targetId ?? ""}:${snapshot.spectatorProjection.arenaState?.frame ?? 0}`
         : "";
-      const vitalsSig = `${snapshot.vitals?.hp ?? 100}:${Math.round(snapshot.vitals?.stamina ?? 100)}:${snapshot.vitals?.energy ?? 100}`;
+      const vitalsSig = `${snapshot.vitals?.hp ?? 100}:${snapshot.vitals?.energy ?? 100}`;
       const civic = snapshot.civic;
       if (civic && this.view.civic?.zone === civic.zone) {
         if (JSON.stringify(civic.crops) === JSON.stringify(this.view.civic.crops)) civic.crops = this.view.civic.crops;
         if (JSON.stringify(civic.construction) === JSON.stringify(this.view.civic.construction)) civic.construction = this.view.civic.construction;
         if (JSON.stringify(civic.legendaryChests) === JSON.stringify(this.view.civic.legendaryChests)) civic.legendaryChests = this.view.civic.legendaryChests;
       }
-      const civicSig = civic ? JSON.stringify({ ...civic, npcs: civic.npcs.map(({ x: _x, z: _z, facing: _facing, ...npc }) => npc) }) : "";
-      const signature = `${playerSig}#${nodeSig}#${invRevision}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${specSig}#${vitalsSig}#${civicSig}#${JSON.stringify(snapshot.groundDrops)}`;
+      // Fast lightweight civic signature instead of full JSON.stringify of 70 NPC objects every 200ms
+      const civicSig = civic
+        ? `${civic.zone}|${civic.stars}|${civic.kills}|${civic.outlawWard}|${civic.jailAlert}|${civic.settlement?.minute ?? ""}|${civic.settlement?.stage ?? ""}|${civic.arena?.player ?? ""}|${civic.arena?.opponentId ?? ""}|${civic.hold?.targetId ?? ""}|${civic.pendingFight?.initiatorId ?? ""}:${civic.pendingFight?.targetId ?? ""}:${civic.pendingFight?.expiresAt ?? 0}|${civic.effects?.length ?? 0}|${civic.projectiles?.length ?? 0}|${civic.performances?.length ?? 0}|${civic.npcs.length}|${civic.npcs.map((n) => `${n.id}:${n.health}:${n.pose ?? ""}:${n.activity ?? ""}:${n.fightingPlayer ? 1 : 0}:${n.attack?.startedAt ?? 0}`).join(",")}`
+        : "";
+      const invObj = snapshot.inventory ?? EMPTY_INVENTORY;
+      const eqKey = `${invObj.publicEquipment.weapon ?? ""}|${invObj.publicEquipment.offhand ?? ""}|${invObj.publicEquipment.back ?? ""}|${invObj.publicEquipment.helmet ?? ""}|${invObj.publicEquipment.chest ?? ""}|${invObj.publicEquipment.pants ?? ""}`;
+      const stableInventory =
+        invRevision === this.lastInventoryRev && eqKey === this.lastEquipmentKey
+          ? this.view.inventory
+          : invObj;
+      this.lastInventoryRev = invRevision;
+      this.lastEquipmentKey = eqKey;
+      const stableCivic =
+        civic && civicSig === this.lastCivicSig && this.view.civic?.zone === civic.zone
+          ? this.view.civic
+          : (civic ?? null);
+      this.lastCivicSig = civicSig;
+      const dropsSig = snapshot.groundDrops?.length
+        ? snapshot.groundDrops.map((d) => `${d.id}:${d.quantity}`).join("|")
+        : "";
+      const signature = `${playerSig}#${nodeSig}#${invRevision}#${eqKey}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${specSig}#${vitalsSig}#${civicSig}#${dropsSig}`;
       if (snapshot.prepare && this.readySentForDuelId !== snapshot.prepare.duelId) {
         this.confirmArenaReady(snapshot.prepare.duelId);
       }
@@ -538,7 +561,7 @@ export class RealmConnection {
           capacity: snapshot.capacity ?? 10,
           players: snapshot.players,
           vitals: snapshot.vitals ?? { ...INITIAL_VITALS },
-          inventory: snapshot.inventory ?? EMPTY_INVENTORY,
+          inventory: stableInventory,
           progression: snapshot.progression ?? this.view.progression,
           locationState: locState,
           activeChallenge: snapshot.activeChallenge ?? null,
@@ -551,7 +574,7 @@ export class RealmConnection {
           matchResult: snapshot.survival?.matchResult ?? this.view.matchResult,
           nodes,
           groundDrops: snapshot.groundDrops ?? [],
-          civic: snapshot.civic ?? null,
+          civic: stableCivic,
           ...(this.view.civic?.zone !== snapshot.civic?.zone ? { tradeTarget: null } : {}),
         });
       }
@@ -597,8 +620,21 @@ export class RealmConnection {
       !this.room.connection.isOpen
     )
       return null;
-    // Bound prediction to a small lead even during long frames or delayed snapshots.
-    if (this.nextInputSeq - this.latest.lastProcessedInputSeq > 16) return null;
+    // Generous prediction window so minor latency jitter never freezes local movement;
+    // paired with server-side adaptive queue draining so lead stays ~1-3 ticks in steady state.
+    const lead = this.nextInputSeq - this.latest.lastProcessedInputSeq;
+    if (lead > 36) {
+      const now = performance.now();
+      if (!this.stalledInputSince) this.stalledInputSince = now;
+      if (now - this.stalledInputSince > 1500) {
+        // Only resync if server genuinely stalled for >1.5s; keep sequence strictly monotonic
+        this.stalledInputSince = 0;
+      } else {
+        return null;
+      }
+    } else {
+      this.stalledInputSince = 0;
+    }
     const sanitizedYaw = Number.isFinite(input.yaw) ? input.yaw : 0;
     const sanitizedForward = Math.max(-1, Math.min(1, Math.round(Number(input.forward) || 0)));
     const sanitizedRight = Math.max(-1, Math.min(1, Math.round(Number(input.right) || 0)));

@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { memo, Suspense, useCallback, useEffect, useMemo, useState, useRef, type RefObject } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { Physics } from "@react-three/rapier";
 import { Link, useNavigate } from "react-router-dom";
@@ -75,19 +75,187 @@ function SceneReady({ onReady }: { onReady: () => void }) {
 type SceneQuality = "low" | "medium" | "high";
 const sceneQualities = ["low", "medium", "high"] as const;
 function SceneFrameBudget({ quality, onSlow }: { quality: SceneQuality; onSlow: () => void }) {
-  const window = useRef({ seconds: 0, frames: 0 });
-  useEffect(() => { window.current = { seconds: 0, frames: 0 }; }, [quality]);
+  const state = useRef({ warmup: 5, seconds: 0, frames: 0, strikes: 0 });
+  useEffect(() => { state.current = { warmup: 4, seconds: 0, frames: 0, strikes: 0 }; }, [quality]);
   useFrame((_, delta) => {
     if (quality === "low" || document.hidden || delta > 2) return;
-    const sample = window.current;
+    const sample = state.current;
+    // Wait out initial shader/texture warm-up so startup never triggers a false downgrade to low graphics.
+    if (sample.warmup > 0) { sample.warmup -= delta; return; }
     sample.seconds += delta;
     sample.frames++;
-    if (sample.seconds < 2.5 || sample.frames < 4) return;
-    if (sample.seconds / sample.frames > 1 / 26) onSlow();
+    if (sample.seconds < 4 || sample.frames < 10) return;
+    if (sample.seconds / sample.frames > 1 / 18) {
+      sample.strikes++;
+      if (sample.strikes >= 2) { sample.strikes = 0; onSlow(); }
+    } else {
+      sample.strikes = 0;
+    }
     sample.seconds = sample.frames = 0;
   });
   return null;
 }
+const EMPTY_NPCS: NonNullable<ConnectionView["civic"]>["npcs"] = [];
+
+// Memoized static minimap SVG backdrop so 5x/sec player movement updates never re-diff 80 SVG shapes.
+const MinimapStatic = memo(function MinimapStatic({ mapOpen, construction }: { mapOpen: boolean; construction?: NonNullable<ConnectionView["civic"]>["construction"] }) {
+  return (
+    <>
+      {([["#dfe6ea", -1, 0], ["#d7c08d", 1, 0], ["#4f6b3a", 0, -1], ["#8d9468", 0, 1]] as const).map(([fill, nz, nx]) => {
+        const W = WORLD_HALF, H = HUB_HALF, pts = nz
+          ? [[-W, nz * W], [W, nz * W], [H, nz * H], [-H, nz * H]]
+          : [[nx * W, -W], [nx * W, W], [nx * H, H], [nx * H, -H]];
+        return <polygon key={fill} points={pts.map((p) => p.join(",")).join(" ")} fill={fill} />;
+      })}
+      <rect x={-HUB_HALF} y={-HUB_HALF} width={HUB_HALF * 2} height={HUB_HALF * 2} fill="#71825c" />
+      <path d={`M${-WORLD_HALF} -29 H${WORLD_HALF}`} stroke="#79aaa3" strokeWidth="10" />
+      {HUB_ROADS.map((x) => <path key={x} d={`M${x} ${-WORLD_HALF} V${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
+      {HUB_CROSSROADS.map((z) => <path key={z} d={`M${-WORLD_HALF} ${z} H${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
+      {FARM.fields.map((f) => <rect key={f.id} x={f.x0} y={f.z0} width={f.x1 - f.x0} height={f.z1 - f.z0} fill="#c5b164" />)}
+      {DISTRICTS.map((d) => <circle key={d.id} cx={d.x} cy={d.z} r="8" fill={d.color} stroke="#3d4937" strokeWidth="2"><title>{d.name}</title></circle>)}
+      {mapOpen && <rect x={OUTLAW_WARD.x - OUTLAW_WARD.radius} y={OUTLAW_WARD.z - OUTLAW_WARD.radius} width={2 * OUTLAW_WARD.radius} height={2 * OUTLAW_WARD.radius} fill="#a85a4544" stroke="#d88c71" strokeWidth="2" strokeDasharray="3 3"><title>Blackglass Ward · open combat</title></rect>}
+      {mapOpen && WORLD_SHOPS.map((shop) => <circle key={shop.id} cx={shop.x} cy={shop.z} r="3.2" fill="#e6c785"><title>{shop.name}</title></circle>)}
+      {mapOpen && BUILD_PROJECTS.map((project) => <rect key={project.id} x={project.x - 3} y={project.z - 3} width="6" height="6" fill="#b9aa8c"><title>{project.name} · {construction?.[project.id] ?? 0}/3 built</title></rect>)}
+      {mapOpen && DISTRICTS.map((d) => <text key={d.id} x={d.x} y={d.z - 12} fontSize="11" textAnchor="middle" fill="#fff9d9" stroke="#2b3326" strokeWidth="2.5" paintOrder="stroke">{d.name}</text>)}
+      {HOUSES.map((h) => (
+        <rect
+          key={h.id}
+          x={h.x - h.width / 2}
+          y={h.z - h.depth / 2}
+          width={h.width}
+          height={h.depth}
+          fill="#534f3b"
+        />
+      ))}
+      <circle cx="0" cy="-44" r="2.4" fill="#a1e2d8" />
+    </>
+  );
+});
+
+// Memoized 3D Canvas subtree so frequent HUD updates (player position, stamina, pending inputs) never reconcile 3D components.
+const WorldCanvas = memo(function WorldCanvas({
+  quality,
+  prefs,
+  reduceSceneQuality,
+  civic,
+  connection,
+  worldClockStage,
+  labels,
+  zoneNodes,
+  activeNodeId,
+  groundDrops,
+  players,
+  appearance,
+  equipment,
+  blocked,
+  onState,
+  onCapture,
+  onReady,
+  onContextLost,
+}: {
+  quality: SceneQuality;
+  prefs: NonNullable<ReturnType<typeof useSession>["profile"]>["preferences"];
+  reduceSceneQuality: () => void;
+  civic: ConnectionView["civic"];
+  connection: RealmConnection;
+  worldClockStage?: number;
+  labels: RefObject<Map<string, HTMLDivElement>>;
+  zoneNodes: readonly import("@clash/shared").WorldNodeState[];
+  activeNodeId: string | null;
+  groundDrops: ConnectionView["groundDrops"];
+  players: ConnectionView["players"];
+  appearance: NonNullable<ReturnType<typeof useSession>["profile"]>["appearance"];
+  equipment: ConnectionView["inventory"]["publicEquipment"];
+  blocked: boolean;
+  onState: (state: PlayerState) => void;
+  onCapture: (locked: boolean) => void;
+  onReady: () => void;
+  onContextLost: () => void;
+}) {
+  const reducedMotion = prefs.reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return (
+    <Canvas
+      shadows="percentage"
+      dpr={
+        quality === "low"
+          ? 0.85
+          : [1, quality === "high" ? 1.25 : 1]
+      }
+      camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 380 }}
+      gl={{
+        antialias: prefs.quality !== "low",
+        powerPreference: "high-performance",
+      }}
+      onCreated={({ gl }) => {
+        gl.domElement.addEventListener("webglcontextlost", (event) => {
+          event.preventDefault();
+          onContextLost();
+        });
+      }}
+      aria-label="Playable 3D fantasy village"
+    >
+      <Suspense fallback={null}>
+        <SceneFrameBudget quality={quality} onSlow={reduceSceneQuality} />
+        <Physics key={civic?.zone ?? "village"} timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
+          {civic?.zone === "jail" ? (
+            <Jail
+              unlockedDoors={civic.unlockedJailDoors}
+              lootedChests={civic.lootedJailChests}
+            />
+          ) : (
+            <World
+              quality={quality}
+              reducedMotion={prefs.reducedMotion}
+              connection={connection}
+              settlementStage={worldClockStage}
+              crops={civic?.crops}
+              construction={civic?.construction}
+            />
+          )}
+          <Residents connection={connection} npcs={civic?.npcs ?? EMPTY_NPCS} labels={labels.current} quality={quality} reduced={reducedMotion} />
+          <CivicEffects connection={connection} civic={civic} />
+          <ResourceNodes
+            nodes={zoneNodes}
+            activeNodeId={activeNodeId}
+            reducedMotion={prefs.reducedMotion}
+          />
+          {groundDrops.map((drop) => (
+            <group key={drop.id} position={[drop.x, Math.max(0.25, drop.y - 0.8), drop.z]}>
+              <mesh castShadow>
+                <dodecahedronGeometry args={[0.24, 0]} />
+                <meshStandardMaterial
+                  color={drop.expiresAt ? "#ff8c42" : "#5eead4"}
+                  emissive={drop.expiresAt ? "#d95d16" : "#14b8a6"}
+                  emissiveIntensity={1.4}
+                />
+              </mesh>
+              <mesh position={[0, 0.55, 0]}>
+                <octahedronGeometry args={[0.1, 0]} />
+                <meshStandardMaterial color="#fde68a" emissive="#f59e0b" emissiveIntensity={1.8} />
+              </mesh>
+            </group>
+          ))}
+          <SceneReady onReady={onReady} />
+          <RemotePlayers
+            players={players}
+            connection={connection}
+            labels={labels.current}
+          />
+          <Player
+            connection={connection}
+            appearance={appearance}
+            equipment={equipment}
+            preferences={prefs}
+            blocked={blocked}
+            onState={onState}
+            onCapture={onCapture}
+          />
+        </Physics>
+      </Suspense>
+    </Canvas>
+  );
+});
+
 export default function Game() {
   if (window.matchMedia("(pointer: coarse) and (max-width: 767px)").matches)
     return (
@@ -154,6 +322,11 @@ export function ConnectedGame({
     if (next) setFocusLost(false);
   }, []);
   const onReady = useCallback(() => setSceneReady(true), []);
+  const onContextLost = useCallback(() => {
+    setSettings(false);
+    setInventoryOpen(false);
+    setContextLost(true);
+  }, []);
   const load = useCallback(() => {
     setError("");
     void api<typeof MANIFEST>("/content/manifest")
@@ -464,87 +637,26 @@ export function ConnectedGame({
           }
         }}
       >
-        <Canvas
-          shadows={quality !== "low"}
-          dpr={
-            quality === "low"
-              ? 0.75
-              : [1, quality === "high" ? 1.5 : 1.15]
-          }
-          camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 380 }}
-          gl={{
-            antialias: prefs.quality !== "low",
-            powerPreference: "high-performance",
-          }}
-          onCreated={({ gl }) => {
-            gl.domElement.addEventListener("webglcontextlost", (event) => {
-              event.preventDefault();
-              setSettings(false);
-              setInventoryOpen(false);
-              setContextLost(true);
-            });
-          }}
-          aria-label="Playable 3D fantasy village"
-        >
-          <Suspense fallback={null}>
-            <SceneFrameBudget quality={quality} onSlow={reduceSceneQuality} />
-            <Physics key={view.civic?.zone ?? "village"} timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
-              {view.civic?.zone === "jail" ? (
-                <Jail
-                  unlockedDoors={view.civic.unlockedJailDoors}
-                  lootedChests={view.civic.lootedJailChests}
-                />
-              ) : (
-                <World
-                  quality={quality}
-                  reducedMotion={prefs.reducedMotion}
-                  connection={connection}
-                  settlementStage={worldClock?.stage}
-                  crops={view.civic?.crops}
-                  construction={view.civic?.construction}
-                />
-              )}
-              <Residents connection={connection} npcs={view.civic?.npcs ?? []} labels={labels.current} quality={quality} reduced={prefs.reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches} />
-              <CivicEffects connection={connection} civic={view.civic} />
-              <ResourceNodes
-                nodes={zoneNodes}
-                activeNodeId={activeNode?.id ?? null}
-                reducedMotion={prefs.reducedMotion}
-              />
-              {view.groundDrops.map((drop) => (
-                <group key={drop.id} position={[drop.x, Math.max(0.25, drop.y - 0.8), drop.z]}>
-                  <mesh castShadow>
-                    <dodecahedronGeometry args={[0.24, 0]} />
-                    <meshStandardMaterial
-                      color={drop.expiresAt ? "#ff8c42" : "#5eead4"}
-                      emissive={drop.expiresAt ? "#d95d16" : "#14b8a6"}
-                      emissiveIntensity={1.4}
-                    />
-                  </mesh>
-                  <mesh position={[0, 0.55, 0]}>
-                    <octahedronGeometry args={[0.1, 0]} />
-                    <meshStandardMaterial color="#fde68a" emissive="#f59e0b" emissiveIntensity={1.8} />
-                  </mesh>
-                </group>
-              ))}
-              <SceneReady onReady={onReady} />
-              <RemotePlayers
-                players={view.players}
-                connection={connection}
-                labels={labels.current}
-              />
-              <Player
-                connection={connection}
-                appearance={profile!.appearance}
-                equipment={inventory.publicEquipment}
-                preferences={prefs}
-                blocked={settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || (inJailZone && mapOpen)}
-                onState={onState}
-                onCapture={onCapture}
-              />
-            </Physics>
-          </Suspense>
-        </Canvas>
+        <WorldCanvas
+          quality={quality}
+          prefs={prefs}
+          reduceSceneQuality={reduceSceneQuality}
+          civic={view.civic}
+          connection={connection}
+          worldClockStage={worldClock?.stage}
+          labels={labels}
+          zoneNodes={zoneNodes}
+          activeNodeId={activeNode?.id ?? null}
+          groundDrops={view.groundDrops}
+          players={view.players}
+          appearance={profile!.appearance}
+          equipment={inventory.publicEquipment}
+          blocked={settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || (inJailZone && mapOpen)}
+          onState={onState}
+          onCapture={onCapture}
+          onReady={onReady}
+          onContextLost={onContextLost}
+        />
       </div>
       <CivicHud connection={connection} view={view} blocked={settings || inventoryOpen || contextLost || isSpectator || (inJailZone && mapOpen)} />
       <div className="player-labels" aria-label="Village residents">
@@ -879,34 +991,7 @@ export function ConnectedGame({
           role="img"
           aria-label={`Your position: ${Math.round(player.x)}, ${Math.round(player.z)}`}
         >
-          {/* wilderness biomes around the Greenvalley core: snow N, desert S, forest W, highlands E */}
-          {([["#dfe6ea", -1, 0], ["#d7c08d", 1, 0], ["#4f6b3a", 0, -1], ["#8d9468", 0, 1]] as const).map(([fill, nz, nx]) => {
-            const W = WORLD_HALF, H = HUB_HALF, pts = nz
-              ? [[-W, nz * W], [W, nz * W], [H, nz * H], [-H, nz * H]]
-              : [[nx * W, -W], [nx * W, W], [nx * H, H], [nx * H, -H]];
-            return <polygon key={fill} points={pts.map((p) => p.join(",")).join(" ")} fill={fill} />;
-          })}
-          <rect x={-HUB_HALF} y={-HUB_HALF} width={HUB_HALF * 2} height={HUB_HALF * 2} fill="#71825c" />
-          <path d={`M${-WORLD_HALF} -29 H${WORLD_HALF}`} stroke="#79aaa3" strokeWidth="10" />
-          {HUB_ROADS.map((x) => <path key={x} d={`M${x} ${-WORLD_HALF} V${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
-          {HUB_CROSSROADS.map((z) => <path key={z} d={`M${-WORLD_HALF} ${z} H${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
-          {FARM.fields.map((f) => <rect key={f.id} x={f.x0} y={f.z0} width={f.x1 - f.x0} height={f.z1 - f.z0} fill="#c5b164" />)}
-          {DISTRICTS.map((d) => <circle key={d.id} cx={d.x} cy={d.z} r="8" fill={d.color} stroke="#3d4937" strokeWidth="2"><title>{d.name}</title></circle>)}
-          {mapOpen && <rect x={OUTLAW_WARD.x - OUTLAW_WARD.radius} y={OUTLAW_WARD.z - OUTLAW_WARD.radius} width={2 * OUTLAW_WARD.radius} height={2 * OUTLAW_WARD.radius} fill="#a85a4544" stroke="#d88c71" strokeWidth="2" strokeDasharray="3 3"><title>Blackglass Ward · open combat</title></rect>}
-          {mapOpen && WORLD_SHOPS.map((shop) => <circle key={shop.id} cx={shop.x} cy={shop.z} r="3.2" fill="#e6c785"><title>{shop.name}</title></circle>)}
-          {mapOpen && BUILD_PROJECTS.map((project) => <rect key={project.id} x={project.x - 3} y={project.z - 3} width="6" height="6" fill="#b9aa8c"><title>{project.name} · {view.civic?.construction?.[project.id] ?? 0}/3 built</title></rect>)}
-          {mapOpen && DISTRICTS.map((d) => <text key={d.id} x={d.x} y={d.z - 12} fontSize="11" textAnchor="middle" fill="#fff9d9" stroke="#2b3326" strokeWidth="2.5" paintOrder="stroke">{d.name}</text>)}
-          {HOUSES.map((h) => (
-            <rect
-              key={h.id}
-              x={h.x - h.width / 2}
-              y={h.z - h.depth / 2}
-              width={h.width}
-              height={h.depth}
-              fill="#534f3b"
-            />
-          ))}
-          <circle cx="0" cy="-44" r="2.4" fill="#a1e2d8" />
+          <MinimapStatic mapOpen={mapOpen} construction={view.civic?.construction} />
           <g
             transform={`translate(${player.x},${player.z}) rotate(${(-player.yaw * 180) / Math.PI}) scale(3)`}
           >

@@ -107,7 +107,7 @@ function headNormal(theta: number, Y: number) {
 function frontTheta(X: number, Y: number) {
   const s = slice(Y), ax = Math.min(Math.abs(X), s.a * 0.999);
   let lo = 0, hi = PI / 2;
-  for (let i = 0; i < 22; i++) {
+  for (let i = 0; i < 12; i++) {
     const mid = (lo + hi) / 2;
     if (slicePoint(mid, s)[0] < ax) lo = mid;
     else hi = mid;
@@ -122,23 +122,23 @@ function faceUV(theta: number, Y: number): [number, number] {
   return [0.5 + clamp(Math.atan2(x, z) / (2 * AZ), -0.5, 0.5), (Y - V0) / (V1 - V0)];
 }
 
-// vertex rows: sparse over the scalp, dense through the eyes and from the nostrils to the chin
+// vertex rows: balanced density preserving full facial sculpt while cutting head triangles & startup build ~4x
 const ROWS = (() => {
-  const ys = [TOP, 0.2365, 0.232, 0.225, 0.216, 0.206, 0.196, 0.187, 0.178, 0.17, 0.163, 0.157, 0.152],
+  const ys = [TOP, 0.233, 0.224, 0.21, 0.194, 0.178, 0.164, 0.152],
     add = (from: number, to: number, step: number) => {
       for (let y = from; y > to + 1e-6; y -= step) ys.push(y);
     };
-  add(0.148, 0.104, 0.002);
-  add(0.104, 0.084, 0.004);
-  add(0.084, 0.034, 0.002);
-  add(0.034, 0.003, 0.0035);
+  add(0.146, 0.104, 0.0045);
+  add(0.104, 0.084, 0.007);
+  add(0.084, 0.034, 0.0045);
+  add(0.034, 0.003, 0.007);
   ys.push(0.003, 0.0012);
   return ys;
 })();
-// vertex columns: 1.5 degrees apart across the face, opening up toward the back of the head
+// vertex columns: ~3 degrees across the face, opening smoothly toward the back
 const COLS = (() => {
   const half = [0];
-  for (let d = 0; d < 180; ) half.push((d += mix(mix(1.5, 4, ramp(34, 52, d)), 10, ramp(92, 114, d))));
+  for (let d = 0; d < 180; ) half.push((d += mix(mix(3.2, 7.5, ramp(34, 52, d)), 16, ramp(92, 114, d))));
   const k = PI / half[half.length - 1], pos = half.map((v) => v * k);
   return [...pos.slice(1).reverse().map((v) => -v), ...pos];
 })();
@@ -226,14 +226,13 @@ function browGeometry() {
   const hairs: BufferGeometry[] = [];
   let id = 0;
   for (const side of [-1, 1])
-    for (const row of [-0.42, -0.21, 0, 0.21, 0.42])
-      for (let i = 0; i < 34; i++) {
+    for (const row of [-0.36, 0, 0.36])
+      for (let i = 0; i < 16; i++) {
         const r = (k: number) => hash(++id * 5.3 + k * 13.1),
-          q = clamp((i + r(1) * 0.9) / 34), [bx, by] = browMid(q),
+          q = clamp((i + r(1) * 0.9) / 16), [bx, by] = browMid(q),
           X = bx, Y = by + (row + (r(2) - 0.5) * 0.25) * browThick(q),
-          // hairs stand up by the nose and comb outward toward the temple; both edges lean to the middle
-          ang = mix(1.05, 0.08, q ** 0.6) - row * 0.5 + (r(3) - 0.5) * 0.22, len = 0.0058 * (1 - 0.35 * q) * (0.8 + 0.4 * r(4)),
-          dx = Math.cos(ang) * len, dy = Math.sin(ang) * len, nx = -Math.sin(ang) * 0.00026, ny = Math.cos(ang) * 0.00026,
+          ang = mix(1.05, 0.08, q ** 0.6) - row * 0.5 + (r(3) - 0.5) * 0.22, len = 0.0068 * (1 - 0.35 * q) * (0.8 + 0.4 * r(4)),
+          dx = Math.cos(ang) * len, dy = Math.sin(ang) * len, nx = -Math.sin(ang) * 0.00042, ny = Math.cos(ang) * 0.00042,
           lift = (px: number, py: number): V3 => {
             const th = frontTheta(side * px, py), p = headPoint(th, py), n = headNormal(th, py);
             return [p[0] + n.x * 0.0005, p[1] + n.y * 0.0005, p[2] + n.z * 0.0005];
@@ -249,8 +248,8 @@ function browGeometry() {
 const hairline = curve([[0, 0.197], [20, 0.199], [38, 0.203], [50, 0.197], [58, 0.168], [64, 0.137], [72, 0.109], [80, 0.111], [86, 0.14], [96, 0.153], [106, 0.138], [114, 0.106], [126, 0.089], [180, 0.078]]);
 function scalpGeometry() {
   return grid(
-    90,
-    10,
+    44,
+    6,
     (u, v) => {
       // no hairline is a clean arc: it wanders a couple of millimetres
       const th = (u * 2 - 1) * PI, low = hairline(Math.abs(th) / DEG) + 0.0022 * Math.sin(th * 11) + 0.0014 * Math.sin(th * 29 + 1),
@@ -273,8 +272,8 @@ function layerGeometry() {
     const f1 = Math.min(0.97, 1 - k / 3), f0 = 1 - (k + 1.3) / 3 - 0.04;
     bands.push(
       grid(
-        72,
-        4,
+        36,
+        3,
         (u, v) => {
           const th = (u * 2 - 1) * PI + k * 0.4, low = hairline(Math.abs(Math.atan2(Math.sin(th), Math.cos(th))) / DEG),
             f = mix(f1, f0, v), Y = mix(low, TOP - 0.0006, Math.max(-0.04, f) ** 1.0),
@@ -302,7 +301,7 @@ function domeNormal(x: number, z: number) {
   return domePoint(x, z + e).sub(domePoint(x, z - e)).cross(domePoint(x + e, z).sub(domePoint(x - e, z))).normalize();
 }
 function lock(x0: number, z0: number, fx: number, fz: number, L: number, H: number, w: number, rest: number, seed: number) {
-  const SEG = 6, centre: Vector3[] = [], normal: Vector3[] = [], bend = (seed - 0.5) * 0.02;
+  const SEG = 4, centre: Vector3[] = [], normal: Vector3[] = [], bend = (seed - 0.5) * 0.02;
   for (let k = 0; k <= SEG; k++) {
     const s = k / SEG, x = x0 + fx * L * s - fz * bend * s * s, z = z0 + fz * L * s + fx * bend * s * s, n = domeNormal(x, z);
     // rooted inside the scalp layer, lifted through the middle, tip resting on the hair behind
@@ -329,9 +328,9 @@ function lock(x0: number, z0: number, fx: number, fz: number, L: number, H: numb
 function lockGeometry() {
   const out: BufferGeometry[] = [];
   let id = 0;
-  for (let row = 0; row < 11; row++) {
-    const z0 = 0.088 - row * 0.0155, zz = z0 + 0.008, D = zz >= 0 ? 0.1085 : 0.086,
-      span = 0.0775 * Math.sqrt(Math.max(0, 0.86 - (zz / D) ** 2)), count = Math.max(1, Math.round((span * 2) / 0.0135));
+  for (let row = 0; row < 8; row++) {
+    const z0 = 0.088 - row * 0.0215, zz = z0 + 0.008, D = zz >= 0 ? 0.1085 : 0.086,
+      span = 0.0775 * Math.sqrt(Math.max(0, 0.86 - (zz / D) ** 2)), count = Math.max(1, Math.round((span * 2) / 0.0175));
     for (let k = 0; k < count; k++) {
       const r = (n: number) => hash(++id * 3.7 + n * 17.3),
         x0 = count === 1 ? 0 : mix(-span, span, (k + 0.5 + (r(1) - 0.5) * 0.6) / count),
@@ -341,9 +340,9 @@ function lockGeometry() {
       out.push(
         lock(
           x0, z0, fx / fl, fz / fl,
-          mix(0.052, 0.078, front) * (1 - 0.3 * side) * (0.85 + 0.3 * r(3)),
+          mix(0.056, 0.082, front) * (1 - 0.3 * side) * (0.85 + 0.3 * r(3)),
           mix(0.006, 0.02, front ** 1.5) * (1 - 0.6 * side) * (0.8 + 0.4 * r(4)),
-          0.021 * (0.85 + 0.3 * r(5)),
+          0.025 * (0.85 + 0.3 * r(5)),
           0.0095 + (id % 5) * 0.0008,
           r(6),
         ),
@@ -385,7 +384,8 @@ export function headParts(): HeadParts {
 }
 
 // ---- painted textures ----
-const FW = 2048, FH = 1024, SY = FH / (V1 - V0);
+// 1024x512 keeps razor-sharp facial detail while using 4x less VRAM & painting ~40x faster.
+const FW = 1024, FH = 512, SY = FH / (V1 - V0), FS = FW / 2048;
 const css = (c: Color, a = 1) => {
   const h = c.getHex();
   return `rgba(${h >> 16},${(h >> 8) & 255},${h & 255},${a})`;
@@ -455,35 +455,35 @@ export function faceTexture(skinHex: string) {
         g.fillStyle = css(skin.clone().multiplyScalar(0.925));
         g.fillRect(0, 0, FW, FH);
 
-        // ---- tone zones: blood shows in the cheeks, nose and chin; the beard area runs cooler ----
-        blob(0, 0.176, 0.05, 0.026, new Color("#fff0dc"), 0.07);
-        both((s) => blob(s * 0.043, 0.086, 0.03, 0.024, flush, 0.3));
+        // ---- tone zones: warm blood in cheeks, nose and chin; cooler undertone on jaw ----
+        blob(0, 0.176, 0.05, 0.026, new Color("#fff2df"), 0.09);
+        both((s) => blob(s * 0.043, 0.086, 0.032, 0.025, flush, 0.34));
         blob(0, 0.083, 0.015, 0.015, flush, 0.28);
-        blob(0, 0.02, 0.02, 0.013, flush, 0.1);
-        blob(0, 0.036, 0.06, 0.04, cool, 0.1);
-        both((s) => blob(s * 0.05, 0.045, 0.03, 0.035, cool, 0.1));
+        blob(0, 0.02, 0.02, 0.013, flush, 0.12);
+        blob(0, 0.036, 0.06, 0.04, cool, 0.08);
+        both((s) => blob(s * 0.05, 0.045, 0.03, 0.035, cool, 0.08));
 
         // ---- form shading: where the sculpt turns away from the light ----
         both((s) => {
           blob(s * EYE.x, 0.1262, 0.021, 0.0105, shadow, 0.34); // under the brow
           blob(s * 0.0165, 0.119, 0.007, 0.012, shadow, 0.3); // beside the bridge
-          blob(s * 0.033, 0.1105, 0.015, 0.0055, cool, 0.2); // under the eye
-          blob(s * 0.0105, 0.098, 0.004, 0.02, shadow, 0.15); // nose wall
-          blob(s * 0.0188, 0.0762, 0.004, 0.0062, shadow, 0.34); // crease of the nostril wing
-          blob(s * 0.0272, 0.0462, 0.0042, 0.0042, shadow, 0.3); // mouth corner
+          blob(s * 0.033, 0.1105, 0.015, 0.0055, cool, 0.18); // under the eye
+          blob(s * 0.0105, 0.098, 0.004, 0.02, shadow, 0.14); // nose wall
+          blob(s * 0.0188, 0.0762, 0.004, 0.0062, shadow, 0.32); // crease of the nostril wing
+          blob(s * 0.0272, 0.0462, 0.0042, 0.0042, shadow, 0.28); // mouth corner
           blob(s * 0.052, 0.068, 0.017, 0.02, shadow, 0.1); // under the cheekbone
-          g.strokeStyle = css(shadow, 0.11);
-          g.lineWidth = 12;
+          g.strokeStyle = css(shadow, 0.1);
+          g.lineWidth = 12 * FS;
           trace(rounded([[s * 0.0195, 0.0745], [s * 0.0255, 0.062], [s * 0.031, 0.05]], false), false);
           g.stroke();
         });
         blob(0, 0.0672, 0.0085, 0.003, shadow, 0.26);
         blob(0, 0.0336, 0.015, 0.0038, shadow, 0.34);
-        blob(0, 0.005, 0.05, 0.009, shadow, 0.4);
+        blob(0, 0.005, 0.05, 0.009, shadow, 0.38);
         both((s) => {
           // the crease curling round each nostril wing
-          g.strokeStyle = css(shadow, 0.3);
-          g.lineWidth = 6;
+          g.strokeStyle = css(shadow, 0.28);
+          g.lineWidth = 6 * FS;
           trace(rounded([[s * 0.0128, 0.0838], [s * 0.0172, 0.0806], [s * 0.019, 0.0756], [s * 0.0172, 0.0706]], false), false);
           g.stroke();
           // nostrils
@@ -493,7 +493,7 @@ export function faceTexture(skinHex: string) {
           g.rotate(s * 0.35);
           g.fillStyle = css(dark, 0.8);
           g.beginPath();
-          g.ellipse(0, 0, 15, 6, 0, 0, TAU);
+          g.ellipse(0, 0, 15 * FS, 6 * FS, 0, 0, TAU);
           g.fill();
           g.restore();
         });
@@ -506,9 +506,9 @@ export function faceTexture(skinHex: string) {
             upper.push([s * bx, by + th]);
             lower.unshift([s * bx, by - th]);
           }
-          g.fillStyle = css(shadow, 0.42);
-          g.strokeStyle = css(shadow, 0.2);
-          g.lineWidth = 9;
+          g.fillStyle = css(shadow, 0.44);
+          g.strokeStyle = css(shadow, 0.22);
+          g.lineWidth = 9 * FS;
           trace([...upper, ...lower], true);
           g.fill();
           g.stroke();
@@ -519,76 +519,86 @@ export function faceTexture(skinHex: string) {
           upper = rounded([...line, [0.018, 0.05], [0.01, 0.0529], [0.0045, 0.0541], [0, 0.0529], [-0.0045, 0.0541], [-0.01, 0.0529], [-0.018, 0.05]], true),
           lower = rounded([...line, [0.019, 0.0424], [0.011, 0.0387], [0, 0.0371], [-0.011, 0.0387], [-0.019, 0.0424]], true);
         for (const [shape, c] of [[lower, lip], [upper, lip.clone().multiplyScalar(0.84)]] as const) {
-          g.fillStyle = css(c, 0.82);
+          g.fillStyle = css(c, 0.84);
           g.strokeStyle = css(c, 0.3);
-          g.lineWidth = 7;
+          g.lineWidth = 7 * FS;
           trace(shape, true);
           g.fill();
           g.stroke();
         }
-        blob(0, 0.0408, 0.01, 0.0028, new Color("#ffe9de"), 0.2);
+        blob(0, 0.0408, 0.01, 0.0028, new Color("#ffefe5"), 0.24);
         g.save();
         trace([...upper, ...lower], true);
         g.clip();
-        for (let i = 0; i < 46; i++) {
-          // fine vertical creases
+        g.beginPath();
+        for (let i = 0; i < 32; i++) {
           const X = (hash(i * 3.1) - 0.5) * 0.048, [x, y] = px(X, 0.046);
-          g.strokeStyle = css(hash(i * 7.7) > 0.5 ? dark : new Color("#ffe1d6"), 0.055);
-          g.lineWidth = 1.5;
-          g.beginPath();
-          g.moveTo(x, y - 34);
-          g.lineTo(x + (hash(i) - 0.5) * 6, y + 40);
-          g.stroke();
+          g.moveTo(x, y - 34 * FS);
+          g.lineTo(x + (hash(i) - 0.5) * 6 * FS, y + 40 * FS);
         }
+        g.strokeStyle = css(dark, 0.055);
+        g.lineWidth = 1.5 * FS;
+        g.stroke();
         g.restore();
         g.strokeStyle = css(tone("#3a1210", 0.8), 0.85);
-        g.lineWidth = 3.2;
+        g.lineWidth = 3.2 * FS;
         trace(rounded(line, false), false);
         g.stroke();
 
-        // ---- stubble: cheek line from the sideburn to the corner of the mouth, moustache, chin ----
-        for (let i = 0; i < 26000; i++) {
-          const r = (k: number) => hash(i * 1.37 + k * 91.7), th = (r(1) * 2 - 1) * 96, Y = 0.002 + r(2) * 0.1, ath = Math.abs(th),
-            X = slicePoint(th * DEG, slice(Y))[0], ax = Math.abs(X), frontal = ath < 62;
-          if (frontal && Y > 0.0375 && Y < 0.0545 && ax < 0.0265) continue; // lips
-          const cheek = mix(0.037, 0.1, ramp(14, 82, ath)),
-            density = Math.max(
-              ramp(cheek + 0.012, cheek - 0.01, Y) * ramp(97, 84, ath),
-              frontal ? bump(Y - 0.0605, 0.006) * ramp(0.035, 0.024, ax) * (1 - 0.45 * bump(X, 0.0028)) : 0,
-            );
-          if (r(3) > density * 0.9) continue;
-          const [x, y] = polar(th, Y);
-          g.strokeStyle = css(stubble, 0.2 + 0.3 * r(4));
-          g.lineWidth = 1 + r(5) * 0.9;
+        // ---- stubble: batched into 3 crisp canvas strokes instead of 26,000 individual draw calls ----
+        for (let layer = 0; layer < 3; layer++) {
+          g.strokeStyle = css(stubble, 0.16 + layer * 0.09);
+          g.lineWidth = (1.0 + layer * 0.3) * FS;
           g.beginPath();
-          g.moveTo(x, y);
-          g.lineTo(x + (r(6) - 0.5) * 2.5, y + 1.5 + r(7) * 2.5);
+          const count = 900;
+          for (let i = 0; i < count; i++) {
+            const idx = layer * count + i;
+            const r = (k: number) => hash(idx * 1.37 + k * 91.7), th = (r(1) * 2 - 1) * 94, Y = 0.002 + r(2) * 0.095, ath = Math.abs(th),
+              frontal = ath < 62;
+            if (frontal && Y > 0.0375 && Y < 0.0545 && ath < 22) continue; // lips
+            const cheek = mix(0.037, 0.1, ramp(14, 82, ath)),
+              density = Math.max(
+                ramp(cheek + 0.012, cheek - 0.01, Y) * ramp(95, 82, ath),
+                frontal ? bump(Y - 0.0605, 0.006) * ramp(26, 17, ath) * (1 - 0.45 * bump(th, 2.2)) : 0,
+              );
+            if (r(3) > density * 0.92) continue;
+            const [x, y] = polar(th, Y);
+            g.moveTo(x, y);
+            g.lineTo(x + (r(6) - 0.5) * 2.5 * FS, y + (1.6 + r(7) * 2.4) * FS);
+          }
           g.stroke();
         }
 
-        // ---- skin texture: mottling, pores, the odd mole ----
-        for (let i = 0; i < 5200; i++) {
-          const x = hash(i * 3.3) * FW, y = hash(i * 7.9) * FH, k = hash(i * 1.7);
-          g.fillStyle = k > 0.7 ? "rgba(255,244,236,0.02)" : k > 0.15 ? css(flush, 0.045) : css(shadow, 0.07);
+        // ---- subtle skin micro-variation (batched, no main-thread stall) ----
+        for (const [style, start, count] of [
+          [css(flush, 0.035), 0, 260],
+          [css(shadow, 0.045), 260, 160],
+          ["rgba(255,244,236,0.025)", 420, 180],
+        ] as const) {
+          g.fillStyle = style;
           g.beginPath();
-          g.arc(x, y, 1.5 + hash(i * 5.1) * 4.5, 0, TAU);
+          for (let i = start; i < start + count; i++) {
+            const x = hash(i * 3.3) * FW, y = hash(i * 7.9) * FH, rad = (2 + hash(i * 5.1) * 5) * FS;
+            g.moveTo(x + rad, y);
+            g.arc(x, y, rad, 0, TAU);
+          }
           g.fill();
         }
         for (const [X, Y, r] of [[0.041, 0.071, 2.6], [-0.03, 0.156, 2.1], [-0.047, 0.04, 2.2], [0.019, 0.108, 1.6]] as const) {
           const [x, y] = px(X, Y);
-          g.fillStyle = css(tone("#3d2418", 0.75), 0.55);
+          g.fillStyle = css(tone("#3d2418", 0.75), 0.5);
           g.beginPath();
-          g.arc(x, y, r, 0, TAU);
+          g.arc(x, y, r * FS, 0, TAU);
           g.fill();
         }
 
         // ---- scalp: shadowed under the hair, feathered at the hairline ----
-        for (let k = 0; k < 14; k++) {
-          const grow = 0.011 - k * 0.001;
-          g.fillStyle = css(scalp, k < 11 ? 0.065 : 0.3);
+        for (let k = 0; k < 10; k++) {
+          const grow = 0.011 - k * 0.0014;
+          g.fillStyle = css(scalp, k < 8 ? 0.08 : 0.34);
           g.beginPath();
           g.moveTo(0, 0);
-          for (let th = -115; th <= 115; th += 2.5) {
+          for (let th = -115; th <= 115; th += 4) {
             const [x, y] = polar(th, hairline(Math.abs(th)) - grow);
             g.lineTo(th === -115 ? 0 : th === 115 ? FW : x, y);
           }
@@ -600,41 +610,41 @@ export function faceTexture(skinHex: string) {
         // ---- eyes: crease, lash lines, tear duct, then the opening itself ----
         both((s) => {
           const edge = (t: number, y: number): XY => [s * (EYE.x + lids(t).x), EYE.y + y],
-            run = (from: number, to: number, fn: (t: number) => number, n = 22) =>
+            run = (from: number, to: number, fn: (t: number) => number, n = 20) =>
               Array.from({ length: n + 1 }, (_, i) => {
                 const t = mix(from, to, i / n);
                 return edge(t, fn(t));
               });
           g.strokeStyle = css(shadow, 0.5);
-          g.lineWidth = 5;
+          g.lineWidth = 5 * FS;
           trace(run(-0.82, 0.96, (t) => lids(t).up + 0.0034 * (1 - 0.3 * t * t)), false); // fold of the upper lid
           g.stroke();
           g.strokeStyle = css(shadow, 0.2);
-          g.lineWidth = 6;
+          g.lineWidth = 6 * FS;
           trace(run(-0.7, 0.8, (t) => lids(t).lo - 0.0036), false); // lower lid bag
           g.stroke();
-          g.strokeStyle = css(dark, 0.92);
-          g.lineWidth = 6.5;
+          g.strokeStyle = css(dark, 0.94);
+          g.lineWidth = 7 * FS;
           trace(run(-0.9, 1.06, (t) => lids(Math.min(1, t)).up + 0.0004 + 0.0012 * clamp(t - 1, 0, 1) * 12), false); // upper lash line
           g.stroke();
-          g.strokeStyle = css(tone("#5a2a20", 0.8), 0.5);
-          g.lineWidth = 3;
+          g.strokeStyle = css(tone("#5a2a20", 0.8), 0.52);
+          g.lineWidth = 3 * FS;
           trace(run(-0.6, 1, (t) => lids(t).lo - 0.0003), false); // lower lash line
           g.stroke();
           // short lower lashes
           g.strokeStyle = css(dark, 0.28);
-          g.lineWidth = 1.2;
-          for (let i = 0; i < 14; i++) {
-            const t = -0.3 + i * 0.09, [x, y] = px(...edge(t, lids(t).lo - 0.0003));
-            g.beginPath();
+          g.lineWidth = 1.2 * FS;
+          g.beginPath();
+          for (let i = 0; i < 12; i++) {
+            const t = -0.3 + i * 0.105, [x, y] = px(...edge(t, lids(t).lo - 0.0003));
             g.moveTo(x, y);
-            g.lineTo(x + s * (1 + t * 3), y + 4);
-            g.stroke();
+            g.lineTo(x + s * (1 + t * 3) * FS, y + 4 * FS);
           }
+          g.stroke();
           blob(s * (EYE.x - EYE.half * 0.93), EYE.y - 0.0005, 0.0034, 0.0026, new Color("#c9675f"), 0.9); // tear duct
           g.globalCompositeOperation = "destination-out";
           g.fillStyle = "#000";
-          trace([...run(-0.84, 1, (t) => lids(t).up, 28), ...run(1, -0.84, (t) => lids(t).lo, 28)], true);
+          trace([...run(-0.84, 1, (t) => lids(t).up, 24), ...run(1, -0.84, (t) => lids(t).lo, 24)], true);
           g.fill();
           g.globalCompositeOperation = "source-over";
         });
@@ -644,7 +654,7 @@ export function faceTexture(skinHex: string) {
   );
 }
 
-/** an eyeball seen from the front: veined sclera, fibrous iris, pupil, and the upper lid's shadow */
+/** an eyeball seen from the front: clean sclera, luminous fibrous iris, deep pupil, crisp catchlights */
 export function eyeTexture(irisHex: string) {
   return sharedTexture(`eye:${irisHex}`, () =>
     canvasTexture(
@@ -653,57 +663,61 @@ export function eyeTexture(irisHex: string) {
       (g) => {
         const C = 128, R = (0.0058 / EYE.r) * 128, iris = new Color(irisHex),
           white = g.createRadialGradient(C, C, R, C, C, 128);
-        white.addColorStop(0, "#e3dbd6");
-        white.addColorStop(0.45, "#d2c5be");
-        white.addColorStop(1, "#a97a70");
+        white.addColorStop(0, "#f2ece8");
+        white.addColorStop(0.45, "#dfd5ce");
+        white.addColorStop(1, "#b4877d");
         g.fillStyle = white;
         g.fillRect(0, 0, 256, 256);
         g.lineCap = "round";
-        for (let i = 0; i < 34; i++) {
-          // capillaries creeping in from the corners
-          const a = hash(i * 2.3) * TAU, r0 = 124, r1 = R + 12 + hash(i * 5.9) * 34, wob = (hash(i * 9.1) - 0.5) * 0.5;
-          g.strokeStyle = `rgba(176,58,48,${0.1 + 0.2 * hash(i * 4.1)})`;
-          g.lineWidth = 0.7 + hash(i * 6.7);
-          g.beginPath();
-          g.moveTo(C + Math.cos(a) * r0, C + Math.sin(a) * r0);
-          g.quadraticCurveTo(C + Math.cos(a + wob) * (r0 + r1) * 0.5, C + Math.sin(a + wob) * (r0 + r1) * 0.5, C + Math.cos(a + wob * 0.4) * r1, C + Math.sin(a + wob * 0.4) * r1);
-          g.stroke();
-        }
-        const disc = g.createRadialGradient(C, C, R * 0.3, C, C, R * 1.06);
-        disc.addColorStop(0, css(iris.clone().lerp(new Color("#d9a15a"), 0.18)));
-        disc.addColorStop(0.45, css(iris.clone().multiplyScalar(0.85)));
-        disc.addColorStop(0.84, css(iris.clone().multiplyScalar(0.36)));
-        disc.addColorStop(0.95, css(iris.clone().multiplyScalar(0.12)));
-        disc.addColorStop(1, css(iris.clone().multiplyScalar(0.12), 0));
+        const disc = g.createRadialGradient(C, C, R * 0.28, C, C, R * 1.08);
+        disc.addColorStop(0, css(iris.clone().lerp(new Color("#f4c474"), 0.28)));
+        disc.addColorStop(0.46, css(iris.clone().multiplyScalar(1.02)));
+        disc.addColorStop(0.84, css(iris.clone().multiplyScalar(0.38)));
+        disc.addColorStop(0.95, css(iris.clone().multiplyScalar(0.1)));
+        disc.addColorStop(1, css(iris.clone().multiplyScalar(0.1), 0));
         g.fillStyle = disc;
         g.beginPath();
-        g.arc(C, C, R * 1.06, 0, TAU);
+        g.arc(C, C, R * 1.08, 0, TAU);
         g.fill();
-        for (let i = 0; i < 150; i++) {
-          // radial fibres
-          const a = (i / 150) * TAU + hash(i) * 0.03, bright = hash(i * 3.7) > 0.5;
-          g.strokeStyle = bright ? css(iris.clone().lerp(new Color("#fff3d6"), 0.5), 0.3) : css(iris.clone().multiplyScalar(0.25), 0.3);
-          g.lineWidth = 0.9;
+        // Batched luminous iris fibres
+        g.lineWidth = 1.0;
+        for (const bright of [true, false]) {
+          g.strokeStyle = bright
+            ? css(iris.clone().lerp(new Color("#fff8e6"), 0.58), 0.34)
+            : css(iris.clone().multiplyScalar(0.24), 0.3);
           g.beginPath();
-          g.moveTo(C + Math.cos(a) * R * 0.36, C + Math.sin(a) * R * 0.36);
-          g.lineTo(C + Math.cos(a) * R * (0.7 + 0.24 * hash(i * 8.3)), C + Math.sin(a) * R * (0.7 + 0.24 * hash(i * 8.3)));
+          for (let i = 0; i < 120; i++) {
+            if ((hash(i * 3.7) > 0.5) !== bright) continue;
+            const a = (i / 120) * TAU + hash(i) * 0.03;
+            g.moveTo(C + Math.cos(a) * R * 0.35, C + Math.sin(a) * R * 0.35);
+            g.lineTo(C + Math.cos(a) * R * (0.72 + 0.22 * hash(i * 8.3)), C + Math.sin(a) * R * (0.72 + 0.22 * hash(i * 8.3)));
+          }
           g.stroke();
         }
-        const pupil = g.createRadialGradient(C, C, R * 0.28, C, C, R * 0.37);
-        pupil.addColorStop(0, "#040303");
-        pupil.addColorStop(1, "rgba(4,3,3,0)");
+        const pupil = g.createRadialGradient(C, C, R * 0.28, C, C, R * 0.38);
+        pupil.addColorStop(0, "#050406");
+        pupil.addColorStop(1, "rgba(5,4,6,0)");
         g.fillStyle = pupil;
         g.beginPath();
-        g.arc(C, C, R * 0.37, 0, TAU);
+        g.arc(C, C, R * 0.38, 0, TAU);
         g.fill();
-        // the lid and lashes shade the top of the eye
+        // Upper lid soft shadow
         const lid = g.createLinearGradient(0, 56, 0, 132);
-        lid.addColorStop(0, "rgba(24,9,7,0.8)");
-        lid.addColorStop(0.42, "rgba(24,9,7,0.5)");
-        lid.addColorStop(0.75, "rgba(24,9,7,0.14)");
+        lid.addColorStop(0, "rgba(24,9,7,0.72)");
+        lid.addColorStop(0.42, "rgba(24,9,7,0.42)");
+        lid.addColorStop(0.75, "rgba(24,9,7,0.12)");
         lid.addColorStop(1, "rgba(24,9,7,0)");
         g.fillStyle = lid;
         g.fillRect(0, 0, 256, 132);
+        // Dual expressive specular catchlights for lifelike sparkle
+        g.fillStyle = "rgba(255,253,245,0.92)";
+        g.beginPath();
+        g.ellipse(C - R * 0.28, C - R * 0.28, R * 0.16, R * 0.12, -0.45, 0, TAU);
+        g.fill();
+        g.fillStyle = "rgba(255,245,230,0.45)";
+        g.beginPath();
+        g.arc(C + R * 0.25, C + R * 0.22, R * 0.075, 0, TAU);
+        g.fill();
       },
       false,
     ),

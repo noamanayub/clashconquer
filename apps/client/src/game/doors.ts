@@ -14,8 +14,18 @@ export const view = { indoor: null as string | null, floor: 0 };
 /** hand-reach animation request from the interact key */
 export const reach = { start: -10, dx: 0, dz: 1 };
 export const REACH_TIME = 0.9;
-/** local sword stance: right mouse swings (attack = swing start), left mouse held = guard */
-export const combat = { attack: -10000, attackHand: "weapon" as "weapon" | "offhand", drink: -10000, defend: false };
+/** local combat stance: bare-hand punches enter boxing stance and auto-relax after 4 seconds of no punches */
+export type PunchKind = "jab" | "cross" | "hook" | "uppercut";
+export const BOXING_STANCE_TIMEOUT_MS = 4000;
+export const combat = {
+  attack: -10000,
+  attackHand: "weapon" as "weapon" | "offhand",
+  punchKind: "jab" as PunchKind,
+  lastPunchAt: -10000,
+  drink: -10000,
+  defend: false,
+  boxingStance: false,
+};
 export const ATTACK_TIME = 0.55;
 export function nearestDoor(x: number, y: number, z: number, yaw?: number, max = 1.6) {
   let best: (typeof DOORS)[number] | null = null,

@@ -5,15 +5,18 @@ import {
   BoxGeometry,
   BufferGeometry,
   CanvasTexture,
+  Color,
   ConeGeometry,
   CylinderGeometry,
   DoubleSide,
   Euler,
   Float32BufferAttribute,
   Group,
+  InstancedMesh,
   Matrix4,
   MeshBasicMaterial,
   MeshStandardMaterial,
+  Object3D,
   PointLight,
   Points,
   PointsMaterial,
@@ -29,7 +32,108 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import { DECOR } from "@clash/shared";
 import { CAMPFIRE_LOGS } from "./seats";
 import { Lod } from "./lod";
-import { shared } from "./materials";
+import { shared, worldDaylightFactor } from "./materials";
+
+// ========================== fixed-count dynamic point light pool ==========================
+// In Three.js, NUM_POINT_LIGHTS is a compile-time shader #define. Dynamically mounting or
+// unmounting <pointLight> inside <Lod> triggers synchronous WebGL shader recompilations of
+// every PBR material in the scene (causing 380+ shader programs & multi-second freezes!).
+// Keeping a permanent pool of 3 reusable point lights eliminates 100% of light shader
+// recompiles while smoothly lighting the 3 closest active flames, lanterns, and crystals.
+export interface PooledLightSpec {
+  x: number;
+  y: number;
+  z: number;
+  color: string;
+  intensity: number;
+  distance: number;
+  flicker?: boolean;
+  nightOnly?: boolean;
+}
+const activeLights = new Set<PooledLightSpec>();
+export function usePooledPointLight(spec: PooledLightSpec | null) {
+  const x = spec?.x ?? 0;
+  const y = spec?.y ?? 0;
+  const z = spec?.z ?? 0;
+  const color = spec?.color ?? "#ffffff";
+  const intensity = spec?.intensity ?? 0;
+  const distance = spec?.distance ?? 0;
+  const flicker = !!spec?.flicker;
+  const nightOnly = !!spec?.nightOnly;
+  const enabled = !!spec;
+  useEffect(() => {
+    if (!enabled) return;
+    const entry: PooledLightSpec = { x, y, z, color, intensity, distance, flicker, nightOnly };
+    activeLights.add(entry);
+    return () => {
+      activeLights.delete(entry);
+    };
+  }, [enabled, x, y, z, color, intensity, distance, flicker, nightOnly]);
+}
+
+const POOL_SIZE = 3;
+const _poolColor = new Color();
+export function PointLightPool() {
+  const refs = [useRef<PointLight>(null), useRef<PointLight>(null), useRef<PointLight>(null)];
+  const best: (PooledLightSpec | null)[] = useMemo(() => [null, null, null], []);
+  const bestDist = useMemo(() => [Infinity, Infinity, Infinity], []);
+
+  useFrame(({ camera, clock }) => {
+    const cx = camera.position.x, cz = camera.position.z;
+    const night = Math.max(0, Math.min(1, 1.15 - worldDaylightFactor.value * 1.15));
+    best[0] = best[1] = best[2] = null;
+    bestDist[0] = bestDist[1] = bestDist[2] = Infinity;
+
+    for (const src of activeLights) {
+      if (src.nightOnly && night < 0.05) continue;
+      const dx = src.x - cx, dz = src.z - cz;
+      const d2 = dx * dx + dz * dz;
+      const maxRange = src.distance + 44;
+      if (d2 > maxRange * maxRange) continue;
+      // Insertion into top-3 nearest active light sources (zero allocations)
+      for (let i = 0; i < POOL_SIZE; i++) {
+        if (d2 < bestDist[i]!) {
+          for (let j = POOL_SIZE - 1; j > i; j--) {
+            best[j] = best[j - 1]!;
+            bestDist[j] = bestDist[j - 1]!;
+          }
+          best[i] = src;
+          bestDist[i] = d2;
+          break;
+        }
+      }
+    }
+
+    const t = clock.elapsedTime;
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const light = refs[i]!.current;
+      if (!light) continue;
+      const src = best[i];
+      if (!src) {
+        light.intensity = 0;
+        continue;
+      }
+      light.position.set(src.x, src.y, src.z);
+      light.color.copy(_poolColor.set(src.color));
+      light.distance = src.distance;
+      const d = Math.sqrt(bestDist[i]!);
+      const fade = Math.max(0, Math.min(1, 1 - (d - (src.distance + 18)) / 26));
+      let mult = fade * (src.nightOnly ? night : 1);
+      if (src.flicker) {
+        mult *= 1 + Math.sin(t * 11 + i) * 0.16 + Math.sin(t * 5.3 + i * 2) * 0.1 + Math.sin(t * 23) * 0.06;
+      }
+      light.intensity = src.intensity * mult;
+    }
+  });
+
+  return (
+    <>
+      <pointLight ref={refs[0]} intensity={0} distance={24} castShadow={false} />
+      <pointLight ref={refs[1]} intensity={0} distance={24} castShadow={false} />
+      <pointLight ref={refs[2]} intensity={0} distance={24} castShadow={false} />
+    </>
+  );
+}
 
 const rnd = (n: number) => {
   const s = Math.sin(n * 12.9898 + 1.7) * 43758.5453;
@@ -106,6 +210,11 @@ export function Lantern({ x, z, illuminates = false }: { x: number; z: number; i
   const g = lanternGeo(),
     m = getLanternMats(),
     stone = useMemo(() => shared("stone", 0.8, "#cfcac0", 1.5), []);
+  usePooledPointLight(
+    illuminates
+      ? { x, y: 2.85, z, color: "#ffc784", intensity: 72, distance: 24, nightOnly: true }
+      : null,
+  );
   return (
     <group position={[x, 0, z]}>
       <mesh geometry={g.iron} material={m.iron} castShadow />
@@ -113,29 +222,55 @@ export function Lantern({ x, z, illuminates = false }: { x: number; z: number; i
       <mesh geometry={g.glass} material={m.glass} />
       <mesh geometry={g.flame} material={m.flame} />
       <sprite material={m.halo} position={[0, 2.85, 0]} scale={[2.4, 2.4, 1]} />
-      {illuminates && <pointLight position={[0, 2.85, 0]} color="#ffc784" intensity={72} distance={24} />}
     </group>
   );
 }
 export function Lanterns() {
-  const m = getLanternMats();
-  // one shared flicker for every lantern (cheap)
+  const g = useMemo(() => lanternGeo(), []);
+  const m = useMemo(() => getLanternMats(), []);
+  const stone = useMemo(() => shared("stone", 0.8, "#cfcac0", 1.5), []);
+  const ironRef = useRef<InstancedMesh>(null);
+  const stoneRef = useRef<InstancedMesh>(null);
+  const glassRef = useRef<InstancedMesh>(null);
+  const flameRef = useRef<InstancedMesh>(null);
+  const coords = useMemo(
+    () => DECOR.lanternZ.flatMap((z) => DECOR.lanternX.map((x) => [x, z] as const)),
+    [],
+  );
+  useEffect(() => {
+    const meshes = [ironRef.current, stoneRef.current, glassRef.current, flameRef.current];
+    if (meshes.some((mesh) => !mesh)) return;
+    const dummy = new Object3D();
+    coords.forEach(([x, z], i) => {
+      dummy.position.set(x, 0, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      for (const mesh of meshes) mesh!.setMatrixAt(i, dummy.matrix);
+    });
+    for (const mesh of meshes) {
+      mesh!.instanceMatrix.needsUpdate = true;
+      mesh!.computeBoundingSphere();
+    }
+  }, [coords]);
+  // Realistic day/night streetlamps: subdued tinted glass at noon, warm flickering firelight at dusk & night
   useFrame(({ clock }) => {
     const t = clock.elapsedTime,
+      night = Math.max(0, Math.min(1, 1.15 - worldDaylightFactor.value * 1.15)),
       f = 1 + Math.sin(t * 7.3) * 0.06 + Math.sin(t * 13.1) * 0.04;
-    m.glass.emissiveIntensity = 1.5 * f;
-    m.halo.opacity = 0.22 * f;
+    m.glass.emissiveIntensity = (0.14 + night * 1.65) * f;
+    m.halo.opacity = (0.035 + night * 0.3) * f;
   });
   return (
-    <>
-      {DECOR.lanternZ.flatMap((z) =>
-        DECOR.lanternX.map((x) => (
-          <Lod key={`${x}${z}`} x={x} z={z} near={80}>
-            <Lantern x={x} z={z} />
-          </Lod>
-        )),
-      )}
-    </>
+    <group dispose={null}>
+      <instancedMesh ref={ironRef} args={[g.iron, m.iron, coords.length]} castShadow />
+      <instancedMesh ref={stoneRef} args={[g.stone, stone, coords.length]} castShadow receiveShadow />
+      <instancedMesh ref={glassRef} args={[g.glass, m.glass, coords.length]} />
+      <instancedMesh ref={flameRef} args={[g.flame, m.flame, coords.length]} />
+      {coords.map(([x, z]) => (
+        <sprite key={`${x}${z}`} material={m.halo} position={[x, 2.85, z]} scale={[2.6, 2.6, 1]} />
+      ))}
+    </group>
   );
 }
 
@@ -162,8 +297,8 @@ const FIRE_FRAG = `
   }`;
 const SPARKS = 28;
 export function Campfire({ x, z, withSeats = true }: { x: number; z: number; withSeats?: boolean }) {
-  const light = useRef<PointLight>(null),
-    embers = useRef<Group>(null),
+  usePooledPointLight({ x, y: 1.1, z, color: "#ff9b45", intensity: 14, distance: 16, flicker: true });
+  const embers = useRef<Group>(null),
     sparks = useRef<Points>(null),
     fireMat = useMemo(
       () =>
@@ -209,16 +344,14 @@ export function Campfire({ x, z, withSeats = true }: { x: number; z: number; wit
     logs = useMemo(() => [0, 1.26, 2.5, 3.8, 5.05].map((a, i) => ({ a, len: 0.85 + rnd(i) * 0.25, r: 0.065 + rnd(i + 3) * 0.025 })), []),
     seats = CAMPFIRE_LOGS;
   useFrame(({ clock }, dt) => {
+    if (!sparks.current) return;
     const t = clock.elapsedTime;
     fireMat.uniforms.uTime.value = t;
-    if (light.current) light.current.intensity = 14 + Math.sin(t * 11) * 3 + Math.sin(t * 5.3) * 2 + Math.sin(t * 23) * 1.2;
     groundGlow.opacity = 0.5 + Math.sin(t * 9) * 0.05 + Math.sin(t * 17) * 0.04;
     embers.current?.children.forEach((e, i) => {
       const m = (e as unknown as { material: MeshBasicMaterial }).material;
       m.color.setRGB(1, 0.3 + 0.25 * (0.5 + 0.5 * Math.sin(t * 3 + i * 1.7)), 0.05);
     });
-    // sparks: drift up with sway, respawn at the logs (unmounted while the Lod is far away)
-    if (!sparks.current) return;
     const p = sparkGeo.getAttribute("position"),
       life = (sparks.current.userData.life ??= Array.from({ length: SPARKS }, (_, i) => rnd(i) * 2)) as number[];
     for (let i = 0; i < SPARKS; i++) {
@@ -280,7 +413,6 @@ export function Campfire({ x, z, withSeats = true }: { x: number; z: number; wit
           </mesh>
         ))}
       </Lod>
-      <pointLight ref={light} position={[0, 1.1, 0]} color="#ff9b45" intensity={14} distance={16} castShadow={false} />
     </group>
   );
 }

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import type { Group, MeshBasicMaterial } from "three";
 import { ELEMENT_COLORS, ITEM_DEFINITIONS, instrumentAbility, weaponAbility, type CivicSnapshot, type PerformanceCue } from "@clash/shared";
@@ -52,7 +52,7 @@ function PerformanceRing({ cue, connection }: { cue: PerformanceCue; connection:
     </mesh>
   </group>;
 }
-export default function CivicEffects({ connection, civic }: { connection: RealmConnection; civic: CivicSnapshot | null }) {
+export default memo(function CivicEffects({ connection, civic }: { connection: RealmConnection; civic: CivicSnapshot | null }) {
   if (!civic) return null;
   return <group>
     {civic.projectiles?.map((shot) => <Projectile key={shot.id} shot={shot} connection={connection} />)}
@@ -71,4 +71,4 @@ export default function CivicEffects({ connection, civic }: { connection: RealmC
       </group>;
     })}
   </group>;
-}
+});

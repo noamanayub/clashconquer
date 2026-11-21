@@ -1116,8 +1116,7 @@ kbd {
   box-shadow: 0 24px 120px #0009;
 }
 .modal::backdrop {
-  background: #0d160b99;
-  backdrop-filter: blur(5px);
+  background: rgba(13, 22, 11, 0.82);
 }
 .modal-title {
   display: flex;
@@ -1162,7 +1161,7 @@ kbd {
 .hud-panel {
   background: #19211bdc;
   border: 1px solid #b2b59180;
-  backdrop-filter: blur(8px);
+  background: rgba(18, 28, 18, 0.82);
   box-shadow: 0 3px 15px #14221233;
   border-radius: 5px;
 }
@@ -1325,8 +1324,7 @@ kbd {
   color: #eee6cd;
   border: 1px solid #cad2ac66;
   border-radius: 4px;
-  background: #243023dc;
-  backdrop-filter: blur(5px);
+  background: #243023ee;
 }
 .hud-button:hover {
   background: #405037;
@@ -1441,17 +1439,16 @@ kbd {
 }
 .capture-hint {
   position: absolute;
-  top: 47%;
+  bottom: 84px;
   left: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
   pointer-events: none;
   text-align: center;
   color: #fff6dc;
   text-shadow: 0 2px 7px #0a240bcc;
-  padding: 16px 23px;
-  background: #1a2c1b85;
-  backdrop-filter: blur(3px);
-  border-radius: 5px;
+  padding: 10px 20px;
+  background: rgba(20, 34, 22, 0.78);
+  border-radius: 6px;
   border: 1px solid #c1c69e55;
 }
 .capture-hint strong {

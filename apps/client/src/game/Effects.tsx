@@ -1,27 +1,26 @@
-import { useEffect, useMemo } from "react";
-import { useFrame, useThree } from "@react-three/fiber";
-import { HalfFloatType, Vector2, WebGLRenderTarget } from "three";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { useEffect } from "react";
+import { useThree } from "@react-three/fiber";
+import { ACESFilmicToneMapping, PCFShadowMap } from "three";
 
-/** HDR pipeline: render to a float target, bloom only what is brighter than white (sun, fire, lanterns, crystals), then tone-map. */
+/**
+ * High-efficiency native HDR tone-mapping pipeline.
+ * Direct hardware MSAA + ACES Filmic tone mapping delivers crisp, cinema-grade lighting
+ * and specular highlights without the severe GPU fill-rate cost of multi-pass float bloom FBOs.
+ */
 export function Effects() {
-  const { gl, scene, camera, size } = useThree(),
-    composer = useMemo(() => {
-      const c = new EffectComposer(gl, new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 }));
-      c.addPass(new RenderPass(scene, camera));
-      c.addPass(new UnrealBloomPass(new Vector2(1, 1), 0.14, 0.4, 1));
-      c.addPass(new OutputPass());
-      return c;
-    }, [gl, scene, camera]);
+  const { gl } = useThree();
   useEffect(() => {
-    composer.setPixelRatio(gl.getPixelRatio());
-    composer.setSize(size.width, size.height);
-  }, [composer, gl, size]);
-  useEffect(() => () => composer.dispose(), [composer]);
-  // priority 1 takes over rendering from react-three-fiber
-  useFrame((_, dt) => composer.render(dt), 1);
+    const prevToneMapping = gl.toneMapping;
+    const prevExposure = gl.toneMappingExposure;
+    const prevShadowType = gl.shadowMap.type;
+    gl.toneMapping = ACESFilmicToneMapping;
+    gl.toneMappingExposure = 1.15;
+    gl.shadowMap.type = PCFShadowMap;
+    return () => {
+      gl.toneMapping = prevToneMapping;
+      gl.toneMappingExposure = prevExposure;
+      gl.shadowMap.type = prevShadowType;
+    };
+  }, [gl]);
   return null;
 }

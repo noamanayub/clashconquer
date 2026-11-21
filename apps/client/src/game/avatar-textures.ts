@@ -25,7 +25,7 @@ export function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingCon
   const t = new CanvasTexture(c);
   if (repeat) t.wrapS = t.wrapT = RepeatWrapping;
   t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   return t;
 }
 
@@ -43,7 +43,7 @@ export function grayTexture(w: number, h: number, fn: (x: number, y: number) => 
   });
 }
 
-const N = 256;
+const N = 64;
 type Field = Float32Array;
 const field = (fn: (x: number, y: number) => number) => {
   const f = new Float32Array(N * N);
@@ -138,7 +138,7 @@ export const sharedTexture = cached;
  * the hem (cut out with alphaTest). u runs across the cloth, v from the hem (0) up to the shoulders (1).
  */
 export function capeTexture(hex: string) {
-  const W = 256, H = 512, GOLD = "#c8a052";
+  const W = 128, H = 256, GOLD = "#d4ab58";
   return cached(`cape:${hex}`, () =>
     canvasTexture(
       W,
@@ -151,7 +151,7 @@ export function capeTexture(hex: string) {
         for (let y = 0; y < H; y++)
           for (let x = 0; x < W; x++) {
             const i = (y * W + x) * 4,
-              k = (0.84 + 0.1 * Math.max(wave(x, 4), wave(y, 4)) + 0.14 * fbm(x / 20, y / 20, 64, 3)) * (0.86 + 0.14 * tnoise2(x / 18, y / 160, 16, 4, 9)) * (1 - 0.28 * (y / H) ** 3);
+              k = (0.86 + 0.09 * Math.max(wave(x, 3), wave(y, 3)) + 0.13 * fbm(x / 10, y / 10, 32, 3)) * (0.87 + 0.13 * tnoise2(x / 9, y / 80, 16, 4, 9)) * (1 - 0.25 * (y / H) ** 3);
             for (let c = 0; c < 3; c++) img.data[i + c] = Math.min(255, img.data[i + c] * k);
           }
         g.putImageData(img, 0, 0);
@@ -160,42 +160,44 @@ export function capeTexture(hex: string) {
           g.lineWidth = width;
           g.beginPath();
           g.moveTo(inset, 0);
-          g.lineTo(inset, H - inset - 34);
-          g.lineTo(W - inset, H - inset - 34);
+          g.lineTo(inset, H - inset - 17);
+          g.lineTo(W - inset, H - inset - 17);
           g.lineTo(W - inset, 0);
           g.stroke();
         };
         g.strokeStyle = GOLD;
         g.lineJoin = "miter";
-        frame(13, 6);
-        frame(23, 2);
+        frame(6.5, 3);
+        frame(11.5, 1.2);
         // a chain of lozenges above the hem braid
         g.fillStyle = GOLD;
-        for (let x = 40; x < W - 30; x += 22) {
-          g.beginPath();
-          g.moveTo(x, H - 78);
-          g.lineTo(x + 7, H - 68);
-          g.lineTo(x, H - 58);
-          g.lineTo(x - 7, H - 68);
-          g.fill();
+        g.beginPath();
+        for (let x = 20; x < W - 15; x += 11) {
+          g.moveTo(x, H - 39);
+          g.lineTo(x + 3.5, H - 34);
+          g.lineTo(x, H - 29);
+          g.lineTo(x - 3.5, H - 34);
+          g.closePath();
         }
-        // wear: dark flecks over cloth and braid alike, so the gold reads as worn thread, not paint
+        g.fill();
+        // wear: dark flecks over cloth and braid alike
         g.globalCompositeOperation = "source-atop";
-        for (let i = 0; i < 260; i++) {
-          g.fillStyle = `rgba(40,22,10,${0.1 + 0.25 * hash(i * 3.1)})`;
-          g.fillRect(hash(i) * W, hash(i * 7.7 + 1) * H, 2 + hash(i * 1.3) * 9, 1 + hash(i * 5.9) * 3);
+        for (let i = 0; i < 140; i++) {
+          g.fillStyle = `rgba(40,22,10,${0.1 + 0.22 * hash(i * 3.1)})`;
+          g.fillRect(hash(i) * W, hash(i * 7.7 + 1) * H, 1 + hash(i * 1.3) * 4.5, 1 + hash(i * 5.9) * 1.5);
         }
-        // frayed hem: bites and a few long tears cut out of the bottom edge
+        // frayed hem
         g.globalCompositeOperation = "destination-out";
         g.fillStyle = "#000";
-        for (let i = 0; i < 26; i++) {
-          const x = (i + hash(i * 2.3) * 0.8) * (W / 25), tear = hash(i * 9.1) > 0.82, rise = tear ? 44 + hash(i * 4.7) * 50 : 8 + hash(i * 4.7) * 24, half = tear ? 5 + hash(i) * 4 : 5 + hash(i * 6.3) * 9;
-          g.beginPath();
+        g.beginPath();
+        for (let i = 0; i < 24; i++) {
+          const x = (i + hash(i * 2.3) * 0.8) * (W / 23), tear = hash(i * 9.1) > 0.82, rise = tear ? 22 + hash(i * 4.7) * 24 : 4 + hash(i * 4.7) * 12, half = tear ? 2.5 + hash(i) * 2 : 2.5 + hash(i * 6.3) * 4.5;
           g.moveTo(x - half, H);
           g.lineTo(x + (hash(i * 8.9) - 0.5) * half, H - rise);
           g.lineTo(x + half, H);
-          g.fill();
+          g.closePath();
         }
+        g.fill();
         g.globalCompositeOperation = "source-over";
       },
       false,
@@ -205,26 +207,21 @@ export function capeTexture(hex: string) {
 
 /**
  * Hair strand map: bright opaque strands on a transparent ground, cut out with alphaTest.
- * v runs root (0) to tip (1). `card` tapers the strands into a pointed lock; otherwise the strands
- * run the full length and only the root edge is ragged (the hairline of the scalp layer).
  */
 export function strandTexture(card: boolean, seed: number) {
-  const W = 256, H = 512;
+  const W = 128, H = 256;
   return cached(`strands:${card}:${seed}`, () => {
     const t = canvasTexture(W, H, (g) => {
       g.clearRect(0, 0, W, H);
       g.lineCap = "round";
-      const count = card ? 420 : 620;
+      const count = card ? 240 : 340;
       for (let i = 0; i < count; i++) {
         const r = (k: number) => hash(i * 7.13 + k * 31.7 + seed * 101),
           x = r(1) * W, u = x / W,
-          // locks narrow to a tip; scalp strands start raggedly at the hairline
           taper = card ? 1 - 0.9 * Math.abs(u * 2 - 1) ** 1.6 : 1,
-          // a few fine hairs lead the hairline before the full density sets in
-          v0 = card ? -0.02 : i < 70 ? 0.12 * r(2) : 0.3 * (0.4 + 0.6 * r(2)),
+          v0 = card ? -0.02 : i < 40 ? 0.12 * r(2) : 0.3 * (0.4 + 0.6 * r(2)),
           v1 = card ? (0.3 + 0.7 * r(3)) * taper : 1.02,
-          shade = 135 + r(4) * 110, sway = (r(5) - 0.5) * 16, width = !card && i < 70 ? 1.6 : 1.6 + r(6) * 2.4;
-        // v = 1 - y / H, so the root sits at the bottom of the canvas
+          shade = 142 + r(4) * 108, sway = (r(5) - 0.5) * 8, width = !card && i < 40 ? 1.0 : 1.0 + r(6) * 1.4;
         const Y = (v: number) => (1 - v) * H;
         for (const dx of [-W, 0, W]) {
           g.strokeStyle = `rgb(${shade},${shade},${shade})`;
@@ -235,9 +232,9 @@ export function strandTexture(card: boolean, seed: number) {
           g.stroke();
         }
       }
-      // roots sit in shadow, tips catch a little more light
+      // roots sit in shadow, tips catch warm light
       const grad = g.createLinearGradient(0, H, 0, 0);
-      grad.addColorStop(0, "rgba(0,0,0,0.42)");
+      grad.addColorStop(0, "rgba(0,0,0,0.4)");
       grad.addColorStop(0.3, "rgba(0,0,0,0.08)");
       grad.addColorStop(1, "rgba(0,0,0,0)");
       g.globalCompositeOperation = "source-atop";

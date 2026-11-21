@@ -86,8 +86,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   bindings: {
     forward: "KeyW",
     backward: "KeyS",
-    left: "KeyD",
-    right: "KeyA",
+    left: "KeyA",
+    right: "KeyD",
     sprint: "ShiftLeft",
     jump: "Space",
     dodge: "AltLeft",

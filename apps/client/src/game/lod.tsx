@@ -41,7 +41,7 @@ export function LodTicker({ quality }: { quality: "low" | "medium" | "high" }) {
   const acc = useRef(1);
   useFrame(({ camera }, delta) => {
     acc.current += delta;
-    if (acc.current < 0.1) return;
+    if (acc.current < 0.15) return;
     acc.current = 0;
     camera.getWorldDirection(forward);
     const length = Math.hypot(forward.x, forward.z) || 1;
@@ -49,15 +49,16 @@ export function LodTicker({ quality }: { quality: "low" | "medium" | "high" }) {
     for (const item of lods) {
       const dx = item.x - camera.position.x, dz = item.z - camera.position.z;
       const distance = Math.hypot(dx, dz);
-      const behind = (dx * forward.x + dz * forward.z) / length < -(item.r + 12) && distance > item.r + 12;
+      const behind = (dx * forward.x + dz * forward.z) / length < -(item.r + 16) && distance > item.r + 16;
       const range = lodRanges(item.near, item.far, item.r, quality);
       const visible = !behind && distance < range.distant;
-      const full = visible && distance < range.detail + (item.full ? 4 : 0);
+      const full = visible && distance < range.detail + (item.full ? 6 : 0);
       item.full = full;
       const representation = lodRepresentation(visible, full, item.ready, item.hasProxy);
       item.model.visible = representation === "model";
       item.proxy.visible = representation === "proxy";
-      const resident = distance < range.detail + (item.mounted ? 12 : 6) || (visible && !item.hasProxy);
+      // Wider unmount hysteresis (+24m) stops looking left/right from destroying & recreating nearby buildings
+      const resident = distance < range.detail + (item.mounted ? 24 : 8) || (visible && !item.hasProxy);
       if (!resident) mount(item, false);
       if (resident && !item.mounted && distance < incomingDistance) { incoming = item; incomingDistance = distance; }
     }

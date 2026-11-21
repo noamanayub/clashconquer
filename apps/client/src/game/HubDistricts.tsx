@@ -1,6 +1,5 @@
-import { useEffect, useMemo } from "react";
-import { BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute } from "three";
-import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { memo, useMemo } from "react";
+import { BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute, type MeshStandardMaterial } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { ARENA_RING_RADIUS, DISTRICTS, PORTAL, landmarkBoxes, type District } from "@clash/shared";
 import { FountainWater } from "./Water";
@@ -10,37 +9,49 @@ import { Lod } from "./lod";
 import { shared, worldMaterial } from "./materials";
 import { Lantern } from "./Props";
 
-function LandmarkModel({ district, detailed = true, reducedMotion = false }: { district: District; detailed?: boolean; reducedMotion?: boolean }) {
-  const { x, z, kind, color } = district;
-  const materials = useMemo(() => {
+// Shared cached vertex-colored stone & wood materials + cached merged landmark geometries
+// (eliminates 48 shader-material allocations & heavy RoundedBoxGeometry builds on every <Lod> swap!)
+let landmarkMats: [MeshStandardMaterial, MeshStandardMaterial] | null = null;
+function getLandmarkMats(): [MeshStandardMaterial, MeshStandardMaterial] {
+  if (!landmarkMats) {
     const stone = worldMaterial("stone", 2.5, "#ffffff", 0.5);
     const wood = worldMaterial("wood", 1.1, "#ffffff", 0.4);
     stone.vertexColors = wood.vertexColors = true;
-    return [stone, wood];
-  }, []);
-  const geometry = useMemo(() => {
-    const buckets: BufferGeometry[][] = [[], []];
-    (kind === "camp" ? [] : landmarkBoxes(kind)).forEach((b) => {
-      const rounded = detailed ? new RoundedBoxGeometry(b.w, b.h, b.d, 2, Math.min(0.065, b.w / 8, b.h / 8, b.d / 8)) : new BoxGeometry(b.w, b.h, b.d);
-      const geo = rounded.index ? rounded.toNonIndexed() : rounded;
-      geo.translate(b.x, b.y, b.z);
-      const c = new Color(b.color), colors = new Float32Array(geo.getAttribute("position").count * 3);
-      for (let i = 0; i < colors.length; i += 3) colors.set([c.r, c.g, c.b], i);
-      geo.setAttribute("color", new Float32BufferAttribute(colors, 3));
-      const wood = kind === "dock" || kind === "camp" || b.color === "#70523a";
-      buckets[wood ? 1 : 0].push(geo);
-    });
-    return buckets.map((parts) => {
-      const merged = parts.length ? mergeGeometries(parts) : null;
-      parts.forEach((g) => g.dispose());
-      return merged;
-    });
-  }, [kind, detailed]);
-  useEffect(() => () => geometry.forEach((g) => g?.dispose()), [geometry]);
-  useEffect(() => () => materials.forEach((m) => m.dispose()), [materials]);
+    landmarkMats = [stone, wood];
+  }
+  return landmarkMats;
+}
+const landmarkGeoCache = new Map<string, (BufferGeometry | null)[]>();
+function getLandmarkGeo(kind: District["kind"]) {
+  let cached = landmarkGeoCache.get(kind);
+  if (cached) return cached;
+  const buckets: BufferGeometry[][] = [[], []];
+  (kind === "camp" ? [] : landmarkBoxes(kind)).forEach((b) => {
+    const box = new BoxGeometry(b.w, b.h, b.d);
+    const geo = box.index ? box.toNonIndexed() : box;
+    geo.translate(b.x, b.y, b.z);
+    const c = new Color(b.color), colors = new Float32Array(geo.getAttribute("position").count * 3);
+    for (let i = 0; i < colors.length; i += 3) colors.set([c.r, c.g, c.b], i);
+    geo.setAttribute("color", new Float32BufferAttribute(colors, 3));
+    const wood = kind === "dock" || kind === "camp" || b.color === "#70523a";
+    buckets[wood ? 1 : 0]!.push(geo);
+  });
+  cached = buckets.map((parts) => {
+    const merged = parts.length ? mergeGeometries(parts) : null;
+    parts.forEach((g) => g.dispose());
+    return merged;
+  });
+  landmarkGeoCache.set(kind, cached);
+  return cached;
+}
+
+const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, reducedMotion = false }: { district: District; detailed?: boolean; reducedMotion?: boolean }) {
+  const { x, z, kind, color } = district;
+  const materials = useMemo(() => getLandmarkMats(), []);
+  const geometry = useMemo(() => getLandmarkGeo(kind), [kind]);
   return (
     <>
-      <group position={[x, 0, z]}>
+      <group position={[x, 0, z]} dispose={null}>
         {geometry.map((g, i) => g && <mesh key={i} geometry={g} material={materials[i]} castShadow={detailed} receiveShadow userData={{ cameraObstacle: true }} />)}
         <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared(kind === "camp" ? "pavers" : "stone", kind === "camp" ? 3.6 : 2, kind === "arena" ? "#b6a17b" : kind === "camp" ? "#e0dcd1" : "#b3ad96", kind === "camp" ? 0.07 : 0.3)} receiveShadow>
           <circleGeometry args={[kind === "arena" ? 23 : 12, 48]} />
@@ -85,7 +96,7 @@ function LandmarkModel({ district, detailed = true, reducedMotion = false }: { d
       {detailed && <DistrictSign district={district} />}
     </>
   );
-}
+});
 function Landmark({ district, reducedMotion }: { district: District; reducedMotion: boolean }) {
   return <Lod x={district.x} z={district.z} near={65} r={district.kind === "outlaw" ? 50 : 24} camera proxy={<LandmarkModel district={district} detailed={false} reducedMotion={reducedMotion} />}>
     <LandmarkModel district={district} reducedMotion={reducedMotion} />

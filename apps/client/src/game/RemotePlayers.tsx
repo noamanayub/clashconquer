@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { MathUtils, Vector3, type Group } from "three";
 import type { PublicPlayer } from "@clash/shared/multiplayer";
@@ -72,7 +72,7 @@ function RemotePlayer({
     </group>
   );
 }
-export default function RemotePlayers({
+export default memo(function RemotePlayers({
   players,
   connection,
   labels,
@@ -91,4 +91,4 @@ export default function RemotePlayers({
         labels={labels}
       />
     ));
-}
+});

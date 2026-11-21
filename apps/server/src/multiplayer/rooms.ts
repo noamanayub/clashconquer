@@ -74,7 +74,7 @@ export abstract class SessionRoom extends Room {
   service!: MultiplayerService;
   readonly members = new Map<string, Lease>();
   config?: PrivateRoomConfig;
-  maxMessagesPerSecond = 75;
+  maxMessagesPerSecond = 120;
   private removing = new Map<string, Promise<void>>();
   onCreate(options: CreateOptions) {
     if (!options.service || options.creationKey !== options.service.creationKey)
@@ -448,14 +448,18 @@ export class PublicWorldRoom extends SessionRoom {
         return;
       }
       const lease = this.valid(client, parsed.data.locationRevision);
+      if (!lease || lease.locationState !== "WORLD") return;
+      if (lease.inputs.length === 0 && lease.lastQueuedSeq > lease.lastInputSeq) {
+        lease.lastQueuedSeq = lease.lastInputSeq;
+      }
       if (
-        !lease ||
-        lease.locationState !== "WORLD" ||
         parsed.data.inputSeq <= lease.lastQueuedSeq ||
-        parsed.data.inputSeq > lease.lastInputSeq + 64 ||
-        lease.inputs.length >= 8
+        parsed.data.inputSeq > lease.lastInputSeq + 96
       )
         return;
+      if (lease.inputs.length >= 28) {
+        lease.inputs.shift();
+      }
       lease.lastQueuedSeq = parsed.data.inputSeq;
       lease.inputs.push(parsed.data);
     });
@@ -1264,12 +1268,24 @@ export class PublicWorldRoom extends SessionRoom {
     const now = Date.now();
     let anyMoved = false;
     for (const lease of this.members.values()) {
-      const command =
-        lease.connected && !lease.revoked ? lease.inputs.shift() : undefined;
-      if (this.civic!.physics(lease.userId).move(lease.userId, command?.input ?? NEUTRAL_INPUT)) {
-        anyMoved = true;
+      const physics = this.civic!.physics(lease.userId);
+      if (lease.connected && !lease.revoked && lease.inputs.length > 0) {
+        // Adaptive queue drain: prevents Windows timer jitter or frame-hitch catch-up bursts from
+        // piling up inputs and freezing the player in place while their legs pump.
+        const drain = lease.inputs.length > 8 ? 3 : lease.inputs.length > 3 ? 2 : 1;
+        for (let step = 0; step < drain; step++) {
+          const command = lease.inputs.shift();
+          if (!command) break;
+          if (physics.move(lease.userId, command.input)) {
+            anyMoved = true;
+          }
+          lease.lastInputSeq = command.inputSeq;
+        }
+      } else {
+        if (physics.move(lease.userId, NEUTRAL_INPUT)) {
+          anyMoved = true;
+        }
       }
-      if (command) lease.lastInputSeq = command.inputSeq;
       const actor = this.civic!.physics(lease.userId).actors.get(lease.userId);
       if (actor) {
         lease.vitals.stamina = actor.motion.stamina;
@@ -1652,13 +1668,18 @@ export class LobbyRoom extends SessionRoom {
         });
         return;
       }
+      if (lease.locationState !== "WORLD") return;
+      if (lease.inputs.length === 0 && lease.lastQueuedSeq > lease.lastInputSeq) {
+        lease.lastQueuedSeq = lease.lastInputSeq;
+      }
       if (
-        lease.locationState !== "WORLD" ||
         parsed.data.inputSeq <= lease.lastQueuedSeq ||
-        parsed.data.inputSeq > lease.lastInputSeq + 64 ||
-        lease.inputs.length >= 8
+        parsed.data.inputSeq > lease.lastInputSeq + 96
       )
         return;
+      if (lease.inputs.length >= 28) {
+        lease.inputs.shift();
+      }
       lease.lastQueuedSeq = parsed.data.inputSeq;
       lease.inputs.push(parsed.data);
     });

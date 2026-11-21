@@ -11,7 +11,7 @@ export function WaterSurface({ width, depth, position, river = false, reducedMot
   useEffect(() => () => material.dispose(), [material]);
   useFrame((_, delta) => { if (!reducedMotion) time.current.value += Math.min(delta, 0.05); });
   return <mesh position={position} rotation={[-Math.PI / 2, 0, 0]} material={material} renderOrder={2}>
-    <planeGeometry args={[width, depth, river ? 180 : 16, 16]} />
+    <planeGeometry args={[width, depth, river ? 96 : 12, 8]} />
   </mesh>;
 }
 
@@ -29,7 +29,7 @@ function FountainJets({ reducedMotion }: { reducedMotion: boolean }) {
   });
   return <>
     <mesh position={[0, 2.79, 0]}><cylinderGeometry args={[0.18, 0.25, 0.28, 20]} /><meshStandardMaterial color="#8c8973" metalness={0.75} roughness={0.28} /></mesh>
-    {jets.map((g, i) => <mesh key={i} geometry={g}><meshPhysicalMaterial color="#c1e1de" roughness={0.12} clearcoat={1} transparent opacity={0.65} depthWrite={false} /></mesh>)}
+    {jets.map((g, i) => <mesh key={i} geometry={g}><meshStandardMaterial color="#c1e1de" roughness={0.12} metalness={0.2} transparent opacity={0.65} depthWrite={false} /></mesh>)}
     <mesh ref={splash} position={[0, 0.36, 0]} rotation={[-Math.PI / 2, 0, 0]}>
       <ringGeometry args={[3.09, 3.26, 96]} /><meshStandardMaterial color="#dbebe1" transparent opacity={0.38} depthWrite={false} />
     </mesh>

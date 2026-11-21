@@ -24,31 +24,77 @@ const exteriorProps = BUILDINGS.flatMap((building) => building.props.filter((p) 
     p.z - p.d / 2 < building.foot.z0 || p.z + p.d / 2 > building.foot.z1),
 ).map((p) => toWorld(building, propBox(building, p))));
 const fields = [...FARM.fields, ...CROP_PLOTS];
+
+// Spatial hash grid for O(1) grass obstacle exclusion — preserves exact deterministic rules
+// while eliminating the O(N) scan over all buildings/trees/rocks/props per candidate blade.
+type Exclusion =
+  | { kind: "box"; x0: number; x1: number; z0: number; z1: number }
+  | { kind: "circle"; x: number; z: number; r2: number };
+const GRID_CELL = 16;
+const exclusionGrid = new Map<number, Exclusion[]>();
+const gridKey = (gx: number, gz: number) => ((gx + 2048) << 12) | (gz + 2048);
+function indexExclusion(ex: Exclusion, x0: number, x1: number, z0: number, z1: number) {
+  const gx0 = Math.floor(x0 / GRID_CELL), gx1 = Math.floor(x1 / GRID_CELL);
+  const gz0 = Math.floor(z0 / GRID_CELL), gz1 = Math.floor(z1 / GRID_CELL);
+  for (let gx = gx0; gx <= gx1; gx++)
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const k = gridKey(gx, gz);
+      let bucket = exclusionGrid.get(k);
+      if (!bucket) exclusionGrid.set(k, (bucket = []));
+      bucket.push(ex);
+    }
+}
+const addBox = (x0: number, x1: number, z0: number, z1: number) =>
+  indexExclusion({ kind: "box", x0, x1, z0, z1 }, x0, x1, z0, z1);
+const addCircle = (x: number, z: number, r: number) =>
+  indexExclusion({ kind: "circle", x, z, r2: r * r }, x - r, x + r, z - r, z + r);
+
+addCircle(DECOR.campfire[0], DECOR.campfire[1], 3.2);
+addCircle(0, -44, 3.6);
+addCircle(DECOR.windmill[0], DECOR.windmill[1], 3);
+for (const h of HOUSES) addBox(h.x - h.width / 2 - 0.35, h.x + h.width / 2 + 0.35, h.z - h.depth / 2 - 0.35, h.z + h.depth / 2 + 0.35);
+for (const p of exteriorProps) addBox(p.x - p.w / 2 - 0.2, p.x + p.w / 2 + 0.2, p.z - p.d / 2 - 0.2, p.z + p.d / 2 + 0.2);
+for (const s of DECOR.stalls) addCircle(s[0], s[1], 2.6);
+for (const c of DECOR.crates) addCircle(c[0], c[1], 1.6);
+for (const f of fields) addBox(f.x0 - 0.3, f.x1 + 0.3, f.z0 - 0.3, f.z1 + 0.3);
+for (const p of BUILD_PROJECTS) addBox(p.x - 4.5, p.x + 4.5, p.z - 4, p.z + 4);
+for (const s of WORLD_SHOPS) addBox(s.x - 2.4, s.x + 2.4, s.z - 1.5 - 2, s.z - 1.5 + 2);
+for (const r of ROCKS) addCircle(r[0], r[2], r[3] * 0.8);
+for (const t of TREES) addCircle(t[0], t[1], t[2] * 0.45);
+for (const d of DISTRICTS) {
+  addCircle(d.x, d.z, d.kind === "arena" ? 23.4 : 12.4);
+  if (d.kind === "camp") {
+    for (const tent of CAMP_LAYOUT.tents) {
+      const tx = d.x + tent.x, tz = d.z + tent.z;
+      addBox(tx - CAMP_LAYOUT.tent.width / 2 - 0.4, tx + CAMP_LAYOUT.tent.width / 2 + 0.4, tz - CAMP_LAYOUT.tent.depth / 2 - 0.4, tz + CAMP_LAYOUT.tent.depth / 2 + 0.4);
+    }
+  }
+}
+
 export function grassAllowed(x: number, z: number) {
   if (Math.abs(x) > WORLD_HALF - 1 || Math.abs(z) > WORLD_HALF - 1 || (z > -35 && z < -23) || onHubRoad(x, z, 3.1)) return false;
   const biome = biomeMix(x, z);
   if (biome.outer * biome.ns > 0.45) return false; // no grass on desert sand or tundra snow
-  if (distanceSquared(x, z, DECOR.campfire[0], DECOR.campfire[1]) < 3.2 ** 2 || distanceSquared(x, z, 0, -44) < 3.6 ** 2) return false;
-  if (distanceSquared(x, z, DECOR.windmill[0], DECOR.windmill[1]) < 9) return false;
-  if (HOUSES.some((h) => Math.abs(x - h.x) < h.width / 2 + 0.35 && Math.abs(z - h.z) < h.depth / 2 + 0.35)) return false;
-  if (exteriorProps.some((p) => Math.abs(x - p.x) < p.w / 2 + 0.2 && Math.abs(z - p.z) < p.d / 2 + 0.2)) return false;
-  if (DECOR.stalls.some((s) => distanceSquared(x, z, s[0], s[1]) < 2.6 ** 2) ||
-    DECOR.crates.some((c) => distanceSquared(x, z, c[0], c[1]) < 1.6 ** 2)) return false;
-  if (fields.some((f) => x > f.x0 - 0.3 && x < f.x1 + 0.3 && z > f.z0 - 0.3 && z < f.z1 + 0.3)) return false;
-  if (BUILD_PROJECTS.some((project) => Math.abs(x - project.x) < 4.5 && Math.abs(z - project.z) < 4) ||
-    WORLD_SHOPS.some((shop) => Math.abs(x - shop.x) < 2.4 && Math.abs(z - shop.z + 1.5) < 2)) return false;
-  if (ROCKS.some((r) => distanceSquared(x, z, r[0], r[2]) < (r[3] * 0.8) ** 2)) return false;
-  if (TREES.some((t) => distanceSquared(x, z, t[0], t[1]) < (t[2] * 0.45) ** 2)) return false;
-  for (const district of DISTRICTS) {
-    if (distanceSquared(x, z, district.x, district.z) < (district.kind === "arena" ? 23.4 : 12.4) ** 2) return false;
-    if (district.kind === "camp" && CAMP_LAYOUT.tents.some((tent) =>
-      Math.abs(x - district.x - tent.x) < CAMP_LAYOUT.tent.width / 2 + 0.4 &&
-      Math.abs(z - district.z - tent.z) < CAMP_LAYOUT.tent.depth / 2 + 0.4)) return false;
+  const bucket = exclusionGrid.get(gridKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)));
+  if (bucket) {
+    for (let i = 0; i < bucket.length; i++) {
+      const ex = bucket[i]!;
+      if (ex.kind === "box") {
+        if (x > ex.x0 && x < ex.x1 && z > ex.z0 && z < ex.z1) return false;
+      } else if (distanceSquared(x, z, ex.x, ex.z) < ex.r2) {
+        return false;
+      }
+    }
   }
   return true;
 }
 export interface GrassSample { x: number; z: number; scale: number; height: number; yaw: number; tint: number }
+const sampleCache = new Map<string, GrassSample[]>();
+const SAMPLE_CACHE_LIMIT = 320;
 export function grassCellSamples(gx: number, gz: number, count: number, cellSize = GRASS_CELL): GrassSample[] {
+  const cacheKey = `${gx},${gz},${count},${cellSize}`;
+  const hit = sampleCache.get(cacheKey);
+  if (hit) return hit;
   const samples: GrassSample[] = [];
   const seed = gx * 73856093 + gz * 19349663;
   for (let i = 0; i < count * 3 && samples.length < count; i++) {
@@ -58,6 +104,11 @@ export function grassCellSamples(gx: number, gz: number, count: number, cellSize
     samples.push({ x, z, scale: 0.8 + grassRandom(n + 3) * 0.45, height: 0.7 + grassRandom(n + 4) * 0.65,
       yaw: grassRandom(n + 5) * Math.PI * 2, tint: grassRandom(n + 6) });
   }
+  if (sampleCache.size >= SAMPLE_CACHE_LIMIT) {
+    const oldest = sampleCache.keys().next().value;
+    if (oldest !== undefined) sampleCache.delete(oldest);
+  }
+  sampleCache.set(cacheKey, samples);
   return samples;
 }
 export function grassPatchSlots(x: number, z: number, ring: number, cellSize = GRASS_CELL) {

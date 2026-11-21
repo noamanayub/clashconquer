@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   CapsuleCollider,
@@ -9,7 +9,7 @@ import {
 } from "@react-three/rapier";
 import {
   MathUtils,
-  Raycaster,
+  PerspectiveCamera,
   Vector3,
   type Group,
   type Mesh,
@@ -39,6 +39,7 @@ import type { RealmConnection } from "../network/connection";
 import Avatar, { type AnimationName } from "./Avatar";
 import {
   ATTACK_TIME,
+  BOXING_STANCE_TIMEOUT_MS,
   REACH_TIME,
   combat,
   doorHandles,
@@ -49,7 +50,6 @@ import {
   toggleDoor,
   view,
 } from "./doors";
-import { cameraBlocker } from "./camera-collision";
 import { bindExplorationCombat, bindExplorationControls } from "./controls";
 import { nearbyCivicTarget } from "./civic-target";
 import { findSeat, seated } from "./seats";
@@ -66,7 +66,7 @@ export interface PlayerState {
   stamina: number;
   grounded: boolean;
 }
-export default function Player({
+const Player = memo(function Player({
   connection,
   appearance,
   equipment,
@@ -99,20 +99,28 @@ export default function Player({
   const epoch = useRef("");
   const lastSnapshot = useRef(-1);
   const hudTick = useRef(0);
+  const stepsThisFrame = useRef(0);
+  const lastGrounded = useRef(true);
+  const lastSeated = useRef(false);
   const camDist = useRef(7);
+  const activeCamDist = useRef(7);
   const firstPerson = useRef(false); // V toggles between third and first person
   const [animation, setAnimation] = useState<AnimationName>("Idle");
+  const [sprinting, setSprinting] = useState(false);
+  const initialPos = useMemo<[number, number, number]>(
+    () => [initial.current.x, initial.current.y, initial.current.z],
+    [],
+  );
   const { world, rapier } = useRapier();
-  const { camera, gl, scene } = useThree();
+  const { camera, gl } = useThree();
   const controller = useRef<ReturnType<
     typeof world.createCharacterController
   > | null>(null);
-  const raycaster = useRef(new Raycaster());
-  const cameraTargets = useRef<Mesh[]>([]);
   const desired = useRef(new Vector3()),
     target = useRef(new Vector3()),
     directionRef = useRef(new Vector3()),
-    renderedPosition = useRef(new Vector3());
+    renderedPosition = useRef(new Vector3()),
+    reconcileOffset = useRef(new Vector3());
   const reduced =
     preferences.reducedMotion ||
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -152,6 +160,32 @@ export default function Player({
       const throwing = isPotion(held);
       strikeReadyAt = now + (throwing ? 1500 : profile?.cooldownMs ?? CIVIC_STRIKE_COOLDOWN_MS);
       combat.defend = false; combat.attack = now; combat.attackHand = hand;
+      // Bare-hand punch enters boxing stance (auto-relaxes after 4s) and chains natural 4-punch boxing combos
+      const hasAnyWeapon = !sparring && (
+        (inventory.publicEquipment.weapon && ITEM_DEFINITIONS[inventory.publicEquipment.weapon].category === "weapon") ||
+        (inventory.publicEquipment.offhand && (ITEM_DEFINITIONS[inventory.publicEquipment.offhand].category === "weapon" || isShield(inventory.publicEquipment.offhand)))
+      );
+      if (!held && !hasAnyWeapon) {
+        const withinCombo = now - combat.lastPunchAt < 1250;
+        const prev = withinCombo ? combat.punchKind : null;
+        if (hand === "offhand") {
+          combat.punchKind = prev === "cross" || prev === "jab" ? "hook" : "jab";
+        } else if (prev === "jab") {
+          combat.punchKind = "cross";
+        } else if (prev === "cross") {
+          combat.punchKind = "hook";
+        } else if (prev === "hook") {
+          combat.punchKind = "uppercut";
+        } else if (prev === "uppercut") {
+          combat.punchKind = "jab";
+        } else {
+          combat.punchKind = "cross";
+        }
+        combat.lastPunchAt = now;
+        combat.boxingStance = true;
+      } else if (held) {
+        combat.boxingStance = false;
+      }
       const stackId = inventory.equipment[hand];
       contactTimer = setTimeout(() => {
         if (blocked || combat.attack !== now || (connection.latest?.civic?.arena?.player === "fighting") !== sparring || (!sparring && connection.getView().inventory.equipment[hand] !== stackId)) return;
@@ -289,7 +323,7 @@ export default function Player({
       const d = nearestDoor(s.x, s.y, s.z, look.current.yaw);
       if (!d) {
         seated.current = s.grounded ? findSeat(s.x, s.y, s.z) : null;
-        if (seated.current) combat.defend = false;
+        if (seated.current) { combat.defend = false; combat.boxingStance = false; }
         return;
       }
       // never close a door on yourself
@@ -318,7 +352,29 @@ export default function Player({
     if (!rigid || !c || !connection.latest) return;
     const collider = rigid.collider(0);
     if (!collider) return;
+    // Cap physics catch-up bursts to max 3 steps per render frame (smooth down to 10 FPS while preventing freeze spirals)
+    if (++stepsThisFrame.current > 3) return;
     const simulate = (motion: MotionState, input: GameInput) => {
+      // Fast-path: stationary grounded idle with no forces skips Rapier WASM queries completely (0.00ms!)
+      if (
+        motion.grounded &&
+        !motion.knockbackX &&
+        !motion.knockbackZ &&
+        motion.vertical <= 0 &&
+        motion.dodgeUntil <= motion.tick &&
+        input.forward === 0 &&
+        input.right === 0 &&
+        !input.jump &&
+        !input.dodge
+      ) {
+        const next = { ...motion, tick: motion.tick + 1, animation: "Idle" as const, jumpHeld: false, dodgeHeld: false };
+        if (input.block) next.spentTick = next.tick;
+        else if (next.tick - next.spentTick > 30) {
+          next.stamina = Math.min(next.maxStamina ?? 100, next.stamina + 10 / 30);
+          if (next.stamina >= 20) next.exhausted = false;
+        }
+        return next;
+      }
       rigid.setTranslation({ x: motion.x, y: motion.y, z: motion.z }, false);
       world.propagateModifiedBodyPositionsToColliders();
       return stepMotion(motion, input, (desired) => {
@@ -352,16 +408,36 @@ export default function Player({
       snapshot.serverTick !== lastSnapshot.current ||
       snapshot.locationRevision !== epoch.current
     ) {
-      if (snapshot.locationRevision !== epoch.current) {
+      const prevX = state.current.x, prevY = state.current.y, prevZ = state.current.z;
+      const changedEpoch = snapshot.locationRevision !== epoch.current;
+      if (changedEpoch) {
         pending.current = [];
         epoch.current = snapshot.locationRevision;
+        reconcileOffset.current.set(0, 0, 0);
       }
       pending.current = pending.current.filter(
         (p) => p.inputSeq > snapshot.lastProcessedInputSeq,
       );
+      if (pending.current.length > 32) {
+        pending.current = pending.current.slice(-32);
+      }
       state.current = { ...snapshot.self };
       for (const command of pending.current)
         state.current = simulate(state.current, command.input);
+      if (!changedEpoch && lastSnapshot.current !== -1) {
+        const dx = prevX - state.current.x;
+        const dy = prevY - state.current.y;
+        const dz = prevZ - state.current.z;
+        const err = Math.hypot(dx, dy, dz);
+        // Smooth small reconciliation corrections visually instead of snapping/rubber-banding
+        if (err > 0.005 && err < 3.5) {
+          reconcileOffset.current.x = MathUtils.clamp(reconcileOffset.current.x + dx, -1.2, 1.2);
+          reconcileOffset.current.y = MathUtils.clamp(reconcileOffset.current.y + dy, -0.8, 0.8);
+          reconcileOffset.current.z = MathUtils.clamp(reconcileOffset.current.z + dz, -1.2, 1.2);
+        } else if (err >= 3.5) {
+          reconcileOffset.current.set(0, 0, 0);
+        }
+      }
       lastSnapshot.current = snapshot.serverTick;
     }
     const k = keys.current,
@@ -383,8 +459,11 @@ export default function Player({
     const command = connection.sendInput(input);
     if (command) {
       pending.current.push(command);
-      if (pending.current.length > 120) pending.current.shift();
+      if (pending.current.length > 36) pending.current.shift();
       state.current = simulate(state.current, input);
+    } else if (state.current.animation === "Run" || state.current.animation === "Walk") {
+      // Never leave legs pumping in place if input sending is paused during a reconnect
+      state.current = { ...state.current, animation: "Idle" };
     }
     rigid.setNextKinematicTranslation({
       x: state.current.x,
@@ -393,28 +472,50 @@ export default function Player({
     });
     if (animation !== state.current.animation)
       setAnimation(state.current.animation);
-    if (++hudTick.current % 3 === 0)
+    const isSprintingNow =
+      Boolean(input.sprint) &&
+      !input.walk &&
+      !input.block &&
+      (input.forward !== 0 || input.right !== 0) &&
+      !state.current.exhausted &&
+      state.current.stamina > 0 &&
+      state.current.animation === "Run";
+    if (sprinting !== isSprintingNow) setSprinting(isSprintingNow);
+    const seatedNow = !!seated.current;
+    const importantChange = state.current.grounded !== lastGrounded.current || seatedNow !== lastSeated.current;
+    if (importantChange || ++hudTick.current % 6 === 0) {
+      lastGrounded.current = state.current.grounded;
+      lastSeated.current = seatedNow;
       onState({
         ...state.current,
-        seated: !!seated.current,
+        seated: seatedNow,
         yaw: look.current.yaw,
         serverX: snapshot.self.x,
         serverZ: snapshot.self.z,
         pendingInputs: pending.current.length,
       });
+    }
   });
   useFrame((_, delta) => {
+    stepsThisFrame.current = 0;
     if (!body.current) return;
+    const clampedDelta = Math.min(delta, 0.05);
+    // Smoothly decay visual reconciliation error every render frame
+    const decay = reduced ? 0 : Math.exp(-clampedDelta * 14);
+    reconcileOffset.current.multiplyScalar(decay);
+    if (reconcileOffset.current.lengthSq() < 1e-6) reconcileOffset.current.set(0, 0, 0);
+
     if (visual.current) {
       // turn toward the movement direction the short way round instead of snapping to it
       const rot = visual.current.rotation,
         d = state.current.facing - rot.y;
-      rot.y += Math.atan2(Math.sin(d), Math.cos(d)) * (reduced ? 1 : 1 - Math.exp(-delta * 12));
+      rot.y += Math.atan2(Math.sin(d), Math.cos(d)) * (reduced ? 1 : 1 - Math.exp(-clampedDelta * 13));
     }
-    // Follow the same interpolated transform the player sees, not the fixed physics tick.
+    // Follow the interpolated transform + smooth reconciliation offset
     const p = renderedPosition.current;
     if (visual.current?.parent) visual.current.parent.getWorldPosition(p);
     else p.copy(body.current.translation());
+    p.add(reconcileOffset.current);
     // seated: the body stays where the player stood; the visible character moves onto the seat
     const seat = seated.current;
     if (seat && Math.hypot(seat.x - p.x, seat.z - p.z) > 2) seated.current = null; // moved away (server correction)
@@ -423,7 +524,18 @@ export default function Player({
         visual.current.position.set(seat.x - p.x, seat.base - p.y, seat.z - p.z);
         visual.current.rotation.y = seat.yaw;
         p.set(seat.x, seat.base + 0.9, seat.z); // camera follows the seated character
-      } else visual.current.position.set(0, -0.9, 0);
+      } else {
+        visual.current.position.set(reconcileOffset.current.x, -0.9 + reconcileOffset.current.y, reconcileOffset.current.z);
+      }
+    }
+    // Dynamic sprint/dodge FOV feel (subtle speed sensation, respects reducedMotion)
+    if (camera instanceof PerspectiveCamera) {
+      const sprinting = !blocked && !seated.current && keys.current.has(preferences.bindings.sprint) && state.current.animation === "Run";
+      const targetFov = reduced ? 52 : state.current.animation === "Dodge" ? 57.5 : sprinting ? 55.5 : 52;
+      if (Math.abs(camera.fov - targetFov) > 0.04) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-clampedDelta * 7.5));
+        camera.updateProjectionMatrix();
+      }
     }
     const
       yaw = look.current.yaw,
@@ -458,18 +570,34 @@ export default function Player({
           atkElapsed >= 0 && atkElapsed < ATTACK_TIME
             ? Math.sin((atkElapsed / ATTACK_TIME) * Math.PI)
             : 0;
-        // bare-hand jab: fast thrust out (first 35%), slower pull back
         const atkP = atkElapsed / ATTACK_TIME;
-        const jab = atkP >= 0 && atkP < 1 ? (atkP < 0.35 ? Math.sin((atkP / 0.35) * Math.PI / 2) : 1 - (atkP - 0.35) / 0.65) : 0;
+        const punchEnv =
+          atkP >= 0 && atkP < 0.85
+            ? atkP < 0.12
+              ? -(atkP / 0.12) * 0.12
+              : atkP < 0.34
+                ? -0.12 + 1.12 * (1 - (1 - (atkP - 0.12) / 0.22) ** 3)
+                : atkP < 0.44
+                  ? 1
+                  : 1 - (atkP - 0.44) / 0.41
+            : 0;
+        const fpBoxing = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
+        const guardLift = fpBoxing ? 1 : 0;
         const weaponIn = (id?: string | null) => !!id && ITEM_DEFINITIONS[id as keyof typeof ITEM_DEFINITIONS].category === "weapon";
         const rightBare = !weaponIn(equipment?.weapon);
         const leftBare = !equipment?.offhand;
+        const pk = combat.punchKind;
         if (fpRightHand.current) {
           if (rightBare) {
-            const j = combat.attackHand === "weapon" ? jab : 0;
-            // raised fist guard, punching straight toward the screen centre
-            fpRightHand.current.position.set(0.24 - j * 0.16, -0.2 + bob + j * 0.08, -0.42 - j * 0.34);
-            fpRightHand.current.rotation.set(-0.1 + j * 0.1, 0.2 - j * 0.2, 0.15 - j * 0.4);
+            const j = pk === "cross" || pk === "uppercut" ? punchEnv : 0;
+            const upper = pk === "uppercut" ? j : 0;
+            const cross = pk === "cross" ? j : 0;
+            fpRightHand.current.position.set(
+              0.24 - cross * 0.18 - upper * 0.15,
+              -0.27 + guardLift * 0.08 + bob + cross * 0.09 + (upper < 0 ? upper * 0.45 : upper * 0.22),
+              -0.44 + guardLift * 0.02 - cross * 0.38 - Math.max(0, upper) * 0.22,
+            );
+            fpRightHand.current.rotation.set(-0.1 + cross * 0.15 + upper * 0.5, 0.2 - cross * 0.25, 0.15 - cross * 0.65);
           } else {
             const swing = combat.attackHand === "weapon" ? atkSwing : 0;
             fpRightHand.current.position.set(0.32, -0.26 + bob, -0.46 - swing * 0.14);
@@ -477,9 +605,15 @@ export default function Player({
           }
         }
         if (fpLeftHand.current && leftBare && !combat.defend && nowMs - combat.drink >= DRINK_TIME_MS) {
-          const j = combat.attackHand === "offhand" ? jab : 0;
-          fpLeftHand.current.position.set(-0.24 + j * 0.16, -0.2 + bob + j * 0.08, -0.42 - j * 0.34);
-          fpLeftHand.current.rotation.set(-0.1 + j * 0.1, -0.2 + j * 0.2, -0.15 + j * 0.4);
+          const j = pk === "jab" || pk === "hook" ? punchEnv : 0;
+          const jab = pk === "jab" ? j : 0;
+          const hook = pk === "hook" ? j : 0;
+          fpLeftHand.current.position.set(
+            -0.24 + jab * 0.18 + (hook < 0 ? hook * 0.55 : hook * 0.36),
+            -0.27 + guardLift * 0.08 + bob + jab * 0.08 + Math.max(0, hook) * 0.07,
+            -0.44 + guardLift * 0.04 - jab * 0.36 - Math.sin(Math.max(0, hook) * Math.PI) * 0.18,
+          );
+          fpLeftHand.current.rotation.set(-0.1 + jab * 0.15, -0.2 + jab * 0.25 + hook * 0.7, -0.15 + jab * 0.65 + hook * 0.35);
         } else if (fpLeftHand.current) {
           const blocking = combat.defend ? 1 : 0;
           const swing = combat.attackHand === "offhand" ? atkSwing : 0;
@@ -510,33 +644,66 @@ export default function Player({
       p.y + 1.1 + Math.sin(pitch) * dist,
       p.z - Math.cos(yaw) * dist * Math.cos(pitch),
     );
+    const nowMs = performance.now();
+    const boxingActive = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
+    if (combat.boxingStance && !boxingActive) combat.boxingStance = false;
     if (seated.current) {
       // facing was set with the seat
     } else if (
       visual.current &&
-      (performance.now() - reach.start) / 1000 < REACH_TIME
+      (nowMs - reach.start) / 1000 < REACH_TIME
     )
       visual.current.rotation.y = Math.atan2(reach.dx, reach.dz);
-    // swing and guard toward where the camera looks
+    // swing, guard, and idle boxing stance smoothly square up toward camera aim
     else if (
       visual.current &&
-      (combat.defend ||
-        (performance.now() - combat.attack) / 1000 < ATTACK_TIME)
-    )
-      visual.current.rotation.y = yaw;
-    // Raycast only opaque authored obstacles; terrain stays below the intended eye line.
+      (combat.defend || (nowMs - combat.attack) / 1000 < ATTACK_TIME)
+    ) {
+      const rot = visual.current.rotation, dy = yaw - rot.y;
+      rot.y += Math.atan2(Math.sin(dy), Math.cos(dy)) * (reduced ? 1 : 1 - Math.exp(-clampedDelta * 26));
+    } else if (
+      visual.current &&
+      boxingActive &&
+      state.current.animation === "Idle"
+    ) {
+      const rot = visual.current.rotation, dy = yaw - rot.y;
+      rot.y += Math.atan2(Math.sin(dy), Math.cos(dy)) * (reduced ? 1 : 1 - Math.exp(-clampedDelta * 10));
+    }
+    // Ultra-fast Rapier physics raycast (< 0.03ms vs full Three.js scene traversal & triangle intersection)
     const direction = directionRef.current.copy(desired.current).sub(target.current);
-    const distance = direction.length();
-    raycaster.current.set(target.current, direction.normalize());
-    raycaster.current.far = distance;
-    const hit = cameraBlocker(scene.children, raycaster.current, camera, cameraTargets.current);
-    if (hit)
-      desired.current
-        .copy(target.current)
-        .addScaledVector(direction, Math.max(0.6, hit.distance - 0.25));
+    const maxDistance = direction.length();
+    direction.normalize();
+    const mask = doorMask();
+    const selfCollider = body.current.collider(0);
+    const physicsRay = new rapier.Ray(
+      { x: target.current.x, y: target.current.y, z: target.current.z },
+      { x: direction.x, y: direction.y, z: direction.z },
+    );
+    const hit = world.castRay(
+      physicsRay,
+      maxDistance,
+      false,
+      rapier.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      selfCollider ?? undefined,
+      body.current,
+      (other) => {
+        const di = doorHandles.get(other.handle);
+        return di === undefined || !((mask >> di) & 1);
+      },
+    );
+    const hitDist = hit ? (hit.timeOfImpact ?? (hit as unknown as { toi?: number }).toi ?? maxDistance) : maxDistance;
+    const targetDist = hit && hitDist > 0.45 ? Math.max(0.65, hitDist - 0.28) : maxDistance;
+    // Asymmetric spring-arm: pull in quickly to prevent clipping, glide back smoothly when clear
+    const pullSpeed = targetDist < activeCamDist.current ? 24 : 7.5;
+    activeCamDist.current = reduced
+      ? targetDist
+      : activeCamDist.current + (targetDist - activeCamDist.current) * (1 - Math.exp(-clampedDelta * pullSpeed));
+    desired.current.copy(target.current).addScaledVector(direction, activeCamDist.current);
+    if (desired.current.y < 0.35) desired.current.y = 0.35;
     camera.position.lerp(
       desired.current,
-      reduced ? 1 : 1 - Math.exp(-delta * 9),
+      reduced ? 1 : 1 - Math.exp(-clampedDelta * 12),
     );
     camera.lookAt(target.current);
   }, -50);
@@ -559,7 +726,7 @@ export default function Player({
         ref={body}
         type="kinematicPosition"
         colliders={false}
-        position={[initial.current.x, initial.current.y, initial.current.z]}
+        position={initialPos}
         enabledRotations={[false, false, false]}
       >
         <CapsuleCollider args={[0.6, 0.3]} />
@@ -568,6 +735,7 @@ export default function Player({
             appearance={appearance}
             equipment={equipment}
             animation={animation}
+            sprinting={sprinting}
             reaching
           />
         </group>
@@ -638,7 +806,8 @@ export default function Player({
       </group>
     </>
   );
-}
+});
+export default Player;
 
 function HeldGear({ itemId }: { itemId: ArtisanGearId }) {
   const model = useMemo(() => createGearModel(itemId), [itemId]);

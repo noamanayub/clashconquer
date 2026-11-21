@@ -25,7 +25,7 @@ const merge = (parts: BufferGeometry[]) => {
 /** layered pine: jagged cone skirts, optional snow caps on the upward faces */
 function pineFoliage(snow: boolean) {
   const tiers = [0, 1, 2, 3, 4].map((i) => {
-    const r = 2.1 - i * 0.38, h = 2.3 - i * 0.18, cone = new ConeGeometry(r, h, 11, 2, true);
+    const r = 2.1 - i * 0.38, h = 2.3 - i * 0.18, cone = new ConeGeometry(r, h, 8, 1, true);
     const p = cone.getAttribute("position");
     for (let k = 0; k < p.count; k++) if (p.getY(k) < -h / 2 + 0.01) { // ragged bottom rim
       const j = 0.75 + rnd(i * 50 + k) * 0.45;
@@ -60,14 +60,14 @@ function cactus() {
     return g;
   };
   const column = (r: number, h: number, x: number, y: number) => {
-    const body = rib(new CylinderGeometry(r, r * 1.05, h, 24, 4));
+    const body = rib(new CylinderGeometry(r, r * 1.05, h, 12, 2));
     body.translate(x, y + h / 2, 0);
-    const top = rib(new SphereGeometry(r, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2));
+    const top = rib(new SphereGeometry(r, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2));
     top.translate(x, y + h, 0);
     return [body, top];
   };
   const elbow = (side: number, y: number) => {
-    const arm = new CylinderGeometry(0.22, 0.22, 0.7, 12);
+    const arm = new CylinderGeometry(0.22, 0.22, 0.7, 8);
     arm.rotateZ(Math.PI / 2);
     arm.translate(side * 0.55, y, 0);
     return arm;
@@ -77,7 +77,7 @@ function cactus() {
   return paint(g, (_y, ny, i) => { c.copy(base).lerp(tip, Math.max(0, ny) * 0.6 + rnd(i) * 0.12); return [c.r, c.g, c.b]; });
 }
 function boulder() {
-  const ico = new IcosahedronGeometry(1.35, 3);
+  const ico = new IcosahedronGeometry(1.35, 2);
   ico.deleteAttribute("normal"); ico.deleteAttribute("uv");
   const g = mergeVertices(ico), p = g.getAttribute("position"); // welded, so the normals come out smooth
   for (let i = 0; i < p.count; i++) {
@@ -124,52 +124,84 @@ function useParts(): Record<BiomePropKind, Part[]> {
 }
 
 const CHUNK = 96;
-type Chunk = { x: number; z: number; group: Group; swaps: { mesh: InstancedMesh; near: BufferGeometry; far: BufferGeometry }[] };
-/** Wilderness scatter: one InstancedMesh per prop part per 96 m chunk, shown by distance and frustum-culled per chunk. */
+type Chunk = { x: number; z: number; group: Group; meshes: InstancedMesh[]; swaps: { mesh: InstancedMesh; near: BufferGeometry; far: BufferGeometry }[] };
+type PendingChunk = { cx: number; cz: number; x: number; z: number; props: BiomeProp[] };
+/** Wilderness scatter: incrementally streams 96m instanced chunks across frames so startup never blocks! */
 export function Biomes({ quality }: { quality: RenderQuality }) {
-  const parts = useParts(), root = useRef<Group>(null), chunks = useRef<Chunk[]>([]), tick = useRef(1);
+  const parts = useParts(), root = useRef<Group>(null), chunks = useRef<Chunk[]>([]), pending = useRef<PendingChunk[]>([]), tick = useRef(1);
+  const scratchDummy = useMemo(() => new Object3D(), []);
   useEffect(() => {
-    const parent = root.current!, dummy = new Object3D(), byChunk = new Map<string, BiomeProp[]>();
+    const parent = root.current!, byChunk = new Map<string, BiomeProp[]>();
     BIOME_PROPS.forEach((p) => {
       const key = `${Math.floor((p.x + WORLD_HALF) / CHUNK)},${Math.floor((p.z + WORLD_HALF) / CHUNK)}`;
       const list = byChunk.get(key);
       if (list) list.push(p); else byChunk.set(key, [p]);
     });
-    const built: Chunk[] = [];
+    const queue: PendingChunk[] = [];
     for (const [key, props] of byChunk) {
-      const [cx, cz] = key.split(",").map(Number), group = new Group(), swaps: Chunk["swaps"] = [];
-      for (const kind of Object.keys(parts) as BiomePropKind[]) {
-        const list = props.filter((p) => p.kind === kind);
-        if (!list.length) continue;
-        for (const part of parts[kind]) {
-          const mesh = new InstancedMesh(part.geometry, part.material, list.length);
-          list.forEach((p, i) => {
-            dummy.position.set(p.x, 0, p.z);
-            dummy.rotation.set(0, p.yaw, 0);
-            dummy.scale.setScalar(p.scale);
-            dummy.updateMatrix();
-            mesh.setMatrixAt(i, dummy.matrix);
-            if (part.tint) mesh.setColorAt(i, part.tint(p, i));
-          });
-          mesh.castShadow = mesh.receiveShadow = true;
-          mesh.computeBoundingSphere();
-          group.add(mesh);
-          if (part.far) swaps.push({ mesh, near: part.geometry, far: part.far });
-        }
-      }
-      parent.add(group);
-      built.push({ x: (cx + 0.5) * CHUNK - WORLD_HALF, z: (cz + 0.5) * CHUNK - WORLD_HALF, group, swaps });
+      const [cx, cz] = key.split(",").map(Number);
+      queue.push({ cx: cx!, cz: cz!, x: (cx! + 0.5) * CHUNK - WORLD_HALF, z: (cz! + 0.5) * CHUNK - WORLD_HALF, props });
     }
-    chunks.current = built;
-    return () => { for (const c of built) { parent.remove(c.group); c.group.children.forEach((m) => (m as InstancedMesh).dispose()); } };
+    // Sort closest to village center first so nearby wilderness appears immediately on frame 1
+    queue.sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z));
+    chunks.current = [];
+    pending.current = queue;
+    return () => {
+      pending.current = [];
+      for (const c of chunks.current) {
+        parent.remove(c.group);
+        c.group.children.forEach((m) => (m as InstancedMesh).dispose());
+      }
+      chunks.current = [];
+    };
   }, [parts]);
   useFrame(({ camera }, delta) => {
+    // Stream up to 6 wilderness chunks per frame until all chunks are ready (zero mount stall!)
+    if (pending.current.length > 0 && root.current) {
+      const parent = root.current;
+      const batch = Math.min(6, pending.current.length);
+      for (let b = 0; b < batch; b++) {
+        const next = pending.current.shift()!;
+        const group = new Group(), meshes: InstancedMesh[] = [], swaps: Chunk["swaps"] = [];
+        for (const kind of Object.keys(parts) as BiomePropKind[]) {
+          const list = next.props.filter((p) => p.kind === kind);
+          if (!list.length) continue;
+          for (const part of parts[kind]) {
+            const mesh = new InstancedMesh(part.geometry, part.material, list.length);
+            list.forEach((p, i) => {
+              scratchDummy.position.set(p.x, 0, p.z);
+              scratchDummy.rotation.set(0, p.yaw, 0);
+              scratchDummy.scale.setScalar(p.scale);
+              scratchDummy.updateMatrix();
+              mesh.setMatrixAt(i, scratchDummy.matrix);
+              if (part.tint) mesh.setColorAt(i, part.tint(p, i));
+            });
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            mesh.computeBoundingSphere();
+            group.add(mesh);
+            meshes.push(mesh);
+            if (part.far) swaps.push({ mesh, near: part.geometry, far: part.far });
+          }
+        }
+        parent.add(group);
+        chunks.current.push({ x: next.x, z: next.z, group, meshes, swaps });
+      }
+      tick.current = 1;
+    }
     if ((tick.current += delta) < 0.25) return;
     tick.current = 0;
-    const view = WORLD_FOG[quality][1] + CHUNK * 0.71, detail = 70 + CHUNK * 0.71;
+    const view = WORLD_FOG[quality][1] + CHUNK * 0.55, detail = 48 + CHUNK * 0.55;
+    const shadowRange = quality === "low" ? -1 : 32 + CHUNK * 0.55;
     for (const c of chunks.current) {
       const d = Math.hypot(c.x - camera.position.x, c.z - camera.position.z);
       c.group.visible = d < view;
+      if (!c.group.visible) continue;
+      const cast = d < shadowRange;
+      for (let i = 0; i < c.meshes.length; i++) {
+        c.meshes[i]!.castShadow = cast;
+        c.meshes[i]!.receiveShadow = cast;
+      }
       for (const s of c.swaps) s.mesh.geometry = d < detail ? s.near : s.far;
     }
   });

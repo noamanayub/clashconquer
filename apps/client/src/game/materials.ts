@@ -5,15 +5,14 @@ import {
   ImageLoader,
   MeshStandardMaterial,
   RepeatWrapping,
-  Source,
   SRGBColorSpace,
   Texture,
 } from "three";
 
 // Procedural, tileable PBR-ish textures (no downloads). Each is painted once on a canvas.
-// worldMaterial() maps them in world space with triplanar blending and adds shader bump
-// lighting from the texture's own brightness, so mortar, grain and cracks catch the sun.
-const S = 512;
+// worldMaterial() maps them in world space with axis-culled triplanar blending and crisp normal
+// lighting, so mortar, grain and cracks catch the sun without redundant GPU texture taps.
+const S = 256;
 const hash = (n: number) => {
   const s = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
   return s - Math.floor(s);
@@ -68,7 +67,7 @@ function make(paint: Painter, shade?: Shade) {
   const t = new CanvasTexture(c);
   t.wrapS = t.wrapT = RepeatWrapping;
   t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   return t;
 }
 // multiply a pixel by a brightness factor (+ optional tint)
@@ -237,16 +236,17 @@ const GEN: Record<TexName, () => CanvasTexture> = {
         g.fillStyle = "#e3d3b4";
         g.fillRect(0, 0, S, S);
         g.fillStyle = "#4a3020";
-        const bm = 28;
+        const bm = Math.round(S * 0.055);
         g.fillRect(0, 0, S, bm);
         g.fillRect(0, S - bm, S, bm);
         g.fillRect(0, 0, bm, S);
         g.fillRect(S - bm, 0, bm, S);
         g.strokeStyle = "#4a3020";
-        g.lineWidth = 22;
+        g.lineWidth = Math.round(S * 0.043);
+        const pad = Math.round(S * 0.04);
         g.beginPath();
-        g.moveTo(20, S - 20); g.lineTo(S - 20, 20);
-        g.moveTo(20, 20); g.lineTo(S / 2, S / 2);
+        g.moveTo(pad, S - pad); g.lineTo(S - pad, pad);
+        g.moveTo(pad, pad); g.lineTo(S / 2, S / 2);
         g.stroke();
       },
       (x, y, r, g, b) => {
@@ -364,14 +364,14 @@ function photoTexture(file: string, fill: string, srgb: boolean, fallback?: () =
   const t: Texture<TexImageSource> = new Texture<TexImageSource>(c);
   t.wrapS = t.wrapT = RepeatWrapping;
   if (srgb) t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   t.needsUpdate = true;
   // clones (e.g. a rotated copy) must follow the swap too, so track them
   const followers = [t];
   t.clone = function () { const copy = Texture.prototype.clone.call(this); followers.push(copy); return copy; };
   // dispose() drops the immutable 1px GPU texture; the next use allocates one at the photo's size
   const swap = (image: TexImageSource) => {
-    const source = new Source(image);
+    const source = new Texture<TexImageSource>(image).source;
     for (const f of followers) { f.dispose(); f.source = source; f.needsUpdate = true; }
   };
   imageLoader.load(`/textures/${file}.jpg`, swap, undefined, () => { if (fallback) swap(fallback().image); });
@@ -399,17 +399,27 @@ const WORLD_VARYINGS = `#ifdef USE_INSTANCING
 #endif
 vWP = (wm * vec4(transformed, 1.0)).xyz;
 vWN = normalize(mat3(wm) * objectNormal);`;
-// triplanar whiteout-blended normal map (world space -> view space); needs tw, vWP, vWN, uScale, tNormal
+// axis-culled triplanar whiteout-blended normal map (world space -> view space);
+// skips texture taps for axes with negligible weight (cuts 6 taps down to 2 on walls/floors!)
 const TRIPLANAR_NORMAL = `{
   vec3 wn = normalize(vWN);
-  vec3 nx = texture2D(tNormal, vWP.zy / uScale).xyz * 2.0 - 1.0;
-  vec3 ny = texture2D(tNormal, vWP.xz / uScale).xyz * 2.0 - 1.0;
-  vec3 nz = texture2D(tNormal, vWP.xy / uScale).xyz * 2.0 - 1.0;
-  nx.xy *= uNormalScale; ny.xy *= uNormalScale; nz.xy *= uNormalScale;
-  nx = vec3(nx.xy + wn.zy, abs(nx.z) * wn.x);
-  ny = vec3(ny.xy + wn.xz, abs(ny.z) * wn.y);
-  nz = vec3(nz.xy + wn.xy, abs(nz.z) * wn.z);
-  vec3 bentN = normalize(nx.zyx * tw.x + ny.xzy * tw.y + nz.xyz * tw.z);
+  vec3 bentN = vec3(0.0);
+  if (tw.x > 0.02) {
+    vec3 nx = texture2D(tNormal, vWP.zy / uScale).xyz * 2.0 - 1.0;
+    nx.xy *= uNormalScale;
+    bentN += vec3(abs(nx.z) * wn.x, nx.y + wn.y, nx.x + wn.z) * tw.x;
+  }
+  if (tw.y > 0.02) {
+    vec3 ny = texture2D(tNormal, vWP.xz / uScale).xyz * 2.0 - 1.0;
+    ny.xy *= uNormalScale;
+    bentN += vec3(ny.x + wn.x, abs(ny.z) * wn.y, ny.y + wn.z) * tw.y;
+  }
+  if (tw.z > 0.02) {
+    vec3 nz = texture2D(tNormal, vWP.xy / uScale).xyz * 2.0 - 1.0;
+    nz.xy *= uNormalScale;
+    bentN += vec3(nz.x + wn.x, nz.y + wn.y, abs(nz.z) * wn.z) * tw.z;
+  }
+  bentN = normalize(bentN);
   normal = normalize((viewMatrix * vec4(bentN, 0.0)).xyz) * (gl_FrontFacing ? 1.0 : -1.0);
 }`;
 // perturbs the shading normal from the screen-space gradient of the texture brightness `tH`
@@ -422,14 +432,14 @@ const BUMP = `{
   normal = normalize(abs(fDet) * normal - grad);
 }`;
 /** Triplanar world-space texture with shader bump lighting. `scale` = metres per texture tile. */
-export function worldMaterial(name: TexName, scale: number, color = "#ffffff", bump = 0.3, roughness = 0.95) {
+export function worldMaterial(name: TexName, scale: number, color = "#ffffff", bump = 0.3, roughness = 0.92) {
   const m = new MeshStandardMaterial({ map: getTexture(name), color, roughness });
   const normalMap = getNormal(name);
   m.onBeforeCompile = (s) => {
     s.uniforms.uScale = { value: scale };
     s.uniforms.uBump = { value: bump };
-    // the old brightness-bump strength (0.1..0.55) maps onto a sensible normal-map strength
-    s.uniforms.uNormalScale = { value: Math.min(1.6, 0.6 + bump * 2) };
+    // the old brightness-bump strength (0.1..0.55) maps onto a crisp normal-map strength
+    s.uniforms.uNormalScale = { value: Math.min(1.65, 0.65 + bump * 2.1) };
     if (normalMap) s.uniforms.tNormal = { value: normalMap };
     s.vertexShader = s.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWP;\nvarying vec3 vWN;")
@@ -439,22 +449,39 @@ export function worldMaterial(name: TexName, scale: number, color = "#ffffff", b
       .replace(
         "#include <map_fragment>",
         `vec3 tw = pow(abs(vWN), vec3(4.0)); tw /= (tw.x + tw.y + tw.z);
-        vec4 tc = texture2D(map, vWP.zy / uScale) * tw.x + texture2D(map, vWP.xz / uScale) * tw.y + texture2D(map, vWP.xy / uScale) * tw.z;
+        vec4 tc = vec4(0.0);
+        if (tw.x > 0.02) tc += texture2D(map, vWP.zy / uScale) * tw.x;
+        if (tw.y > 0.02) tc += texture2D(map, vWP.xz / uScale) * tw.y;
+        if (tw.z > 0.02) tc += texture2D(map, vWP.xy / uScale) * tw.z;
+        // Organic macro weathering breakup eliminates visible brick/stone tiling on large walls
+        float macro = sin(vWP.x * 0.21 + vWP.z * 0.17) * cos(vWP.y * 0.31 - vWP.x * 0.13) * 0.075
+          + sin(vWP.x * 0.63 - vWP.z * 0.51 + vWP.y * 0.42) * 0.035;
+        // Ground-contact moss/dampness ambient occlusion
+        float groundAo = mix(0.76, 1.0, smoothstep(0.0, 0.55, vWP.y));
         diffuseColor *= tc;
+        diffuseColor.rgb *= groundAo * (1.0 + macro);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.9, 0.96, 0.84), (1.0 - groundAo) * 0.55);
         float tH = dot(tc.rgb, vec3(0.3333));`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+        // Crevices/mortar stay matte while raised faces catch crisp sunlight specular
+        roughnessFactor = clamp(roughnessFactor * mix(1.08, 0.78, smoothstep(0.28, 0.78, tH)), 0.42, 0.99);`,
       )
       .replace(
         "#include <normal_fragment_maps>",
         "#include <normal_fragment_maps>\n" + (normalMap ? TRIPLANAR_NORMAL : BUMP),
       );
   };
-  m.customProgramCacheKey = () => `world-${normalMap ? "n" : "b"}`;
+  m.customProgramCacheKey = () => `world-opt-v2-${normalMap ? "n" : "b"}`;
   return m;
 }
 /** terrain: grass with lush/dry colour drift, worn-earth patches and a soft-edged dirt road, blended in world space
- *  with the wilderness biomes (snow north, desert south, forest floor west, rocky highlands east) */
+ *  with the wilderness biomes (snow north, desert south, forest floor west, rocky highlands east).
+ *  Uses dynamic biome branch-culling so inactive biomes never waste GPU texture fetches. */
 export function groundMaterial(fire: [number, number], detailed = true) {
-  const m = new MeshStandardMaterial({ map: getTexture("grass"), roughness: 1 });
+  const m = new MeshStandardMaterial({ map: getTexture("grass"), roughness: 0.96 });
   const roads = [
     ...HUB_ROADS.map((x) => `roadDistance = min(roadDistance, abs(gp.x - ${x.toFixed(1)}));`),
     ...HUB_CROSSROADS.map((z) => `roadDistance = min(roadDistance, abs(gp.y - ${z.toFixed(1)}));`),
@@ -480,44 +507,65 @@ export function groundMaterial(fire: [number, number], detailed = true) {
         float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
-        float gfbm(vec2 p){ return 0.5*gn(p) + 0.3*gn(p*2.1+3.7) + 0.2*gn(p*4.3+9.1); }`,
+        float gfbm(vec2 p){ return 0.55*gn(p) + 0.3*gn(p*2.1+3.7) + 0.15*gn(p*4.3+9.1); }`,
       )
       .replace(
         "#include <map_fragment>",
         detailed ? `vec2 gp = vWP.xz;
-        vec3 grass = texture2D(map, gp / 3.1).rgb * 0.6 + texture2D(map, gp / 12.7).rgb * 0.4;
-        grass *= mix(vec3(0.86, 0.94, 0.76), vec3(1.05, 1.03, 0.88), gfbm(gp * 0.05));
-        vec3 dirt = texture2D(tDirt, gp / 2.6).rgb * vec3(0.6, 0.53, 0.46);
-        float edge = (gfbm(gp * 0.4 + 17.0) - 0.5) * 1.8;
+        vec4 bw = biomeWeights(gp);
+        float meadowW = max(0.0, 1.0 - bw.x - bw.y - bw.z - bw.w);
+        float macroDrift = gfbm(gp * 0.045);
+        float edge = (gfbm(gp * 0.36 + 17.0) - 0.5) * 1.8;
         float roadDistance = 1000.0;
         ${roads}
         float road = 1.0 - smoothstep(2.2, 3.8, roadDistance + edge);
         float camp = 1.0 - smoothstep(1.8, 3.6, length(gp - uFire) + edge);
-        float bare = smoothstep(0.66, 0.76, gfbm(gp * 0.09 + 40.0)) * 0.75;
-        vec4 bw = biomeWeights(gp);
-        float patchy = gfbm(gp * 0.06 + 70.0);
-        // highlands: drier grass broken by rock outcrops; forest: leaf litter with grassy clearings
-        vec3 dry = grass * vec3(1.12, 1.0, 0.72);
-        vec3 rock = texture2D(tRock, gp / 5.0).rgb * vec3(0.6, 0.6, 0.58);
-        vec3 high = mix(dry, rock, smoothstep(0.55, 0.68, patchy));
-        vec3 forest = mix(texture2D(tForest, gp / 3.4).rgb, grass, smoothstep(0.62, 0.75, patchy) * 0.8);
-        vec3 sand = texture2D(tSand, gp / 4.0).rgb * mix(0.94, 1.06, gfbm(gp * 0.03));
-        vec3 snow = mix(texture2D(tSnow, gp / 4.0).rgb, rock * 1.1, smoothstep(0.7, 0.8, patchy) * 0.7);
-        vec3 wild = grass * (1.0 - bw.x - bw.y - bw.z - bw.w) + snow * bw.x + sand * bw.y + forest * bw.z + high * bw.w;
-        // trails in the wilderness are packed earth, the same as the core roads
+        float bare = smoothstep(0.67, 0.77, gfbm(gp * 0.085 + 40.0)) * 0.72;
         float worn = clamp(max(max(road, camp), bare * (1.0 - bw.x - bw.y)), 0.0, 1.0);
-        vec3 gc = mix(wild, dirt, worn);
-        diffuseColor.rgb *= gc;
-        vec2 nuv = gp / 3.1;
-        vec3 tn = (texture2D(nGrass, nuv).xyz * (1.0 - bw.x - bw.y) * (1.0 - worn)
-          + texture2D(nSnow, gp / 4.0).xyz * bw.x * (1.0 - worn) + texture2D(nSand, gp / 4.0).xyz * bw.y * (1.0 - worn)
-          + texture2D(nDirt, gp / 2.6).xyz * worn) * 2.0 - 1.0;
-        groundN = normalize(vec3(tn.x * 0.9, tn.z, -tn.y * 0.9)); // plane is horizontal: tangent +x, bitangent -z` :
+        vec3 grass = vec3(0.0);
+        if (meadowW + bw.z + bw.w > 0.002 && worn < 0.998) {
+          grass = texture2D(map, gp / 3.1).rgb * 0.62 + texture2D(map, gp / 12.7).rgb * 0.38;
+          grass *= mix(vec3(0.84, 0.96, 0.74), vec3(1.06, 1.03, 0.84), macroDrift);
+        }
+        vec3 wild = grass * meadowW;
+        float patchy = (bw.x + bw.z + bw.w > 0.002) ? gfbm(gp * 0.06 + 70.0) : 0.0;
+        vec3 rock = (bw.x + bw.w > 0.002) ? texture2D(tRock, gp / 5.0).rgb * vec3(0.62, 0.62, 0.6) : vec3(0.0);
+        if (bw.x > 0.002) {
+          vec3 snow = mix(texture2D(tSnow, gp / 4.0).rgb, rock * 1.12, smoothstep(0.7, 0.8, patchy) * 0.7);
+          wild += snow * bw.x;
+        }
+        if (bw.y > 0.002) {
+          vec3 sand = texture2D(tSand, gp / 4.0).rgb * mix(0.94, 1.06, macroDrift);
+          wild += sand * bw.y;
+        }
+        if (bw.z > 0.002) {
+          vec3 forest = mix(texture2D(tForest, gp / 3.4).rgb, grass, smoothstep(0.62, 0.75, patchy) * 0.8);
+          wild += forest * bw.z;
+        }
+        if (bw.w > 0.002) {
+          vec3 high = mix(grass * vec3(1.12, 1.0, 0.72), rock, smoothstep(0.55, 0.68, patchy));
+          wild += high * bw.w;
+        }
+        vec3 dirt = worn > 0.002 ? texture2D(tDirt, gp / 2.6).rgb * vec3(0.64, 0.55, 0.45) : vec3(0.0);
+        vec3 baseTerrain = mix(wild, dirt, worn);
+        // Natural damp dark-earth moisture darkening right along the riverbanks (z = -29)
+        float riverDamp = 1.0 - smoothstep(4.2, 8.2, abs(gp.y + 29.0) + edge * 0.5);
+        baseTerrain *= mix(vec3(1.0), vec3(0.72, 0.74, 0.66), riverDamp * 0.55);
+        diffuseColor.rgb *= baseTerrain;
+        vec3 tnRaw = vec3(0.0);
+        float grassNormW = (1.0 - bw.x - bw.y) * (1.0 - worn);
+        if (grassNormW > 0.002) tnRaw += texture2D(nGrass, gp / 3.1).xyz * grassNormW;
+        if (bw.x * (1.0 - worn) > 0.002) tnRaw += texture2D(nSnow, gp / 4.0).xyz * (bw.x * (1.0 - worn));
+        if (bw.y * (1.0 - worn) > 0.002) tnRaw += texture2D(nSand, gp / 4.0).xyz * (bw.y * (1.0 - worn));
+        if (worn > 0.002) tnRaw += texture2D(nDirt, gp / 2.6).xyz * worn;
+        vec3 tn = tnRaw * 2.0 - 1.0;
+        groundN = normalize(vec3(tn.x * 0.95, max(0.2, tn.z), -tn.y * 0.95));` :
         `vec2 gp = vWP.xz;
         float roadDistance = 1000.0;
         ${roads}
         float worn = 1.0 - smoothstep(2.2, 3.8, min(roadDistance, length(gp - uFire)));
-        vec3 grass = texture2D(map, gp / 3.1).rgb;
+        float macro = 0.5 + 0.5 * sin(gp.x * 0.08 + gp.y * 0.06) * cos(gp.y * 0.09 - gp.x * 0.05);
+        vec3 grass = texture2D(map, gp / 3.1).rgb * mix(vec3(0.86, 0.96, 0.76), vec3(1.06, 1.02, 0.84), macro);
         vec4 bw = biomeWeights(gp);
         vec3 wild = grass * (1.0 - bw.x - bw.y - bw.z - bw.w) + vec3(0.68, 0.74, 0.76) * bw.x
           + vec3(0.57, 0.36, 0.16) * bw.y + grass * 0.65 * bw.z + grass * vec3(1.1, 0.88, 0.62) * bw.w;
@@ -526,9 +574,11 @@ export function groundMaterial(fire: [number, number], detailed = true) {
     if (detailed) s.fragmentShader = s.fragmentShader
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(groundN, 0.0)).xyz);");
   };
-  m.customProgramCacheKey = () => detailed ? "ground-biomes" : "ground-biomes-low";
+  m.customProgramCacheKey = () => detailed ? "ground-biomes-v2" : "ground-biomes-low";
   return m;
 }
+export const foliageWindTime = { value: 0 };
+export const worldDaylightFactor = { value: 1 };
 // leaf-card foliage: each quad shows a cluster of leaves cut out by alpha
 function leafCardTexture() {
   const c = document.createElement("canvas");
@@ -536,7 +586,7 @@ function leafCardTexture() {
   const g = c.getContext("2d")!;
   for (let i = 0; i < 150; i++) {
     const a = hash(i * 3 + 1) * 6.28, d = Math.sqrt(hash(i * 5 + 2)) * 104, l = 11 + hash(i * 7) * 9,
-      v = 120 + Math.floor(hash(i * 13 + 4) * 135);
+      v = 128 + Math.floor(hash(i * 13 + 4) * 127);
     g.save();
     g.translate(128 + Math.cos(a) * d, 128 + Math.sin(a) * d);
     g.rotate(hash(i * 11 + 3) * 6.28);
@@ -544,7 +594,7 @@ function leafCardTexture() {
     g.beginPath();
     g.ellipse(0, 0, l, l * 0.42, 0, 0, 7);
     g.fill();
-    g.strokeStyle = "rgba(0,0,0,0.3)"; // midrib
+    g.strokeStyle = "rgba(0,0,0,0.28)"; // midrib
     g.beginPath();
     g.moveTo(-l, 0);
     g.lineTo(l, 0);
@@ -553,16 +603,45 @@ function leafCardTexture() {
   }
   const t = new CanvasTexture(c);
   t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   return t;
 }
 let leafTex: CanvasTexture | null = null;
 const leafCache = new Map<string, MeshStandardMaterial>();
-/** foliage material for leaf cards, tinted by `color`; vertex colours darken the inside of the crown */
+/** foliage material for leaf cards: GPU wind flutter + warm sunlit translucency */
 export function leafMaterial(color: string) {
   let m = leafCache.get(color);
   if (!m) {
-    m = new MeshStandardMaterial({ map: (leafTex ??= leafCardTexture()), color, alphaTest: 0.5, side: DoubleSide, vertexColors: true, roughness: 0.8 });
+    m = new MeshStandardMaterial({ map: (leafTex ??= leafCardTexture()), color, alphaTest: 0.5, side: DoubleSide, vertexColors: true, roughness: 0.78 });
+    m.onBeforeCompile = (s) => {
+      s.uniforms.uLeafTime = foliageWindTime;
+      s.vertexShader = s.vertexShader
+        .replace("#include <common>", "#include <common>\nuniform float uLeafTime;\nvarying float vLeafSun;")
+        .replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>
+          #ifdef USE_INSTANCING
+            vec3 leafWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+          #else
+            vec3 leafWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          #endif
+          float crownHeight = smoothstep(3.0, 7.5, transformed.y);
+          float breeze = sin(uLeafTime * 1.45 + leafWorld.x * 0.35 + leafWorld.z * 0.25) * 0.085
+            + sin(uLeafTime * 2.7 + leafWorld.y * 0.9 + leafWorld.x * 0.6) * 0.03;
+          transformed.x += breeze * crownHeight;
+          transformed.z += breeze * 0.65 * crownHeight;
+          vLeafSun = clamp(objectNormal.y * 0.5 + 0.5, 0.0, 1.0);`,
+        );
+      s.fragmentShader = s.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vLeafSun;")
+        .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+          // Rich cool sky bounce in lower canopy shadows + warm sunlit golden-emerald crown tips
+          diffuseColor.rgb *= mix(vec3(0.84, 0.94, 0.98), vec3(1.18, 1.12, 0.88), vLeafSun);`,
+        );
+    };
+    m.customProgramCacheKey = () => "leaf-wind-v2";
     leafCache.set(color, m);
   }
   return m;
