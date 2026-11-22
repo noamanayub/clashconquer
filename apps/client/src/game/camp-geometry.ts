@@ -1,4 +1,4 @@
-import { Color, Float32BufferAttribute, PlaneGeometry, Vector3 } from "three";
+import { Color, Float32BufferAttribute, PlaneGeometry, Vector3, type BufferGeometry } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { CAMP_LAYOUT, campBenchParts, type LandmarkBox } from "@clash/shared";
@@ -6,21 +6,40 @@ import { CAMP_LAYOUT, campBenchParts, type LandmarkBox } from "@clash/shared";
 export function tentSurface(side: number, u: number, v: number) {
   const { tent, ground } = CAMP_LAYOUT;
   const sag = Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
-  const fold = Math.sin(v * Math.PI * 12 + u * 4) * 0.035 * sag;
+  const fold = (Math.sin(v * Math.PI * 12 + u * 4) * 0.048
+    + Math.sin(v * Math.PI * 24 - u * 6) * 0.012) * sag;
   return new Vector3(side * tent.width * u / 2,
     ground + tent.height * (1 - u) - sag * 0.13 + fold, tent.depth * (v - 0.5));
 }
 export function tentCanopy(side: number, detailed: boolean) {
   const geometry = new PlaneGeometry(1, 1, detailed ? 20 : 6, detailed ? 40 : 12);
   const positions = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
+  const { tent } = CAMP_LAYOUT;
+  const slope = Math.hypot(tent.width / 2, tent.height);
   for (let i = 0; i < positions.count; i++) {
     const u = positions.getX(i) + 0.5, v = positions.getY(i) + 0.5;
     const point = tentSurface(side, u, v);
     positions.setXYZ(i, point.x, point.y, point.z);
-    uv.setXY(i, u * 3, v * 8);
+    uv.setXY(i, side * u * slope * 1.25, v * tent.depth * 1.25);
   }
   geometry.computeVertexNormals(); geometry.computeBoundingBox(); geometry.computeBoundingSphere();
   return geometry;
+}
+
+export function weatherTentCanvas(geometry: BufferGeometry, offset: number) {
+  const { ground, tent } = CAMP_LAYOUT;
+  const position = geometry.getAttribute("position");
+  const colors = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), y = position.getY(i) - ground, z = position.getZ(i) + offset;
+    const mud = 1 - Math.min(1, Math.max(0, y) / (0.46 + 0.11 * Math.sin(z * 3.6 + x)));
+    const fade = Math.min(1, y / tent.height);
+    const wear = Math.sin(z * 1.26 + x * 1.6) * Math.cos(x * 1.27 - y * 1.42);
+    colors.set([0.92 + 0.08 * fade + 0.07 * wear - 0.21 * mud,
+      0.90 + 0.10 * fade + 0.07 * wear - 0.26 * mud,
+      0.86 + 0.14 * fade + 0.07 * wear - 0.31 * mud], i * 3);
+  }
+  geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
 }
 export function benchGeometry(detailed: boolean) {
   return timberPartsGeometry(campBenchParts(), detailed);

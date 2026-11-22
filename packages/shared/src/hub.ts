@@ -2,8 +2,47 @@
 // Greenvalley is the meadow core (HUB_HALF); the wilderness biomes fill the ring out to WORLD_HALF.
 export const HUB_HALF = 240;
 export const WORLD_HALF = 600;
-export const OUTLAW_WARD = { x: 112, z: 512, radius: 40 } as const;
-export const OUTLAW_CROSSING = { x: 112, z: 461 } as const;
+export const OUTLAW_WARD = { x: 112, z: 512, radius: 76 } as const;
+export const OUTLAW_CROSSING = { x: 112, z: 426 } as const;
+export const BLACKGLASS_PIT = { id: "blackglass-pit", name: "Blackglass Fighting Pit", x: 164, z: 523, radius: 10.5 } as const;
+export const BLACKGLASS_RESPAWN = { x: 112, y: 1.1, z: 562 } as const;
+export const BLACKGLASS_GATE_PATHS = [
+  [{ x: 112, z: 473 }, { x: 112, z: 481 }],
+  [{ x: 112, z: 543 }, { x: 112, z: 551 }],
+  [{ x: 73, z: 512 }, { x: 81, z: 512 }],
+  [{ x: 143, z: 512 }, { x: 151, z: 512 }],
+].flat();
+export const BLACKGLASS_STREETS = [
+  [58, 448, 58, 496], [58, 533, 58, 578],
+  [168, 449, 168, 496], [168, 548, 168, 578],
+  [63, 512, 148, 512], [58, 552, 164, 552],
+] as const;
+export const BLACKGLASS_HOMES = [
+  [50, 456], [66, 456], [50, 482], [66, 482], [50, 526], [66, 526],
+  [50, 563], [66, 563], [160, 466], [176, 466], [160, 562], [176, 562],
+].map(([x, z], index) => ({ id: `blackglass-home-${index + 1}`, x, z }));
+export const BLACKGLASS_BEDS = BLACKGLASS_HOMES.flatMap((home, index) => [-1, 1].map((side) => ({
+  id: `${home.id}-bed-${side < 0 ? "west" : "east"}`,
+  homeId: home.id,
+  label: `Blackglass lodging ${index + 1}`,
+  x: home.x + side * 3.1, z: home.z - 1.55,
+  sleepPose: { x: home.x + side * 3.1, y: 0.72, z: home.z - 0.52, pitch: -Math.PI / 2 + 0.04 },
+  approach: { x: home.x + side * 1.35, z: home.z - 1.55 },
+  door: { x: home.x, z: home.z + 5.2 },
+  hall: { x: home.x, z: home.z + 3.1 },
+})));
+export const BLACKGLASS_BED_BY_ID = new Map(BLACKGLASS_BEDS.map((bed) => [bed.id, bed]));
+export const BLACKGLASS_BED_RANGE = 2.35;
+export function nearBlackglassBed(point: { x: number; y: number; z: number }, bed: (typeof BLACKGLASS_BEDS)[number]) {
+  return Math.abs(point.y - 1.1) <= 1.1 && Math.hypot(point.x - bed.x, point.z - bed.z) <= BLACKGLASS_BED_RANGE;
+}
+export function restingBlackglassBed(point: { x: number; y: number; z: number }, rest?: { restingBedId?: string; resting?: string }) {
+  if (rest?.restingBedId) return BLACKGLASS_BED_BY_ID.get(rest.restingBedId);
+  if (rest?.resting) return BLACKGLASS_BEDS.find((bed) => bed.label === rest.resting && nearBlackglassBed(point, bed));
+}
+export function inBlackglassPit(point: { x: number; z: number }) {
+  return Math.hypot(point.x - BLACKGLASS_PIT.x, point.z - BLACKGLASS_PIT.z) <= BLACKGLASS_PIT.radius;
+}
 export function inOutlawWard(point: { x: number; z: number }) {
   return Math.max(Math.abs(point.x - OUTLAW_WARD.x), Math.abs(point.z - OUTLAW_WARD.z)) <= OUTLAW_WARD.radius;
 }
@@ -66,6 +105,9 @@ export const DISTRICTS: District[] = [
   { id: "winterrest", name: "Winterrest Necropolis", x: 0, z: -522, color: "#9aacc0", kind: "graveyard" },
   { id: "quarry", name: "Slatefall Quarry", x: -112, z: 270, color: "#9d9691", kind: "quarry" },
   { id: "blackglass", name: "Blackglass Ward", x: OUTLAW_WARD.x, z: OUTLAW_WARD.z, color: "#a86556", kind: "outlaw" },
+  { ...BLACKGLASS_PIT, color: "#a35242", kind: "arena" },
+  { id: "blackglass-lodgings", name: "Blackglass Lodgings", x: 57, z: 508, color: "#8b5c46", kind: "camp" },
+  { id: "blackglass-market", name: "Blackglass Market", x: 94, z: 521, color: "#ac814c", kind: "fountain" },
 ];
 export function districtAt(x: number, z: number) {
   let nearest: District | undefined, distance = 43;
@@ -77,7 +119,9 @@ export function districtAt(x: number, z: number) {
 }
 export function onHubRoad(x: number, z: number, margin = 4) {
   return HUB_ROADS.some((r) => Math.abs(x - r) < margin) ||
-    HUB_CROSSROADS.some((r) => Math.abs(z - r) < margin);
+    HUB_CROSSROADS.some((r) => Math.abs(z - r) < margin) ||
+    BLACKGLASS_STREETS.some(([x1, z1, x2, z2]) =>
+      Math.hypot(x - Math.max(x1, Math.min(x2, x)), z - Math.max(z1, Math.min(z2, z))) < margin);
 }
 export const HUB_STALLS = [-132, -122, -102, -92].flatMap((x) =>
   [16, 48].map((z) => [x, z, z === 16 ? 0 : Math.PI] as const),
@@ -179,8 +223,8 @@ export function landmarkBoxes(kind: LandmarkKind): LandmarkBox[] {
     box(0, 3.5, -9, 6.1, 1, 4.1, "#55555f");
   } else if (kind === "outlaw") {
     for (const side of [-1, 1]) {
-      box(side * 35, 2, 0, 1.1, 4, 70, "#4e4846");
       for (const end of [-1, 1]) {
+        box(side * 35, 2, end * 20, 1.1, 4, 30, "#4e4846");
         box(side * 20, 2, end * 35, 30, 4, 1.1, "#5a4c4b");
         box(side * 5, 3.1, end * 35, 1.6, 6.2, 2.4, "#665251");
       }

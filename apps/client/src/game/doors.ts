@@ -1,11 +1,11 @@
-import { canReachDoor, DOORS } from "@clash/shared";
-// Client-side door state. The open/closed bitmask rides along with every movement input,
+import { canReachDoor, doorIsOpen, DOORS, withDoorOpen, type DoorState } from "@clash/shared";
+// Client-side door state rides along with movement input,
 // so the server and the prediction both collide against exactly the doors this player opened.
-let mask = 0;
+let mask: DoorState = 0;
 export const doorMask = () => mask;
-export const isDoorOpen = (i: number) => ((mask >> i) & 1) === 1;
+export const isDoorOpen = (i: number) => doorIsOpen(mask, i);
 export const toggleDoor = (i: number) => {
-  mask ^= 1 << i;
+  mask = withDoorOpen(mask, i, !isDoorOpen(i));
 };
 /** Rapier collider handle -> door index (filled by World when the colliders mount) */
 export const doorHandles = new Map<number, number>();

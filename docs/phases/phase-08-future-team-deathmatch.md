@@ -1,6 +1,6 @@
 # Phase 08: Future team deathmatch
 
-Status: planned, not started. Future optional mode; outside MVP.
+Status: **implemented and locally validated** (2026-11-21) — see [Phase 8 report](../implementation/phase-08.md). Future optional mode; outside MVP.
 
 ## Outcome and prerequisites
 
@@ -31,16 +31,16 @@ Shared baseline: [API/events](../architecture/api-and-event-contracts.md), [data
 
 ## Tests and scenarios
 
-- [ ] 2v2 through 5v5; no friendly damage or arena teleport.
-- [ ] One death yields one score; protected spawns and delayed respawn.
-- [ ] Score limit/time expiry simultaneous; tie draws once.
-- [ ] Reconnect retains team; public/private inventories stay isolated.
+- [x] 2v2 through 5v5; no friendly damage or arena teleport.
+- [x] One death yields one score; protected spawns and delayed respawn.
+- [x] Score limit/time expiry simultaneous; tie draws once.
+- [x] Reconnect retains team; public/private inventories stay isolated.
 
 ## Exit gate
 
 TDM independently passes acceptance, capacity and mode-isolation checks; future scope status becomes implemented only after actual delivery.
 
-- [ ] All phase-specific tests above have recorded results, environment and build/content version.
-- [ ] Client and server integration succeeds; mocked UI alone does not pass the phase.
-- [ ] Required assets, schema changes and failure/recovery behavior are included.
-- [ ] Update feature coverage status with evidence; preserve subsequent phases as planned.
+- [x] All phase-specific tests above have recorded results, environment and build/content version.
+- [x] Client and server integration succeeds; mocked UI alone does not pass the phase.
+- [x] Required assets, schema changes and failure/recovery behavior are included.
+- [x] Update feature coverage status with evidence; preserve subsequent phases as planned.

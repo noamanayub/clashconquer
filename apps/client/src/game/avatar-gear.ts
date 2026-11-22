@@ -14,7 +14,7 @@ import {
   Vector3,
 } from "three";
 import { ELEMENT_COLORS, type ItemId } from "@clash/shared";
-import { G, PI, bump, clamp, colorize, merged, mix, tube, type V3 } from "./avatar-geo";
+import { G, PI, bump, clamp, colorize, merged, mix, smoothPath, tube, type V3 } from "./avatar-geo";
 import { nrm, tex } from "./avatar-textures";
 
 const v3 = (x: number, y: number, z: number) => new Vector3(x, y, z);
@@ -126,6 +126,45 @@ export function shieldParts() {
       ]),
     },
   });
+}
+
+export function shieldLooks(): Record<string, [BufferGeometry, MeshStandardMaterial][]> {
+  const { round, heater } = shieldParts(), mats = gearMats();
+  return {
+    wooden_shield: [[round.face, mats.wood], [round.trim, mats.darkSteel]],
+    iron_shield: [[heater.face, mats.steel], [heater.trim, mats.brass]],
+    fire_shield: [[heater.face, mats.fire], [heater.trim, mats.darkSteel]],
+    lightning_shield: [[heater.face, mats.lightning], [heater.trim, mats.steel]],
+  };
+}
+
+const shieldInteriors = new Map<boolean, ReturnType<typeof buildShieldInterior>>();
+function buildShieldInterior(round: boolean) {
+  const { face } = round ? shieldParts().round : shieldParts().heater;
+  const lining = face.clone().scale(0.94, 0.94, 0.34).translate(0, 0, -0.013);
+  const braces = [], straps = [], rivets = [];
+  for (const y of [-0.11, 0.11]) {
+    braces.push(G(new BoxGeometry(round ? 0.32 : 0.25, 0.025, 0.012), [0, y, -0.019]));
+  }
+  for (const [x, depth, width] of [[-0.07, 0.057, 0.016], [0.076, 0.083, 0.019]]) {
+    const path = [-1, -0.78, -0.45, 0, 0.45, 0.78, 1].map((t) =>
+      v3(x, t * 0.12, -0.028 - depth * (1 - Math.abs(t) ** 3)));
+    straps.push(tube(smoothPath(path, 3), {
+      seg: 8, up: v3(1, 0, 0), uRep: 2, vRep: 5, radius: () => [width, 0.005],
+    }));
+    for (const y of [-0.112, 0.112]) {
+      rivets.push(G(new SphereGeometry(0.006, 12, 8), [x, y, -0.038], [0, 0, 0], [1, 1, 0.52]));
+    }
+  }
+  return { lining, braces: merged(braces), straps: merged(straps), rivets: merged(rivets) };
+}
+
+export function shieldInterior(round: boolean) {
+  const cached = shieldInteriors.get(round);
+  if (cached) return cached;
+  const interior = buildShieldInterior(round);
+  shieldInteriors.set(round, interior);
+  return interior;
 }
 
 // Helmets in head space: the skull is centred near y 0.13, the brow sits at y 0.15.

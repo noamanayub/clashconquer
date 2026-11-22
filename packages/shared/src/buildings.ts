@@ -1,3 +1,5 @@
+import { BLACKGLASS_BEDS, BLACKGLASS_HOMES } from "./hub.ts";
+
 // Enterable buildings. One data model drives BOTH the client meshes and the Rapier colliders
 // (client + server), so what you see is exactly what you collide with.
 // Local space: origin = building centre, +z = front (door side). yaw must be a multiple of 90°.
@@ -16,6 +18,7 @@ export interface Opening {
   sill?: number; // windows only
   door?: boolean; // true = walkable gap
   arch?: boolean; // open archway: walkable, no door leaf, not interactive
+  archRise?: number; // rise of the curved top above the jambs
 }
 export interface WallDef {
   a: [number, number];
@@ -53,7 +56,12 @@ export interface PropDef {
   solid?: boolean;
   glow?: boolean;
   hidden?: boolean; // collider only (its visual is drawn elsewhere)
+  kind?: FurnitureKind; // drawn as real furniture fitted to this box instead of a plain block
+  face?: "+x" | "-x" | "+z" | "-z"; // front of the piece; defaults to facing away from the nearest wall
 }
+export type FurnitureKind =
+  | "table" | "desk" | "chair" | "bench" | "pew" | "bookshelf" | "bed" | "bunk" | "wardrobe" | "nightstand"
+  | "counter" | "stove" | "fireplace" | "sofa" | "crate" | "barrel" | "chest" | "hay" | "anvil" | "rack" | "column" | "throne";
 export type BuildingStyle = "cottage" | "forge" | "lodge" | "manor" | "tudor" | "castle" | "barn";
 export interface BuildingDef {
   id: string;
@@ -76,6 +84,9 @@ export const SLAB_T = 0.2;
 const DOOR_H = 2.4;
 const WIN_H = 1.2;
 const levelY = (def: BuildingDef, floor = 0) => floor * def.floorH;
+export function doorTop(width: number, height: number, rise: number, offset: number) {
+  return height - rise + rise * Math.sqrt(Math.max(0, 1 - (offset / (width / 2)) ** 2));
+}
 
 // Rendering cuts out glass openings; collision callers keep solid window barriers.
 export function wallBoxes(def: BuildingDef, { windowOpenings = false } = {}) {
@@ -115,7 +126,17 @@ export function wallBoxes(def: BuildingDef, { windowOpenings = false } = {}) {
       push(cursor, o.t - o.w / 2, base, base + def.floorH, false);
       const sill = o.door ? 0 : (o.sill ?? 0.9);
       push(o.t - o.w / 2, o.t + o.w / 2, base, base + sill, false);
-      push(o.t - o.w / 2, o.t + o.w / 2, base + sill + (o.h ?? (o.door ? DOOR_H : WIN_H)), base + def.floorH, true);
+      const height = o.h ?? (o.door ? DOOR_H : WIN_H);
+      if (o.archRise) {
+        const slices = 16, step = o.w / slices;
+        for (let index = 0; index < slices; index++) {
+          const start = index * step - o.w / 2, end = start + step;
+          const edge = Math.abs(start) <= Math.abs(end) ? start : end;
+          push(o.t + start, o.t + end, base + doorTop(o.w, height, o.archRise, edge), base + def.floorH, true);
+        }
+      } else {
+        push(o.t - o.w / 2, o.t + o.w / 2, base + sill + height, base + def.floorH, true);
+      }
       cursor = o.t + o.w / 2;
     }
     push(cursor, L + ext, base, base + def.floorH, false);
@@ -281,17 +302,18 @@ const hearth: BuildingDef = {
   stairs: [],
   slabs: [],
   props: [
-    { x: -2, z: 0.2, w: 1.6, d: 1, h: 0.8, color: "#7a5636" }, // table
-    { x: -3.5, z: 0.2, w: 0.5, d: 0.5, h: 0.45, color: "#6a4a30" },
-    { x: -0.4, z: 0.2, w: 0.5, d: 0.5, h: 0.45, color: "#6a4a30" },
-    { x: -3.55, z: -1.8, w: 0.7, d: 1.6, h: 1.8, color: "#8a8578" }, // fireplace
-    { x: -3.7, z: 1.8, w: 0.5, d: 1.4, h: 1.9, color: "#5f4630" }, // bookshelf
-    { x: 3, z: 1.7, w: 1.7, d: 2.2, h: 0.6, color: "#9c3c33" }, // bed
-    { x: 3.55, z: 0.6, w: 0.6, d: 0.6, h: 0.6, color: "#6a4a30" },
-    { x: 2.4, z: -2.6, w: 2.8, d: 0.7, h: 0.95, color: "#7a5636" }, // kitchen counter
-    { x: 3.55, z: -1, w: 0.8, d: 0.8, h: 1.2, color: "#3a3a3e" }, // stove
-    { x: -2, z: -6.2, w: 2, d: 0.9, h: 0.85, color: "#7a5636" }, // desk
-    { x: -0.7, z: -5, w: 0.5, d: 1.4, h: 1.9, color: "#5f4630" },
+    { x: -2, z: 0.2, w: 1.6, d: 1, h: 0.78, color: "#7a5636", kind: "table" },
+    { x: -3.2, z: 0.2, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "+x" },
+    { x: -0.8, z: 0.2, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "-x" },
+    { x: -3.5, z: -1.8, w: 0.7, d: 1.6, h: 1.8, color: "#8a8578", kind: "fireplace" },
+    { x: -3.6, z: 1.8, w: 0.45, d: 1.4, h: 1.9, color: "#5f4630", kind: "bookshelf" },
+    { x: 3, z: 1.75, w: 1.6, d: 2.1, h: 0.55, color: "#9c3c33", kind: "bed" },
+    { x: 3.55, z: 0.45, w: 0.5, d: 0.5, h: 0.55, color: "#6a4a30", kind: "nightstand" },
+    { x: 2.4, z: -2.45, w: 2.6, d: 0.6, h: 0.92, color: "#7a5636", kind: "counter" },
+    { x: 3.45, z: -1.05, w: 0.7, d: 0.7, h: 1.2, color: "#3a3a3e", kind: "stove" },
+    { x: -2, z: -6.35, w: 1.6, d: 0.7, h: 0.78, color: "#7a5636", kind: "desk" },
+    { x: -2, z: -5.6, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "-z" },
+    { x: -0.4, z: -5, w: 0.45, d: 1.4, h: 1.9, color: "#5f4630", kind: "bookshelf" },
     { x: -1.5, z: 3.7, w: 1.8, d: 0.8, h: 0.12, color: "#8a8578" }, // doorstep
   ],
 };
@@ -317,13 +339,13 @@ const forge: BuildingDef = {
   props: [
     { x: -4.1, z: -1.2, w: 1.5, d: 2.4, h: 1.3, color: "#6f6a62" }, // forge hearth
     { x: -4.1, z: -1.2, w: 1.0, d: 1.8, h: 0.12, y: 1.3, color: "#ff7a20", glow: true, solid: false },
-    { x: -1.8, z: -0.8, w: 0.9, d: 0.5, h: 0.85, color: "#2c2c30" }, // anvil
-    { x: -1, z: -2.5, w: 3.2, d: 0.7, h: 0.95, color: "#6a4a30" }, // workbench
-    { x: -2.6, z: 1.8, w: 0.7, d: 0.7, h: 0.8, color: "#5a3f2b" }, // quench barrel
-    { x: 4.4, z: -2.2, w: 1, d: 1, h: 1, color: "#8a6440" }, // crates
-    { x: 4.4, z: -2.2, w: 0.8, d: 0.8, h: 0.8, y: 1, color: "#7a5636" },
-    { x: 3.2, z: 2.3, w: 0.7, d: 0.7, h: 0.9, color: "#5a3f2b" },
-    { x: 3.6, z: -0.3, w: 1.6, d: 0.4, h: 1.8, color: "#5f4630" }, // tool rack
+    { x: -1.8, z: -0.8, w: 0.9, d: 0.5, h: 0.85, color: "#2c2c30", kind: "anvil" },
+    { x: -1, z: -2.45, w: 3.2, d: 0.7, h: 0.92, color: "#6a4a30", kind: "table" }, // workbench
+    { x: -2.6, z: 1.8, w: 0.7, d: 0.7, h: 0.8, color: "#5a3f2b", kind: "barrel" }, // quench barrel
+    { x: 4.3, z: -2.2, w: 1, d: 1, h: 1, color: "#8a6440", kind: "crate" },
+    { x: 4.3, z: -2.2, w: 0.8, d: 0.8, h: 0.8, y: 1, color: "#7a5636", kind: "crate" },
+    { x: 3.2, z: 2.3, w: 0.7, d: 0.7, h: 0.9, color: "#5a3f2b", kind: "barrel" },
+    { x: 3.6, z: -0.3, w: 1.6, d: 0.4, h: 1.8, color: "#5f4630", kind: "rack" },
   ],
 };
 // ---- Lodge: 2-storey log cabin, hall / dining / kitchen + two bedrooms ----
@@ -354,17 +376,17 @@ const lodge: BuildingDef = {
   stairs: [{ x: -3.7, z: 2.3, dir: "-z", steps: 10, width: 1.3, run: 0.37 }],
   slabs: [{ x0: -4.5, x1: 4.5, z0: -3.5, z1: 3.5, floor: 1, hole: { x0: -4.35, x1: -3.05, z0: -1.55, z1: 3.0 } }],
   props: [
-    { x: -1.6, z: -2, w: 1.7, d: 1, h: 0.8, color: "#7a5636" }, // hall table
-    { x: -1.2, z: -3, w: 1, d: 0.5, h: 1.8, color: "#5f4630" },
-    { x: 2.6, z: 2.4, w: 2, d: 1, h: 0.8, color: "#7a5636" }, // dining
-    { x: 2.6, z: 1.5, w: 1.6, d: 0.4, h: 0.45, color: "#6a4a30" },
-    { x: 2.6, z: -3, w: 3, d: 0.7, h: 0.95, color: "#7a5636" }, // kitchen counter
-    { x: 4.1, z: -1.2, w: 0.7, d: 0.9, h: 1.3, color: "#3a3a3e" },
-    { x: -2.2, z: -3, w: 1.2, d: 0.6, h: 0.9, color: "#6f6a62", floor: 0 }, // hearth
-    { x: -2.5, z: -2.8, w: 2, d: 1, h: 0.6, color: "#9c3c33", floor: 1 }, // bed A
-    { x: -3.9, z: -2.2, w: 0.5, d: 1.2, h: 1.8, color: "#5f4630", floor: 1 },
-    { x: 2.6, z: -2.8, w: 2, d: 1, h: 0.6, color: "#33509c", floor: 1 }, // bed B
-    { x: 4, z: 1.6, w: 0.7, d: 0.7, h: 0.7, color: "#6a4a30", floor: 1 },
+    { x: -1.6, z: -1.6, w: 1.7, d: 1, h: 0.78, color: "#7a5636", kind: "table" }, // hall table
+    { x: -0.7, z: -3.05, w: 1, d: 0.45, h: 1.8, color: "#5f4630", kind: "bookshelf" },
+    { x: 2.6, z: 2.4, w: 2, d: 1, h: 0.78, color: "#7a5636", kind: "table" }, // dining
+    { x: 2.6, z: 1.5, w: 1.6, d: 0.4, h: 0.45, color: "#6a4a30", kind: "bench" },
+    { x: 2.6, z: -2.95, w: 3, d: 0.6, h: 0.92, color: "#7a5636", kind: "counter" },
+    { x: 4, z: -1.2, w: 0.7, d: 0.8, h: 1.3, color: "#3a3a3e", kind: "stove" },
+    { x: -2.4, z: -3, w: 1.2, d: 0.6, h: 1.2, color: "#6f6a62", floor: 0, kind: "fireplace" },
+    { x: -2.5, z: -2.8, w: 2, d: 1, h: 0.55, color: "#9c3c33", floor: 1, kind: "bed" },
+    { x: -3.95, z: -2.2, w: 0.55, d: 1.2, h: 1.8, color: "#5f4630", floor: 1, kind: "wardrobe" },
+    { x: 2.6, z: -2.8, w: 2, d: 1, h: 0.55, color: "#33509c", floor: 1, kind: "bed" },
+    { x: 4, z: 1.6, w: 0.7, d: 0.6, h: 0.6, color: "#6a4a30", floor: 1, kind: "chest" },
     { x: -1.5, z: 4.9, w: 3, d: 2.2, h: 0.18, color: "#7a5636" }, // porch deck
   ],
 };
@@ -405,20 +427,22 @@ const manor: BuildingDef = {
   props: [
     { x: 0, z: 4.55, w: 3.4, d: 0.8, h: 0.28, color: "#9a9a94" }, // entry steps
     { x: 0, z: 5.35, w: 3.4, d: 0.8, h: 0.14, color: "#9a9a94" },
-    { x: -1.9, z: 4.85, w: 0.12, d: 1.7, h: 1, color: "#e8dcc4", floor: 1 }, // balcony rails
-    { x: 1.9, z: 4.85, w: 0.12, d: 1.7, h: 1, color: "#e8dcc4", floor: 1 },
-    { x: 0, z: 5.65, w: 3.8, d: 0.12, h: 1, color: "#e8dcc4", floor: 1 },
-    { x: -4, z: 2.5, w: 2.4, d: 0.9, h: 0.8, color: "#6a4a30" }, // living sofa/table
-    { x: -4, z: 3.5, w: 2.2, d: 0.7, h: 0.5, color: "#7a3340" },
-    { x: 4, z: 2.4, w: 2.6, d: 1.1, h: 0.8, color: "#7a5636" }, // dining
-    { x: -4, z: -2.5, w: 2.4, d: 0.8, h: 0.9, color: "#5f4630" }, // study desk
-    { x: -5.6, z: -1.2, w: 0.5, d: 1.8, h: 2, color: "#5f4630" },
-    { x: 4.6, z: -3.4, w: 2.6, d: 0.7, h: 0.95, color: "#7a5636" }, // kitchen
-    { x: 3.4, z: -1.8, w: 0.9, d: 0.9, h: 1.2, color: "#3a3a3e" },
-    { x: -4, z: 2.6, w: 2.2, d: 1.8, h: 0.6, color: "#9c3c33", floor: 1 }, // beds
-    { x: 4, z: 2.6, w: 2.2, d: 1.8, h: 0.6, color: "#33509c", floor: 1 },
-    { x: -4, z: -2.6, w: 2.2, d: 1.8, h: 0.6, color: "#3c8a5a", floor: 1 },
-    { x: 4, z: -2.6, w: 2.2, d: 1.8, h: 0.6, color: "#8a6a2c", floor: 1 },
+    { x: -1.9, z: 4.87, w: 0.12, d: 1.42, h: 1, color: "#e8dcc4", floor: 1 }, // balcony rails
+    { x: 1.9, z: 4.87, w: 0.12, d: 1.42, h: 1, color: "#e8dcc4", floor: 1 },
+    { x: 0, z: 5.65, w: 3.92, d: 0.12, h: 1, color: "#e8dcc4", floor: 1 },
+    { x: -4, z: 2.3, w: 1.6, d: 0.8, h: 0.45, color: "#6a4a30", kind: "table" }, // living room coffee table
+    { x: -4, z: 3.45, w: 2.2, d: 0.8, h: 0.8, color: "#7a3340", kind: "sofa" },
+    { x: 4, z: 2.4, w: 2.4, d: 1.1, h: 0.78, color: "#7a5636", kind: "table" }, // dining
+    { x: 4, z: 1.45, w: 2, d: 0.4, h: 0.45, color: "#6a4a30", kind: "bench" },
+    { x: -4, z: -2.5, w: 2, d: 0.8, h: 0.78, color: "#5f4630", kind: "desk" }, // study
+    { x: -4, z: -1.6, w: 0.45, d: 0.45, h: 0.45, color: "#5f4630", kind: "chair", face: "-z" },
+    { x: -5.55, z: -1.05, w: 0.45, d: 1.6, h: 2, color: "#5f4630", kind: "bookshelf" },
+    { x: 4.6, z: -3.45, w: 2.4, d: 0.6, h: 0.92, color: "#7a5636", kind: "counter" }, // kitchen
+    { x: 2.9, z: -3.4, w: 0.75, d: 0.7, h: 1.2, color: "#3a3a3e", kind: "stove" },
+    { x: -4, z: 2.6, w: 1.8, d: 2.2, h: 0.55, color: "#9c3c33", floor: 1, kind: "bed", face: "-z" }, // beds
+    { x: 4, z: 2.6, w: 1.8, d: 2.2, h: 0.55, color: "#33509c", floor: 1, kind: "bed", face: "-z" },
+    { x: -4, z: -2.6, w: 1.8, d: 2.2, h: 0.55, color: "#3c8a5a", floor: 1, kind: "bed", face: "+z" },
+    { x: 4, z: -2.6, w: 1.8, d: 2.2, h: 0.55, color: "#8a6a2c", floor: 1, kind: "bed", face: "+z" },
   ],
 };
 // ---- Tudor: tall half-timber townhouse, 2 storeys, bay window ----
@@ -450,52 +474,35 @@ const tudor: BuildingDef = {
     { x0: -2.2, x1: 0.6, z0: 3, z1: 3.8, floor: 1 }, // bay window overhang
   ],
   props: [
-    { x: -1.6, z: 0.8, w: 1.8, d: 1, h: 0.8, color: "#7a5636" },
-    { x: -2.9, z: 2.4, w: 0.5, d: 0.5, h: 0.45, color: "#6a4a30" },
-    { x: -3.1, z: -1.5, w: 0.6, d: 1.6, h: 1.9, color: "#5f4630" },
-    { x: 2.9, z: -2.6, w: 0.6, d: 0.6, h: 0.8, color: "#7a5636" },
-    { x: -1.6, z: -1.5, w: 2.2, d: 1.8, h: 0.6, color: "#9c3c33", floor: 1 },
-    { x: 2.9, z: -2.6, w: 0.7, d: 0.7, h: 0.8, color: "#5f4630", floor: 1 },
-    { x: -2.2, z: 1.8, w: 1.2, d: 0.7, h: 0.5, color: "#33509c", floor: 1 },
+    { x: -1.6, z: 0.8, w: 1.8, d: 1, h: 0.78, color: "#7a5636", kind: "table" },
+    { x: -1.6, z: 1.65, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "-z" },
+    { x: -1.6, z: -0.05, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "+z" },
+    { x: -3.05, z: -1.5, w: 0.45, d: 1.6, h: 1.9, color: "#5f4630", kind: "bookshelf" },
+    { x: 2.9, z: -2.5, w: 0.55, d: 0.55, h: 0.8, color: "#7a5636", kind: "crate" },
+    { x: -1.6, z: -1.5, w: 2.2, d: 1.6, h: 0.55, color: "#9c3c33", floor: 1, kind: "bed", face: "+x" },
+    { x: 2.9, z: -2.5, w: 0.9, d: 0.55, h: 0.6, color: "#5f4630", floor: 1, kind: "chest" },
+    { x: -2.2, z: 1.8, w: 1.2, d: 0.6, h: 0.55, color: "#33509c", floor: 1, kind: "chest" },
     { x: -0.8, z: 4.2, w: 2.6, d: 1.1, h: 0.28, color: "#9a9a94" },
   ],
 };
 // ---- helpers for the big buildings ----
-const BOOKS = ["#8a2f2f", "#2f4f8a", "#3f7a4a", "#b08a3a", "#5a3a7a", "#7a4a2a"];
 /** bookshelf with coloured book blocks on its face; face = which side the books show on */
 function shelf(x: number, z: number, len: number, alongX: boolean, face: 1 | -1, floor = 0, h = 3.4, color = "#4a2f1c"): PropDef[] {
-  const d = 0.6,
-    out: PropDef[] = [{ x, z, w: alongX ? len : d, d: alongX ? d : len, h, floor, color }];
-  for (let r = 0; r < 3; r++)
-    for (let k = 0; k < 5; k++) {
-      const t = (k - 2) * (len / 5.4);
-      out.push({
-        x: alongX ? x + t : x + face * (d / 2 + 0.02),
-        z: alongX ? z + face * (d / 2 + 0.02) : z + t,
-        w: alongX ? len / 6 : 0.04,
-        d: alongX ? 0.04 : len / 6,
-        h: 0.6,
-        y: 0.45 + r * 1.0,
-        floor,
-        color: BOOKS[(k + r * 2) % 6],
-        solid: false,
-      });
-    }
-  return out;
+  // the renderer fills the shelves with books, so one prop is the whole bookcase
+  const d = 0.6;
+  return [{ x, z, w: alongX ? len : d, d: alongX ? d : len, h, floor, color, kind: "bookshelf", face: `${face > 0 ? "+" : "-"}${alongX ? "z" : "x"}` }];
 }
-const tbl = (x: number, z: number, w: number, d: number, floor = 0, h = 0.9, color = "#7a5636"): PropDef => ({ x, z, w, d, h, floor, color });
+const tbl = (x: number, z: number, w: number, d: number, floor = 0, h = 0.8, color = "#7a5636"): PropDef => ({ x, z, w, d, h, floor, color, kind: "table" });
 const lamp = (x: number, z: number, floor = 0, y = 4.5): PropDef => ({ x, z, w: 1.4, d: 1.4, h: 0.35, y, floor, color: "#ffc860", glow: true, solid: false });
 const rug = (x: number, z: number, w: number, d: number, floor = 0, color = "#8a1f2a"): PropDef => ({ x, z, w, d, h: 0.03, floor, color, solid: false });
 const banner = (x: number, z: number, alongX: boolean, floor = 0, color = "#7a1f2a"): PropDef => ({ x, z, w: alongX ? 1.8 : 0.05, d: alongX ? 0.05 : 1.8, h: 3.4, y: 1.4, floor, color, solid: false });
+// head of the bed at -z
 const bed = (x: number, z: number, floor: number, color: string, big = false): PropDef[] => [
-  { x, z, w: big ? 4 : 2, d: big ? 3 : 2.4, h: 0.7, floor, color },
-  { x, z: z - (big ? 1.2 : 0.9), w: big ? 3.2 : 1.4, d: 0.4, h: 0.2, y: 0.7, floor, color: "#f2ead8", solid: false },
+  { x, z, w: big ? 3.2 : 1.8, d: big ? 2.6 : 2.2, h: 0.6, floor, color, kind: "bed", face: "+z" },
 ];
-const chest = (x: number, z: number, floor = 0): PropDef[] => [
-  { x, z, w: 1.2, d: 0.8, h: 0.7, floor, color: "#6a4a2a" },
-  { x, z, w: 1.24, d: 0.84, h: 0.14, y: 0.7, floor, color: "#e8c24a", glow: true, solid: false },
-];
-const column = (x: number, z: number, floor = 0, h = 5.5): PropDef => ({ x, z, w: 1.1, d: 1.1, h, floor, color: "#9a968c" });
+const chest = (x: number, z: number, floor = 0): PropDef[] => [{ x, z, w: 1.2, d: 0.8, h: 0.8, floor, color: "#6a4a2a", kind: "chest" }];
+// columns stop under the upper floor slab instead of poking through it
+const column = (x: number, z: number, floor = 0, h = FH_C - SLAB_T): PropDef => ({ x, z, w: 1.1, d: 1.1, h, floor, color: "#9a968c", kind: "column" });
 
 // ---- Castle: 2 storeys, great hall + throne room, library, armory, kitchen, barracks, chapel, treasury ----
 const FH_C = 5.5;
@@ -519,8 +526,8 @@ const castle: BuildingDef = {
   thick: 0.7,
   foot: { x0: -24, x1: 24, z0: -10, z1: 10 },
   walls: [
-    { a: [-24, 10], b: [24, 10], open: [{ t: 24, w: 5, h: 4.6, door: true }, cwin(6), cwin(13), cwin(35), cwin(42)] },
-    { a: [24, 10], b: [24, -10], open: [{ t: 5, w: 2.2, h: 3.2, door: true }, cwin(15)] },
+    { a: [-24, 10], b: [24, 10], open: [{ t: 24, w: 5, h: 4.6, door: true, archRise: 1.25 }, cwin(6), cwin(13), cwin(35), cwin(42)] },
+    { a: [24, 10], b: [24, -10], open: [{ t: 5, w: 2.2, h: 3.2, door: true, archRise: 0.58 }, cwin(15)] },
     { a: [24, -10], b: [-24, -10], open: [cwin(6), cwin(14), cwin(24), cwin(34), cwin(42)] },
     { a: [-24, -10], b: [-24, 10], open: [cwin(5), cwin(15)] },
     ...castleInner(0),
@@ -545,19 +552,18 @@ const castle: BuildingDef = {
     ...[-25.2, 25.2].flatMap((x) => [-11.2, 11.2].map((z) => ({ x, z, w: 4.4, d: 4.4, h: 2 * FH_C + 5, color: "#a9a59a", hidden: true }))),
     // ---- ground floor: great hall ----
     rug(0, 3.5, 3, 13),
-    tbl(4.5, 4.5, 9, 1.6),
-    { x: 4.5, z: 2.9, w: 9, d: 0.5, h: 0.5, color: "#6a4a30" },
-    { x: 4.5, z: 6.1, w: 9, d: 0.5, h: 0.5, color: "#6a4a30" },
+    tbl(4.2, 4.5, 8.4, 1.6),
+    { x: 4.2, z: 3.2, w: 8.4, d: 0.5, h: 0.48, color: "#6a4a30", kind: "bench" },
+    { x: 4.2, z: 5.8, w: 8.4, d: 0.5, h: 0.48, color: "#6a4a30", kind: "bench" },
     column(-6.5, 8.5), column(6.5, 8.5), column(6.5, -1),
-    { x: 9.2, z: 2, w: 0.8, d: 3, h: 3.4, color: "#6f6a62" }, // fireplace
-    { x: 9.0, z: 2, w: 0.5, d: 1.6, h: 0.4, y: 0.1, color: "#ff7a20", glow: true, solid: false },
+    { x: 9.2, z: 2, w: 0.8, d: 3, h: 3.4, color: "#6f6a62", kind: "fireplace" },
     { x: -9.2, z: 9, w: 0.8, d: 0.8, h: 2.2, color: "#8a8f98" }, { x: 9.2, z: 9, w: 0.8, d: 0.8, h: 2.2, color: "#8a8f98" },
     lamp(0, 7), lamp(0, 2), lamp(0, -1.2),
-    banner(-6, 9.6, true), banner(6, 9.6, true), banner(0, 9.6, true, 0, "#c9a24a"),
+    banner(-6, 9.6, true), banner(6, 9.6, true), banner(0, 9.6, true, 1, "#c9a24a"),
     // ---- throne room ----
     rug(0, -6.5, 3, 7),
     { x: 0, z: -8, w: 8, d: 3.4, h: 0.45, color: "#6a6a72" },
-    { x: 0, z: -9.1, w: 1.5, d: 1, h: 2.6, y: 0.45, color: "#c9a24a" },
+    { x: 0, z: -9.05, w: 1.5, d: 1, h: 2.6, y: 0.45, color: "#7a1f2a", kind: "throne", face: "+z" },
     { x: 3.5, z: -5.2, w: 0.8, d: 0.8, h: 1.1, color: "#3a3a3e" }, { x: -3.5, z: -5.2, w: 0.8, d: 0.8, h: 1.1, color: "#3a3a3e" },
     { x: 3.5, z: -5.2, w: 0.5, d: 0.5, h: 0.3, y: 1.1, color: "#ff8a2a", glow: true, solid: false },
     { x: -3.5, z: -5.2, w: 0.5, d: 0.5, h: 0.3, y: 1.1, color: "#ff8a2a", glow: true, solid: false },
@@ -566,36 +572,39 @@ const castle: BuildingDef = {
     // ---- library ----
     ...shelf(-20.5, 0.75, 3.5, true, 1), ...shelf(-13, 0.75, 4, true, 1),
     ...shelf(-13.5, 3.6, 5, true, 1), ...shelf(-13.5, 6.2, 5, true, -1),
-    tbl(-19, 5.5, 2.4, 1.2), { x: -19, z: 5.5, w: 0.6, d: 0.6, h: 0.6, y: 0.9, color: "#3a6fa8" },
-    { x: -19, z: 4.3, w: 0.5, d: 0.5, h: 0.5, color: "#6a4a30" }, { x: -19, z: 6.7, w: 0.5, d: 0.5, h: 0.5, color: "#6a4a30" },
+    tbl(-19, 5.5, 2.4, 1.2), { x: -19, z: 5.5, w: 0.6, d: 0.6, h: 0.6, y: 0.8, color: "#3a6fa8" },
+    { x: -19, z: 4.6, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "+z" },
+    { x: -19, z: 6.4, w: 0.45, d: 0.45, h: 0.45, color: "#6a4a30", kind: "chair", face: "-z" },
     rug(-17, 4.5, 4, 3.5, 0, "#2a4a7a"), lamp(-17, 5), lamp(-13.5, 8),
     // ---- armory ----
-    ...[-2.5, -5.5, -8.5].map((z) => ({ x: -23.2, z, w: 0.5, d: 2.4, h: 1.8, color: "#5a3a22" })),
-    ...[-2.5, -5.5, -8.5].map((z) => ({ x: -22.9, z, w: 0.1, d: 1.8, h: 1.4, y: 0.3, color: "#c8ccd4", solid: false })),
+    ...[-2.5, -5.5, -8.4].map((z): PropDef => ({ x: -23.2, z, w: 0.5, d: 2.4, h: 1.8, color: "#5a3a22", kind: "rack" })),
     { x: -18, z: -7, w: 0.8, d: 0.8, h: 2, color: "#8a8f98" }, { x: -14.5, z: -7, w: 0.8, d: 0.8, h: 2, color: "#8a8f98" },
     { x: -18, z: -2.6, w: 0.8, d: 0.8, h: 2, color: "#8a8f98" },
-    tbl(-16, -4.5, 3.4, 1.2), { x: -11.6, z: -8.8, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b" }, { x: -12.9, z: -8.8, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b" },
+    tbl(-16, -4.5, 3.4, 1.2),
+    { x: -11.6, z: -8.8, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b", kind: "barrel" }, { x: -12.9, z: -8.8, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b", kind: "barrel" },
     lamp(-16, -5),
     // ---- kitchen ----
-    { x: 11.6, z: 1.3, w: 1.6, d: 3, h: 1.2, color: "#3a3a3e" }, { x: 11.5, z: 1.3, w: 1.2, d: 2.4, h: 0.12, y: 1.2, color: "#ff7a20", glow: true, solid: false },
+    { x: 11.2, z: 2.6, w: 1.2, d: 2.6, h: 2.4, color: "#3a3a3e", kind: "fireplace", face: "+x" }, // cooking hearth
     tbl(16, 5, 5, 1.4), tbl(16, 2.6, 3, 1, 0, 0.9, "#8a6a4a"),
     ...shelf(13, 0.75, 4, true, 1, 0, 3, "#5a4430"),
-    { x: 12, z: 8.6, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b" }, { x: 13.2, z: 8.6, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b" },
-    { x: 11, z: 6.4, w: 1, d: 1, h: 0.9, color: "#b8a070" }, { x: 12.2, z: 6.9, w: 1, d: 1, h: 0.7, color: "#b8a070" },
+    { x: 12, z: 8.6, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b", kind: "barrel" }, { x: 13.2, z: 8.6, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b", kind: "barrel" },
+    { x: 11, z: 6.4, w: 1, d: 1, h: 0.9, color: "#b8a070", kind: "crate" }, { x: 12.2, z: 6.9, w: 1, d: 1, h: 0.7, color: "#b8a070", kind: "crate" },
     lamp(16, 4, 0, 4.2),
     // ---- barracks ----
-    ...[12.5, 16, 19.5, 23].map((x) => ({ x, z: -8.9, w: 2, d: 1.2, h: 1.9, color: "#6a4a30" })),
-    ...[12.5, 16, 19.5].map((x) => ({ x, z: -3.8, w: 2, d: 1.2, h: 1.9, color: "#6a4a30" })),
+    ...[12.5, 16, 19.5, 22.5].map((x): PropDef => ({ x, z: -8.9, w: 2, d: 1.1, h: 1.9, color: "#33509c", kind: "bunk" })),
+    ...[12.5, 16, 19.5].map((x): PropDef => ({ x, z: -3.8, w: 2, d: 1.1, h: 1.9, color: "#33509c", kind: "bunk" })),
     tbl(17, -6.4, 4, 1.2), lamp(17, -6),
     // ---- first floor: gallery / banquet ----
     rug(0, 3.5, 3, 13, 1, "#2a4a7a"),
-    tbl(4.5, 6.5, 8, 1.8, 1), { x: 4.5, z: 4.9, w: 8, d: 0.5, h: 0.5, floor: 1, color: "#6a4a30" }, { x: 4.5, z: 8.1, w: 8, d: 0.5, h: 0.5, floor: 1, color: "#6a4a30" },
+    tbl(4.5, 6.4, 8, 1.6, 1),
+    { x: 4.5, z: 5.1, w: 8, d: 0.5, h: 0.48, floor: 1, color: "#6a4a30", kind: "bench" },
+    { x: 4.5, z: 7.65, w: 8, d: 0.5, h: 0.48, floor: 1, color: "#6a4a30", kind: "bench" },
     column(6.5, 8.5, 1), column(-6.5, 8.5, 1), lamp(0, 7, 1), lamp(0, 2, 1),
     banner(-6, 9.6, true, 1, "#2a4a7a"), banner(6, 9.6, true, 1, "#2a4a7a"),
     // ---- royal chamber ----
-    ...bed(0, -7.5, 1, "#7a1f2a", true),
+    ...bed(0, -8.2, 1, "#7a1f2a", true),
     { x: -4.2, z: -9.3, w: 0.15, d: 0.15, h: 3, floor: 1, color: "#c9a24a" }, { x: 4.2, z: -9.3, w: 0.15, d: 0.15, h: 3, floor: 1, color: "#c9a24a" },
-    { x: -8.6, z: -6.5, w: 1, d: 2.6, h: 2.6, floor: 1, color: "#4a2f1c" }, { x: 8.6, z: -6.5, w: 1, d: 2.6, h: 2.6, floor: 1, color: "#4a2f1c" },
+    { x: -8.6, z: -6.5, w: 1, d: 2.6, h: 2.6, floor: 1, color: "#4a2f1c", kind: "wardrobe" }, { x: 8.6, z: -6.5, w: 1, d: 2.6, h: 2.6, floor: 1, color: "#4a2f1c", kind: "wardrobe" },
     tbl(6, -4.6, 2.4, 1.2, 1), rug(0, -5, 5, 3, 1, "#c9a24a"), lamp(0, -6, 1),
     // ---- scriptorium ----
     tbl(-16, 6, 2.2, 1.2, 1), tbl(-16, 3.6, 2.2, 1.2, 1), tbl(-12.8, 4.8, 2.2, 1.2, 1),
@@ -603,11 +612,11 @@ const castle: BuildingDef = {
     // ---- chapel ----
     { x: -17, z: -8.7, w: 3.2, d: 1, h: 1.1, floor: 1, color: "#d8d0c0" },
     { x: -17, z: -8.7, w: 0.3, d: 0.3, h: 0.5, y: 1.1, floor: 1, color: "#ffd27a", glow: true, solid: false },
-    ...[-2.2, -4, -5.8].flatMap((z) => [-20.5, -13.5].map((x) => ({ x, z, w: 4.6, d: 0.7, h: 0.9, floor: 1, color: "#6a4a30" }))),
+    ...[-2.2, -4, -5.8].flatMap((z) => [-20.5, -13.5].map((x): PropDef => ({ x, z, w: 4.6, d: 0.7, h: 0.45, floor: 1, color: "#6a4a30", kind: "pew", face: "-z" }))),
     { x: -23.55, z: -5, w: 0.1, d: 3, h: 3, y: 1.2, floor: 1, color: "#d85a7a", glow: true, solid: false },
     // ---- guest chambers ----
-    ...bed(13, 6.5, 1, "#33509c"), ...bed(19.5, 6.5, 1, "#3c8a5a"), tbl(16.2, 2.4, 1.6, 1.6, 1, 0.8),
-    { x: 11.4, z: 3, w: 1, d: 2, h: 2.4, floor: 1, color: "#4a2f1c" },
+    ...bed(13, 6, 1, "#33509c"), ...bed(19.5, 6, 1, "#3c8a5a"), tbl(16.2, 2.4, 1.6, 1.6, 1, 0.8),
+    { x: 11.4, z: 3, w: 1, d: 2, h: 2.4, floor: 1, color: "#4a2f1c", kind: "wardrobe" },
     // ---- treasury ----
     ...[12.5, 15.5, 18.5, 21.5].flatMap((x) => chest(x, -8.6, 1)), ...[13, 17, 21].flatMap((x) => chest(x, -4, 1)),
     { x: 16.5, z: -6.3, w: 0.9, d: 0.9, h: 1.2, floor: 1, color: "#8a8f98" },
@@ -647,22 +656,55 @@ const barn: BuildingDef = {
   props: [
     { x: 3.4, z: 3.5, w: 2.4, d: 0.2, h: 1.2, color: "#8a6440" },
     { x: 3.4, z: 0.9, w: 2.4, d: 1, h: 0.6, color: "#6a4a30" },
-    { x: -2.8, z: -3, w: 1.6, d: 1.2, h: 1, color: "#d6b45a" },
-    { x: -2.8, z: -3, w: 1.4, d: 1.1, h: 1, y: 1, color: "#d6b45a" },
-    { x: 3, z: -4, w: 1.8, d: 1.2, h: 1, color: "#d6b45a" },
-    { x: 0, z: -6.2, w: 3, d: 0.8, h: 0.95, color: "#7a5636" },
-    { x: -3.8, z: -6.2, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b" },
-    { x: 2.2, z: -4.4, w: 1.6, d: 1.2, h: 0.8, floor: 1, color: "#d6b45a" },
-    { x: -2.2, z: -5.6, w: 1.6, d: 1.2, h: 1, floor: 1, color: "#d6b45a" },
-    { x: 3.4, z: -2.4, w: 1.4, d: 1.4, h: 0.7, floor: 1, color: "#d6b45a" },
+    { x: -2.8, z: -3, w: 1.6, d: 1.2, h: 1, color: "#d6b45a", kind: "hay" },
+    { x: -2.8, z: -3, w: 1.4, d: 1.1, h: 1, y: 1, color: "#d6b45a", kind: "hay" },
+    { x: 3, z: -4, w: 1.8, d: 1.2, h: 1, color: "#d6b45a", kind: "hay" },
+    { x: 0, z: -6.2, w: 3, d: 0.8, h: 0.92, color: "#7a5636", kind: "table" },
+    { x: -3.8, z: -6.2, w: 0.9, d: 0.9, h: 1.1, color: "#5a3f2b", kind: "barrel" },
+    { x: 2.2, z: -4.4, w: 1.6, d: 1.2, h: 0.8, floor: 1, color: "#d6b45a", kind: "hay" },
+    { x: -2.2, z: -5.6, w: 1.6, d: 1.2, h: 1, floor: 1, color: "#d6b45a", kind: "hay" },
+    { x: 3.4, z: -2.4, w: 1.4, d: 1.4, h: 0.7, floor: 1, color: "#d6b45a", kind: "hay" },
   ],
 };
-// New public buildings use open archways so expansion does not exhaust the door bitmask.
+// Public interiors retain open passages between rooms.
 const publicBuilding = (source: BuildingDef, id: string, x: number, z: number): BuildingDef => ({
   ...source, id, template: source.id, x, z, yaw: 0,
   walls: source.walls.map((wall) => ({ ...wall, open: wall.open?.map((opening) =>
-    opening.door ? { ...opening, arch: true } : opening) })),
+    wall.inner && opening.door ? { ...opening, arch: true } : opening) })),
 });
+const blackglassLodging: BuildingDef = {
+  id: "blackglass-lodging", style: "cottage", x: 0, z: 0, yaw: 0, floorH: 3, floors: 1,
+  foot: { x0: -5, x1: 5, z0: -4.5, z1: 4.5 },
+  walls: [
+    { a: [-5, 4.5], b: [5, 4.5], open: [win(1.8), door(5, 2), win(8.2)] },
+    { a: [5, 4.5], b: [5, -4.5], open: [win(4.6)] },
+    { a: [5, -4.5], b: [-5, -4.5], open: [win(2.5), win(7.5)] },
+    { a: [-5, -4.5], b: [-5, 4.5], open: [win(4.4)] },
+  ],
+  slabs: [], stairs: [], props: [],
+};
+/** Pushes furniture that clips a wall face back into the room, so nothing sinks into walls (visual and collider). */
+function settleProps(def: BuildingDef): BuildingDef {
+  const th = def.thick ?? THICK, walls = wallBoxes(def).map((w) => w.box);
+  return {
+    ...def,
+    props: def.props.map((p) => {
+      if (p.hidden) return p;
+      let { x, z } = p;
+      for (const wb of walls) {
+        const b = propBox(def, { ...p, x, z }),
+          ox = (b.w + wb.w) / 2 - Math.abs(b.x - wb.x),
+          oz = (b.d + wb.d) / 2 - Math.abs(b.z - wb.z),
+          oy = (b.h + wb.h) / 2 - Math.abs(b.y - wb.y);
+        if (ox <= 0.005 || oz <= 0.005 || oy <= 0.005) continue;
+        // only shallow clips along the wall's thickness axis; deeper overlaps are layout bugs for the audit test
+        if (Math.abs(wb.w - th) < 1e-6 && wb.d > th && ox <= 0.4) x += Math.sign(b.x - wb.x) * (ox + 0.02);
+        else if (Math.abs(wb.d - th) < 1e-6 && wb.w > th && oz <= 0.4) z += Math.sign(b.z - wb.z) * (oz + 0.02);
+      }
+      return x === p.x && z === p.z ? p : { ...p, x, z };
+    }),
+  };
+}
 export const BUILDINGS: BuildingDef[] = [hearth, forge, lodge, manor, tudor, castle, barn,
   publicBuilding(tudor, "bazaar-inn", -139, 32),
   publicBuilding(hearth, "bakery", -86, 32),
@@ -691,7 +733,13 @@ export const BUILDINGS: BuildingDef[] = [hearth, forge, lodge, manor, tudor, cas
   publicBuilding(tudor, "artisan-tailor", -184, 90),
   publicBuilding(lodge, "caravan-inn", -184, 175),
   publicBuilding(lodge, "spring-bathhouse", 112, 202),
-];
+  publicBuilding(forge, "blackglass-forge", 132, 488),
+  ...BLACKGLASS_HOMES.map((home) => ({
+    ...publicBuilding(blackglassLodging, home.id, home.x, home.z),
+    props: BLACKGLASS_BEDS.filter((bed) => bed.homeId === home.id).map((bed): PropDef =>
+      ({ x: bed.x - home.x, z: bed.z - home.z, w: 1.7, d: 2.65, h: 0.55, color: "#8b4539", kind: "bed", face: "+z" })),
+  })),
+].map(settleProps);
 
 
 // ---- interactive doors: collider closed, swing open with a key press ----
@@ -703,6 +751,8 @@ export interface DoorDef {
   y0: number; // floor level
   w: number;
   h: number;
+  archRise?: number;
+  exterior: boolean;
   local: { x: number; z: number; alongX: boolean; sign: number; base: number };
   swing: number; // leaf rotation (radians) when open
 }
@@ -721,12 +771,32 @@ export const DOORS: DoorDef[] = BUILDINGS.flatMap((def) =>
         const lx = alongX ? wl.a[0] + sign * o.t : wl.a[0],
           lz = alongX ? wl.a[1] : wl.a[1] + sign * o.t,
           w = toWorld(def, { x: lx, y: 0, z: lz, w: 0, h: 0, d: 0 });
-        return { building: def.id, x: w.x, z: w.z, y0: base, w: o.w, h: o.h ?? DOOR_H, local: { x: lx, z: lz, alongX, sign, base }, swing, index: 0 };
+        return { building: def.id, x: w.x, z: w.z, y0: base, w: o.w, h: o.h ?? DOOR_H, archRise: o.archRise, exterior: !wl.inner, local: { x: lx, z: lz, alongX, sign, base }, swing, index: 0 };
       });
   }),
 )
-  .slice(0, 31) // door state travels as a 31-bit mask
   .map((d, index) => ({ ...d, index }));
+
+export const DOORS_PER_WORD = 31;
+export const DOOR_WORD_COUNT = Math.ceil(DOORS.length / DOORS_PER_WORD);
+export type DoorState = number | readonly number[];
+export function doorWord(state: DoorState, word: number) {
+  return typeof state === "number" ? (word === 0 ? state : 0) : state[word] ?? 0;
+}
+export function doorIsOpen(state: DoorState, index: number) {
+  return !!(doorWord(state, Math.floor(index / DOORS_PER_WORD)) & (1 << (index % DOORS_PER_WORD)));
+}
+export function withDoorOpen(state: DoorState, index: number, open: boolean): DoorState {
+  const word = Math.floor(index / DOORS_PER_WORD), bit = 1 << (index % DOORS_PER_WORD);
+  const current = doorWord(state, word), next = open ? current | bit : current & ~bit;
+  if (current === next) return state;
+  if (word === 0 && typeof state === "number") return next;
+  const words = typeof state === "number" ? [state] : [...state];
+  while (words.length <= word) words.push(0);
+  words[word] = next;
+  while (words.length > 1 && words[words.length - 1] === 0) words.pop();
+  return words.length === 1 ? words[0] : words;
+}
 export const DOOR_COLLIDERS = DOORS.map((d) => {
   const w = toWorld(BUILDINGS.find((b) => b.id === d.building)!, {
     x: d.local.x,

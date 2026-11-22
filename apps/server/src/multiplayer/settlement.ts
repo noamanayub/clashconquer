@@ -87,7 +87,7 @@ export class Settlement {
     if (resting || injured) {
       const homeReached = Math.hypot(pos.x - home.x, pos.z - home.z) < 0.6;
       return {
-        activity: !homeReached ? "Returning to rest" : resting ? "Sleeping" : "Treating wounds",
+        activity: !homeReached ? "Returning to rest" : resting ? "Taking a break" : "Treating wounds",
         goal: home, sleeping: resting && homeReached, healing: homeReached,
       };
     }

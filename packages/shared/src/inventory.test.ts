@@ -36,7 +36,13 @@ import {
 
 test("item catalog defines all phase 3+ items with bounded stack limits and stats", () => {
   assert.deepEqual([...ITEM_IDS].sort(), [
-    ...ARTISAN_GEAR_IDS, "wheat", "corn", "cabbage", "pumpkin",
+    ...ARTISAN_GEAR_IDS,
+    "blackglass_bread",
+    "blackglass_stew",
+    "wheat",
+    "corn",
+    "cabbage",
+    "pumpkin",
     "wood",
     "stone",
     "iron",

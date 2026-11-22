@@ -1,4 +1,4 @@
-import { HUB_ROADS, HUB_CROSSROADS, biomeGlsl } from "@clash/shared";
+import { BLACKGLASS_STREETS, HUB_ROADS, HUB_CROSSROADS, biomeGlsl } from "@clash/shared";
 import {
   CanvasTexture,
   DoubleSide,
@@ -485,10 +485,12 @@ export function groundMaterial(fire: [number, number], detailed = true) {
   const roads = [
     ...HUB_ROADS.map((x) => `roadDistance = min(roadDistance, abs(gp.x - ${x.toFixed(1)}));`),
     ...HUB_CROSSROADS.map((z) => `roadDistance = min(roadDistance, abs(gp.y - ${z.toFixed(1)}));`),
+    ...BLACKGLASS_STREETS.map(([x1, z1, x2, z2]) =>
+      `roadDistance = min(roadDistance, distance(gp, clamp(gp, vec2(${x1}.0, ${z1}.0), vec2(${x2}.0, ${z2}.0))));`),
   ].join("\n");
   m.onBeforeCompile = (s) => {
     for (const name of ["dirt", "sand", "snow", "forest", "rock"] as const)
-      if (detailed || name === "dirt") s.uniforms[`t${name[0].toUpperCase()}${name.slice(1)}`] = { value: getTexture(name) };
+      if (detailed || name === "dirt" || name === "sand") s.uniforms[`t${name[0].toUpperCase()}${name.slice(1)}`] = { value: getTexture(name) };
     // 4 normal maps keep the ground under the 16-sampler limit (forest/rock borrow the dirt normal)
     for (const name of ["grass", "dirt", "sand", "snow"] as const)
       if (detailed) s.uniforms[`n${name[0].toUpperCase()}${name.slice(1)}`] = { value: getNormal(name) };
@@ -507,12 +509,29 @@ export function groundMaterial(fire: [number, number], detailed = true) {
         float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
-        float gfbm(vec2 p){ return 0.55*gn(p) + 0.3*gn(p*2.1+3.7) + 0.15*gn(p*4.3+9.1); }`,
+        float gfbm(vec2 p){ return 0.55*gn(p) + 0.3*gn(p*2.1+3.7) + 0.15*gn(p*4.3+9.1); }
+        vec2 sandUV(vec2 p) {
+          return p / 2.9 + vec2(sin(p.y * 0.29), cos(p.x * 0.21)) * 0.11;
+        }
+        float sandRipple(vec2 p) {
+          return dot(p, vec2(4.7, 15.3)) + 1.4 * sin(p.x * 0.73 + p.y * 0.34)
+            + 1.05 * sin(p.x * 0.36 - p.y * 0.62) + 0.36 * sin(p.x * 1.8 + p.y * 0.54);
+        }
+        float sandRippleStrength(vec2 p, float detail) {
+          float exposure = 0.5 + 0.28 * sin(dot(p, vec2(0.43, 0.19))) + 0.22 * cos(dot(p, vec2(-0.24, 0.58)));
+          return detail * mix(0.28, 1.0, smoothstep(0.16, 0.76, exposure));
+        }
+        vec3 shadeSand(vec3 photo, float drift, float phase, float rippleStrength) {
+          vec3 tone = mix(vec3(0.82, 0.77, 0.70), vec3(1.12, 1.08, 1.01), drift);
+          float ripple = sin(phase) + 0.22 * sin(2.0 * phase + 0.5);
+          return photo * tone * (1.0 + 0.063 * ripple * rippleStrength);
+        }`,
       )
       .replace(
         "#include <map_fragment>",
         detailed ? `vec2 gp = vWP.xz;
         vec4 bw = biomeWeights(gp);
+        float sandDetail = 1.0 - smoothstep(0.043, 0.18, length(fwidth(gp)));
         float meadowW = max(0.0, 1.0 - bw.x - bw.y - bw.z - bw.w);
         float macroDrift = gfbm(gp * 0.045);
         float edge = (gfbm(gp * 0.36 + 17.0) - 0.5) * 1.8;
@@ -534,9 +553,15 @@ export function groundMaterial(fire: [number, number], detailed = true) {
           vec3 snow = mix(texture2D(tSnow, gp / 4.0).rgb, rock * 1.12, smoothstep(0.7, 0.8, patchy) * 0.7);
           wild += snow * bw.x;
         }
-        if (bw.y > 0.002) {
-          vec3 sand = texture2D(tSand, gp / 4.0).rgb * mix(0.94, 1.06, macroDrift);
-          wild += sand * bw.y;
+        vec3 sandNormal = vec3(0.5, 0.5, 1.0);
+        if (bw.y > 0.002 && worn < 0.998) {
+          vec2 uv = sandUV(gp);
+          float phase = sandRipple(gp);
+          float strength = sandRippleStrength(gp, sandDetail);
+          vec3 sand = mix(texture2D(tSand, uv).rgb, texture2D(tSand, vec2(gp.y, -gp.x) / 10.7).rgb, 0.23);
+          wild += shadeSand(sand, macroDrift, phase, strength) * bw.y;
+          sandNormal = texture2D(nSand, uv).xyz;
+          sandNormal.xy -= vec2(0.031, 0.094) * (cos(phase) + 0.32 * cos(2.0 * phase + 0.5)) * strength;
         }
         if (bw.z > 0.002) {
           vec3 forest = mix(texture2D(tForest, gp / 3.4).rgb, grass, smoothstep(0.62, 0.75, patchy) * 0.8);
@@ -556,11 +581,12 @@ export function groundMaterial(fire: [number, number], detailed = true) {
         float grassNormW = (1.0 - bw.x - bw.y) * (1.0 - worn);
         if (grassNormW > 0.002) tnRaw += texture2D(nGrass, gp / 3.1).xyz * grassNormW;
         if (bw.x * (1.0 - worn) > 0.002) tnRaw += texture2D(nSnow, gp / 4.0).xyz * (bw.x * (1.0 - worn));
-        if (bw.y * (1.0 - worn) > 0.002) tnRaw += texture2D(nSand, gp / 4.0).xyz * (bw.y * (1.0 - worn));
+        tnRaw += sandNormal * (bw.y * (1.0 - worn));
         if (worn > 0.002) tnRaw += texture2D(nDirt, gp / 2.6).xyz * worn;
         vec3 tn = tnRaw * 2.0 - 1.0;
         groundN = normalize(vec3(tn.x * 0.95, max(0.2, tn.z), -tn.y * 0.95));` :
         `vec2 gp = vWP.xz;
+        float sandDetail = 1.0 - smoothstep(0.043, 0.18, length(fwidth(gp)));
         float roadDistance = 1000.0;
         ${roads}
         float worn = 1.0 - smoothstep(2.2, 3.8, min(roadDistance, length(gp - uFire)));
@@ -568,13 +594,15 @@ export function groundMaterial(fire: [number, number], detailed = true) {
         vec3 grass = texture2D(map, gp / 3.1).rgb * mix(vec3(0.86, 0.96, 0.76), vec3(1.06, 1.02, 0.84), macro);
         vec4 bw = biomeWeights(gp);
         vec3 wild = grass * (1.0 - bw.x - bw.y - bw.z - bw.w) + vec3(0.68, 0.74, 0.76) * bw.x
-          + vec3(0.57, 0.36, 0.16) * bw.y + grass * 0.65 * bw.z + grass * vec3(1.1, 0.88, 0.62) * bw.w;
+          + grass * 0.65 * bw.z + grass * vec3(1.1, 0.88, 0.62) * bw.w;
+        if (bw.y > 0.002 && worn < 0.998)
+          wild += shadeSand(texture2D(tSand, sandUV(gp)).rgb, macro, sandRipple(gp), sandRippleStrength(gp, sandDetail)) * bw.y;
         diffuseColor.rgb *= mix(wild, texture2D(tDirt, gp / 2.6).rgb * vec3(0.6, 0.53, 0.46), worn);`,
       );
     if (detailed) s.fragmentShader = s.fragmentShader
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(groundN, 0.0)).xyz);");
   };
-  m.customProgramCacheKey = () => detailed ? "ground-biomes-v2" : "ground-biomes-low";
+  m.customProgramCacheKey = () => detailed ? "ground-biomes-v3" : "ground-biomes-low-v3";
   return m;
 }
 export const foliageWindTime = { value: 0 };

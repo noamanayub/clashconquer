@@ -57,6 +57,22 @@ function stepFrames(
   return cur;
 }
 
+test("an equipped arena shield takes priority over movement and attacks while held", () => {
+  const state = makeDuel();
+  state.fighters[0].equipment = { ...EMPTY_PUBLIC_EQUIPMENT, offhand: "fire_shield" };
+  const input = { ...NEUTRAL_ARENA_INPUT, block: true, horizontalAxis: -1, jump: true, dodge: true, punch: true };
+  const guarding = stepFrames(state, 10, input);
+  assert.equal(guarding.fighters[0].blocking, true);
+  assert.equal(guarding.fighters[0].moveId, "none");
+  assert.equal(guarding.fighters[0].grounded, true);
+  assert.equal(guarding.fighters[0].x, state.fighters[0].x);
+
+  const released = stepFrames(guarding, 1, { ...input, block: false });
+  assert.equal(released.fighters[0].blocking, false);
+  assert.equal(released.fighters[0].moveId, "none");
+  assert.ok(released.fighters[0].x < guarding.fighters[0].x);
+});
+
 test("punch and kick follow exact startup/active/recovery frames and deduplicate active-frame hits", () => {
   let state = makeDuel();
   // Frame 1: press punch

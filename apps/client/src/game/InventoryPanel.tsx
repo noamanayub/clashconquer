@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightLeft,
   Backpack,
+  CookingPot,
   Eraser,
   FlaskConical,
   Hammer,
@@ -12,6 +13,7 @@ import {
   Swords,
   Unlock,
   Wind,
+  Wheat,
 } from "lucide-react";
 import {
   CRAFTING_CELL_COUNT,
@@ -77,6 +79,10 @@ export function ItemArtwork({ id }: { id: ItemId }) {
     </svg>;
   }
   switch (id) {
+    case "blackglass_bread":
+      return <Wheat size={26} color="#e1b775" aria-hidden="true" />;
+    case "blackglass_stew":
+      return <CookingPot size={26} color="#d98a55" aria-hidden="true" />;
     case "wheat":
       return <svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
         <path d="M10 30L17 18M18 31V11M25 30L22 17" stroke="#a9a455" strokeWidth="1.8" strokeLinecap="round" />

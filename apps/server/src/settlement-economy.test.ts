@@ -2,10 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { BUILD_PROJECTS, CROP_GROW_MS, CROP_PLOTS, NPC_ROSTER, SHADOW_ALLOWANCE, WORLD_SHOPS, WORLD_SHOP_BY_ID } from "@clash/shared";
+import { BUILD_PROJECTS, CROP_GROW_MS, CROP_PLOTS, MAP_COLLIDERS, NPC_ROSTER, SHADOW_ALLOWANCE, WORLD_SHOPS, WORLD_SHOP_BY_ID, civicLineOfSight, shopAttendantPosition } from "@clash/shared";
 import { PrismaClient } from "../generated/prisma/client.js";
 import { InventoryService, type StockChange, type StockRow } from "./multiplayer/inventory.js";
 import { SettlementEconomy } from "./multiplayer/settlement-economy.js";
+import { farmWaypoint } from "./multiplayer/farm-path.js";
 
 test("growing fields share one harvest and NPC work delivers goods and constructs a building", async () => {
   const stock = new Map<string, StockRow>();
@@ -34,8 +35,10 @@ test("growing fields share one harvest and NPC work delivers goods and construct
   sim.work(farmer, plot, now, 1, canBuild);
   sim.work(farmer, plot, now + 2200, 1, canBuild);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(sim.crops(plot, now + 2200).find((field) => field.id === plot.id)?.stage, 0);
-  assert.equal(sim.crops(plot, now + 2200 + CROP_GROW_MS).find((field) => field.id === plot.id)?.stage, 3);
+  const plotView = (time: number) => sim.crops(plot, time).find((field) => field.id === plot.id)!;
+  assert.equal(plotView(now + 2200).stage, 0);
+  assert.equal(plotView(now + 2200).care, "seed");
+  assert.equal(sim.reserveCrop(plot, now + CROP_GROW_MS), null);
   const delivery = { x: stall.x + 1.15, z: stall.z + 0.35 };
   sim.work(farmer, delivery, now + 2400, 1, canBuild);
   sim.work(farmer, delivery, now + 3600, 1, canBuild);
@@ -57,10 +60,49 @@ test("growing fields share one harvest and NPC work delivers goods and construct
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(sim.market(vendor)[vendor.id].wheat, 4);
   assert.equal(stock.get("farm-tomas/wheat")?.quantity, 16);
+  assert.equal(sim.work(farmer, plot, now + 13_000, 1, canBuild)?.activity, "Sowing wheat");
+  sim.work(farmer, plot, now + 15_200, 1, canBuild);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(plotView(now + 15_200).care, "water");
+  assert.equal(sim.work(farmer, plot, now + 15_300, 1, canBuild)?.activity, "Watering wheat");
+  sim.work(farmer, plot, now + 17_500, 1, canBuild);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const watered = plotView(now + 17_500);
+  assert.equal(watered.care, undefined);
+  assert.equal(watered.stage, 1);
+  assert.equal(sim.careForCrop(plot, "water", now + 18_000), false);
+  assert.equal(plotView(watered.readyAt - 1).stage, 2);
+  assert.equal(plotView(watered.readyAt).stage, 3);
   const loaded = new SettlementEconomy(inventory, 1);
   loaded.load(sim.save());
   assert.deepEqual(loaded.construction(), sim.construction());
-  assert.deepEqual(loaded.crops(plot, now + 10_000), sim.crops(plot, now + 10_000));
+  assert.deepEqual(loaded.crops(plot, now + 18_000), sim.crops(plot, now + 18_000));
+});
+
+test("field workers can route between their fenced plots and shop deliveries", () => {
+  for (const [area, farmerId, shopId] of [
+    ["west", "farm-adela", "farm-tomas"], ["east", "farm-leif", "farm-tomas"], ["village", "farm-wren", "farmer-ada"],
+  ]) {
+    const farmer = NPC_ROSTER.find((resident) => resident.id === farmerId)!;
+    const shop = WORLD_SHOP_BY_ID.get(shopId)!;
+    const points = [farmer, { x: shop.x + 1.15, z: shop.z + 0.35, id: shop.id }, ...CROP_PLOTS.filter((plot) => plot.area === area)];
+    for (const from of points) for (const goal of points) {
+      let waypoint = from as { x: number; z: number };
+      for (let step = 0; step < 8 && waypoint !== goal; step++) {
+        const next = farmWaypoint(waypoint, goal, MAP_COLLIDERS);
+        assert.ok(civicLineOfSight(waypoint, next, MAP_COLLIDERS), `${from.id} to ${goal.id}`);
+        waypoint = next;
+      }
+      assert.equal(waypoint, goal);
+    }
+  }
+  for (const shop of WORLD_SHOPS) {
+    const attendant = NPC_ROSTER.find((resident) => resident.id === shop.id);
+    const station = shopAttendantPosition(shop);
+    assert.ok(attendant && attendant.x === station.x && attendant.z === station.z, shop.name);
+    assert.ok(civicLineOfSight(station, station, MAP_COLLIDERS), shop.name);
+    assert.ok(civicLineOfSight(shop, shop, MAP_COLLIDERS), shop.name);
+  }
 });
 
 test("Shadow orders atomically update wallet, bag and stock and replay once", { skip: !process.env.DATABASE_URL }, async () => {
@@ -89,6 +131,22 @@ test("Shadow orders atomically update wallet, bag and stock and replay once", { 
     assert.equal(sold.snapshot.shadow, SHADOW_ALLOWANCE - 2);
     assert.equal(sold.snapshot.items.some((item) => item.definitionId === "wheat"), false);
     assert.equal(sold.stock?.quantity, 16);
+
+    const gift = {
+      ...buy, npcId: "outlaw-bakery", item: "blackglass_bread" as const, reward: "blackglass_bread" as const,
+      requestId: randomUUID(), expectedRevision: sold.snapshot.revision, market: { shard, buy: true, price: 0 },
+      claimId: "blackglass-gift:outlaw-bakery:1",
+    };
+    const gifted = await inventory.civicExchange(gift);
+    assert.equal(gifted.snapshot.shadow, sold.snapshot.shadow);
+    assert.equal(gifted.snapshot.items.find((item) => item.definitionId === "blackglass_bread")?.quantity, 1);
+    assert.equal(gifted.stock?.quantity, 17);
+    const duplicate = await inventory.civicExchange({
+      ...gift, requestId: randomUUID(), expectedRevision: gifted.snapshot.revision,
+    });
+    assert.equal(duplicate.replayed, true);
+    assert.equal(duplicate.snapshot.revision, gifted.snapshot.revision);
+    assert.equal((await inventory.openMarket(shard)).find((entry) => entry.shopId === gift.npcId && entry.itemId === gift.item)?.quantity, 17);
   } finally {
     await prisma.marketStock.deleteMany({ where: { shard } });
     if (userId) await prisma.user.delete({ where: { id: userId } });

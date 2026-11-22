@@ -43,7 +43,7 @@ export function grayTexture(w: number, h: number, fn: (x: number, y: number) => 
   });
 }
 
-const N = 64;
+const N = 128;
 type Field = Float32Array;
 const field = (fn: (x: number, y: number) => number) => {
   const f = new Float32Array(N * N);
@@ -111,13 +111,13 @@ const getField = (k: Surface) => {
 };
 // [albedo low, albedo high, normal strength]
 const LOOK: Record<Surface, [number, number, number]> = {
-  wool: [0.78, 1, 2.2],
-  twill: [0.62, 1, 2.4],
-  linen: [0.84, 1, 1.8],
-  leather: [0.86, 1, 1.7],
-  skin: [0.95, 1, 1.1],
+  wool: [0.72, 1, 2.8],
+  twill: [0.58, 1, 2.9],
+  linen: [0.8, 1, 2.3],
+  leather: [0.82, 1, 2.1],
+  skin: [0.9, 1, 1.35],
   rubber: [0.9, 1, 1.2],
-  metal: [0.7, 1, 0.8],
+  metal: [0.7, 1, 0.9],
   wrap: [0.45, 1, 4],
 };
 

@@ -285,6 +285,48 @@ const buckleOn = (f: Frame, across: number, along: number, bar = 0.004, lift = 0
   ...[-1, 1].map((s) => mount(new BoxGeometry(across, bar, bar * 1.25), shift(f, 0, (s * along) / 2), lift)),
   mount(new BoxGeometry(bar * 0.75, along, bar), f, lift + bar * 0.5),
 ];
+
+function clothedArm(side: number, bone: number) {
+  const arm = bracer(side, bone), armAt = loftSurface(BRACER, arm);
+  const outer = side > 0 ? 0 : PI, turn = side > 0 ? 1 : -1;
+  const bands = [[1.094, 1.082], [0.92, 0.906]].map(([top, bottom]) =>
+    loft(band(BRACER, top, bottom, 0.0016), { ...arm, shade: () => 1.12 }));
+  const fittings: BufferGeometry[] = [];
+  for (const y of [1.04, 0.955]) {
+    bands.push(loft(band(BRACER, y + 0.007, y - 0.007, 0.002), { ...arm, shade: () => 0.82 }));
+    fittings.push(...buckleOn(frameAt(armAt, y, outer + turn * 0.75, 0.002), 0.017, 0.015, 0.003, 0.003));
+  }
+  for (const y of [1.018, 0.997, 0.976]) {
+    fittings.push(G(new SphereGeometry(0.0036, 8, 6), armAt(y, outer + turn * 0.1, 0.0015)));
+  }
+  return {
+    sleeve: loft(SLEEVE, sleeve(side, bone)),
+    leather: loft(BRACER, arm),
+    bands,
+    fittings: fittings.map((geometry) => skinBy(geometry, armSkin(bone))),
+  };
+}
+
+const viewSleeves = new Map<number, ReturnType<typeof wristSleeve>>();
+function wristSleeve(side: -1 | 1) {
+  const arm = clothedArm(side, side < 0 ? 3 : 6);
+  const fromWrist = (geometry: BufferGeometry) => geometry.translate(-side * SHOULDER_X, -0.87, 0);
+  return {
+    sleeve: fromWrist(arm.sleeve),
+    leather: fromWrist(arm.leather),
+    bands: fromWrist(merged(arm.bands)),
+    fittings: fromWrist(merged(arm.fittings)),
+  };
+}
+
+export function firstPersonSleeve(side: -1 | 1) {
+  const cached = viewSleeves.get(side);
+  if (cached) return cached;
+  const geometry = wristSleeve(side);
+  viewSleeves.set(side, geometry);
+  return geometry;
+}
+
 /** a belt pouch: a soft box with a flap and a button */
 function pouch(f: Frame, w: number, h: number, d: number) {
   return {
@@ -449,18 +491,13 @@ export function body() {
   metal.push(...armour.rivets.map((g) => skinBy(g, armSkin(3))));
   const legs: BufferGeometry[] = [loft(PELVIS, pelvis)];
   for (const [side, armBone, legBone] of LIMBS) {
-    const arm = bracer(side, armBone), armAt = loftSurface(BRACER, arm), onArm = (g: BufferGeometry) => skinBy(g, armSkin(armBone)),
-      outer = side > 0 ? 0 : PI, turn = side > 0 ? 1 : -1;
-    linen.push(loft(SLEEVE, sleeve(side, armBone)));
-    leather.push(loft(BRACER, arm));
-    // rolled edges, and two straps buckled on the outside of the forearm
-    for (const [y0, y1] of [[1.094, 1.082], [0.92, 0.906]]) straps.push(loft(band(BRACER, y0, y1, 0.0016), { ...arm, shade: () => 1.12 }));
-    for (const y of [1.04, 0.955]) {
-      straps.push(loft(band(BRACER, y + 0.007, y - 0.007, 0.002), { ...arm, shade: () => 0.82 }));
-      metal.push(...buckleOn(frameAt(armAt, y, outer + turn * 0.75, 0.002), 0.017, 0.015, 0.003, 0.003).map(onArm));
-    }
-    for (const y of [1.018, 0.997, 0.976]) metal.push(onArm(G(new SphereGeometry(0.0036, 8, 6), armAt(y, outer + turn * 0.1, 0.0015))));
+    const arm = clothedArm(side, armBone);
+    linen.push(arm.sleeve);
+    leather.push(arm.leather);
+    straps.push(...arm.bands);
+    metal.push(...arm.fittings);
 
+    const outer = side > 0 ? 0 : PI, turn = side > 0 ? 1 : -1;
     const shaft = bootShaft(side, legBone), shaftAt = loftSurface(BOOT, shaft), onLeg = (g: BufferGeometry) => skinBy(g, legSkin(legBone));
     legs.push(loft(LEG, trouserLeg(side, legBone)));
     boots.push(loft(BOOT, shaft));

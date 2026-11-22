@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, RigidBody } from "@react-three/rapier";
-import { CanvasTexture, Group, MeshStandardMaterial, SRGBColorSpace } from "three";
+import { Group, MeshStandardMaterial } from "three";
 import { JAIL_BEDS, JAIL_BOXES, JAIL_CELLS, JAIL_CHAMBER_BOUNDS, JAIL_CHESTS, JAIL_DOORS, JAIL_ESCAPE, type JailDoorDef } from "@clash/shared";
 import { worldMaterial } from "./materials";
+import { SignPanel } from "./DistrictSign";
 import { prisonGateGeometry, prisonGeometry, type PrisonMaterial } from "./jail-geometry";
 
 function usePrisonMaterials() {
@@ -44,29 +45,12 @@ function Sign({
   width?: number;
   rotation?: [number, number, number];
 }) {
-  const texture = useMemo(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 512;
-    canvas.height = 96;
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#3a2d20";
-    ctx.fillRect(0, 0, 512, 96);
-    ctx.strokeStyle = "#95876a";
-    ctx.strokeRect(5, 5, 502, 86);
-    ctx.fillStyle = "#e3d7b7";
-    ctx.font = "500 29px Georgia";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(text, 256, 48);
-    const result = new CanvasTexture(canvas);
-    result.colorSpace = SRGBColorSpace;
-    return result;
-  }, [text]);
-  useEffect(() => () => texture.dispose(), [texture]);
+  const dimensions = useMemo(() => ({
+    width, height: width * 96 / 512, depth: 0.075, frame: Math.min(0.05, width * 0.034), frameDepth: 0.1,
+  }), [width]);
   return (
     <group position={position} rotation={rotation}>
-      <mesh><boxGeometry args={[width + 0.1, width * 96 / 512 + 0.1, 0.09]} /><meshStandardMaterial color="#493721" /></mesh>
-      <mesh position={[0, 0, 0.051]}><planeGeometry args={[width, width * 96 / 512]} /><meshBasicMaterial map={texture} /></mesh>
+      <SignPanel name={text} dimensions={dimensions} compact />
     </group>
   );
 }

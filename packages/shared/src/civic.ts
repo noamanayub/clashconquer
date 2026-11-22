@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ITEM_IDS, type ItemId } from "./inventory.ts";
 import type { ArenaActivity, ChampionsArenaState, SettlementState } from "./living-world.ts";
 import { OUTLAW_CROSSING, WORLD_HALF } from "./hub.ts";
-import { OUTLAWS, WORLD_SHOPS, type ConstructionView, type CropView, type MarketView } from "./settlement-trade.ts";
+import { OUTLAWS, WORK_SOURCES, WORLD_SHOPS, shopAttendantPosition, stallAttendants, type ConstructionView, type CropView, type MarketView } from "./settlement-trade.ts";
 
 export const CIVIC_HOLD_MS = 1800;
 export const ATTACK_CANCEL_WINDOW_MS = 10_000;
@@ -44,14 +44,19 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("teacher-elara", "Elara Quill", "teacher", 5, 25),
   npc("watch-rowan", "Captain Rowan", "warrior", -3, 12),
   npc("watch-lyra", "Warden Lyra", "magician", 4, 8),
-  npc("market-mira", "Mira Goldleaf", "merchant", -110, 38),
+  npc("market-mira", "Mira Goldleaf", "merchant", -110, 42),
   npc("craft-doran", "Doran Emberforge", "smith", -182, 71),
   npc("academy-iris", "Professor Iris", "teacher", 114, -100),
   npc("academy-sol", "Sentinel Sol", "magician", 110, -94),
   npc("farm-tomas", "Tomas Reed", "farmer", 106, 70),
-  npc("farm-adela", "Adela Barley", "farmer", 103, 96),
+  npc("farm-adela", "Adela Barley", "farmer", 88, 83),
+  npc("farm-leif", "Leif Furrow", "farmer", 136, 83),
+  npc("farm-wren", "Wren Fielding", "farmer", 41, 6),
   npc("wood-iona", "Iona Barkwell", "woodcutter", -109, 58),
   npc("quarry-nell", "Nell Slatehand", "stonebreaker", -107, 255),
+  npc("timber-hale", "Hale Alder", "woodcutter", WORK_SOURCES.wood.x, WORK_SOURCES.wood.z),
+  npc("quarry-gwen", "Gwen Chalk", "stonebreaker", WORK_SOURCES.stone.x, WORK_SOURCES.stone.z),
+  npc("mine-marek", "Marek Flint", "miner", WORK_SOURCES.iron.x, WORK_SOURCES.iron.z),
   npc("builder-mara", "Mara Wainwright", "builder", 124, 110),
   npc("builder-gareth", "Gareth Beam", "builder", -96, 265),
   npc("builder-elsa", "Elsa Corbel", "builder", -96, -84),
@@ -59,8 +64,13 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("watch-crossing-west", "Watchman Dain", "warrior", OUTLAW_CROSSING.x - 4, OUTLAW_CROSSING.z - 2),
   ...WORLD_SHOPS.filter((shop) => shop.outlaw).map((shop) => npc(shop.id, ({
     "outlaw-produce": "Iris Crowfoot", "outlaw-stone": "Merrin Flint", "outlaw-forge": "Bram Redsteel",
-    "outlaw-healer": "Vessa Nightglass", "outlaw-trader": "Sable Locke",
-  })[shop.id] ?? "Blackglass Trader", "merchant", shop.x, shop.z)),
+    "outlaw-healer": "Vessa Nightglass", "outlaw-trader": "Sable Locke", "outlaw-bakery": "Elsin Crow",
+    "outlaw-stew": "Mara Cinder", "outlaw-armourer": "Petra Rivet", "outlaw-inn": "Nell Lamplight",
+  })[shop.id] ?? "Blackglass Trader", shop.id === "outlaw-forge" ? "smith" : "merchant", shop.x, shop.z)),
+  ...WORLD_SHOPS.filter((shop) => shop.stall).map((shop) => {
+    const { x, z } = shopAttendantPosition(shop);
+    return npc(shop.id, stallAttendants.get(shop.id)!, "merchant", x, z);
+  }),
   npc("farm-petra", "Petra Oakshield", "warrior", 114, 65),
   npc("mine-flint", "Flint Deepstone", "miner", 182, -164),
   npc("shrine-sage", "Sage Willow", "healer", 182, -84),
@@ -93,7 +103,10 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("prison-maeve", "Maeve Nightshade", "criminal", 24, -2, "jail"),
   npc("prison-sable", "Sable Ink", "criminal", 60, 10, "jail"),
   npc("prison-tarn", "Tarn Watch", "criminal", 0, -24, "jail"),
-  ...OUTLAWS.map((outlaw) => ({ ...npc(outlaw.id, outlaw.name, "criminal", outlaw.x, outlaw.z), title: `${outlaw.gang} · Wanted outlaw`, hp: 112 })),
+  ...OUTLAWS.map((outlaw) => ({
+    ...npc(outlaw.id, outlaw.name, "criminal", outlaw.x, outlaw.z), title: `${outlaw.gang} · Wanted outlaw`, hp: 112,
+    request: { item: "stone" as const, quantity: 2, reason: "Repair hideout supplies", reward: "healing_potion" as const, rewardQuantity: 1 },
+  })),
   // Prison Watch Guards (2+ guards in Courtyard, West Armory, North Corridor; 0 guards in Cell Block A & East Warden Archive)
   npc("jail-guard-courtyard-1", "Guard Vance", "jail_guard", -10, 36, "jail"),
   npc("jail-guard-courtyard-2", "Guard Marcus", "jail_guard", 10, 36, "jail"),
@@ -125,7 +138,7 @@ export const JAIL_KEY_STYLES = {
   treasure_key: { mark: "T", color: "#78d5c4", opens: "Locked treasure chests", doorId: "" },
 } as const;
 /** Keys that only work inside the prison; they are confiscated on escape. */
-export const PRISON_KEY_IDS = (Object.keys(JAIL_KEY_STYLES) as (keyof typeof JAIL_KEY_STYLES)[]).filter((id) => id !== "treasure_key");
+export const PRISON_KEY_IDS: readonly ItemId[] = (Object.keys(JAIL_KEY_STYLES) as (keyof typeof JAIL_KEY_STYLES)[]).filter((id) => id !== "treasure_key");
 export interface PrisonTradeOffer { item: ItemId; quantity: number; reward: ItemId; rewardQuantity: number; reason: string }
 const PRISON_NPC_TRADES: Record<string, { item: ItemId; quantity: number; reward: ItemId; rewardQuantity: number; reason: string }> = {
   "prison-tess": { item: "wood", quantity: 2, reward: "key_cell", rewardQuantity: 1, reason: "Trade Heartwood Timber for the Cell Block A Key." },
@@ -202,6 +215,7 @@ export const civicSaveSchema = z.object({
   concealedUntil: z.number().nonnegative().default(0),
   jailed: z.boolean().default(false),
   prisonFeared: z.boolean().default(false),
+  blackglassRespect: z.number().int().nonnegative().default(0),
   friends: z.array(z.string().max(100)).max(100).default([]),
   jobs: z.record(z.string(), z.number()).default({}),
   prisonVisitId: z.string().default(""),
@@ -212,11 +226,20 @@ export const civicSaveSchema = z.object({
 export type CivicSave = z.infer<typeof civicSaveSchema>;
 export const freshCivicSave = (): CivicSave => civicSaveSchema.parse({});
 export interface NpcState extends NpcDefinition { health: number; respawnAt: number | null; facing: number; activity: string; friend: boolean; attackAgreed: boolean; tier?: number; level?: number; fightingPlayer?: boolean; attack?: import("./npc-combat.ts").NpcAttackState | null; arenaActivity?: ArenaActivity; elevation?: number; pose?: "sitting" | "sleeping"; actionAt?: number; honor?: string; defense?: number; strength?: number; guarding?: boolean; punchHand?: number; /** a peaceful villager who has fought and now defends themself */ combatant?: boolean; /** killed someone; guards hunt them outside the Blackglass Ward */ criminal?: boolean }
+export interface NpcState { blackglassCheering?: boolean; wardAlly?: boolean; sleepingBedId?: string }
 export interface CivicSnapshot {
   performances?: import("./gear.ts").PerformanceCue[];
   performanceReadyAt?: number;
   wardUntil?: number;
   outlawWard?: boolean;
+  blackglass?: {
+    followers: string[];
+    respected: boolean;
+    resting?: string;
+    restingBedId?: string;
+    claimedGifts: string[];
+    pit?: { opponentId: string; opponentName: string; status: "fighting" | "invited"; expiresAt?: number };
+  };
   crops?: CropView[];
   shops?: MarketView;
   construction?: ConstructionView;
@@ -247,7 +270,7 @@ export interface CivicSnapshot {
 }
 export const civicCommandSchema = z.object({
   locationRevision: z.string().max(100),
-  action: z.enum(["attack", "cancel_attack", "friend", "trade", "strike", "throw_potion", "perform", "loot_legendary", "exchange", "escape", "unlock_door", "loot_jail", "sleep", "spar_join", "spar_leave", "shop_buy", "shop_sell", "harvest_crop", "challenge"]),
+  action: z.enum(["attack", "cancel_attack", "friend", "trade", "strike", "throw_potion", "perform", "loot_legendary", "exchange", "escape", "unlock_door", "loot_jail", "sleep", "spar_join", "spar_leave", "shop_buy", "shop_sell", "shop_gift", "harvest_crop", "seed_crop", "water_crop", "challenge", "pit_accept", "pit_decline"]),
   phase: z.enum(["begin", "pulse", "cancel", "complete"]),
   targetId: z.string().min(1).max(100),
   requestId: z.string().uuid(),

@@ -1,6 +1,6 @@
 # Future team deathmatch
 
-Status: proposed implementation specification. Delivery: [Phase 8](../phases/phase-08-future-team-deathmatch.md).
+Status: **implemented and locally validated** (2026-11-21). Delivery: [Phase 8](../phases/phase-08-future-team-deathmatch.md) ([implementation report](../implementation/phase-08.md)).
 
 ## Purpose and player flow
 

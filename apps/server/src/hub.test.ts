@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARENA_BENCHES, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CHAMPIONS_ARENA, DISTRICTS, DOORS, OUTLAW_WARD, WORLD_SHOPS, civicLineOfSight, groundFloorBox, inOutlawWard, MAP_COLLIDERS, MOVE, toWorld } from "@clash/shared";
+import { ARENA_BENCHES, BLACKGLASS_BEDS, BLACKGLASS_HOMES, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CHAMPIONS_ARENA, DECOR, DISTRICTS, DOORS, DOOR_WORD_COUNT, DOORS_PER_WORD, OUTLAW_CROSSING, OUTLAW_WARD, PROTOCOL_VERSION, WATERFALL_BOXES, WORLD_SHOPS, civicLineOfSight, doorIsOpen, groundFloorBox, inOutlawWard, landmarkBoxes, MAP_COLLIDERS, MOVE, shopBoxes, toWorld, withDoorOpen } from "@clash/shared";
 import { NEUTRAL_INPUT, WORLD_HZ } from "@clash/shared/motion";
+import { worldInputSchema } from "@clash/shared/multiplayer";
 import { initializePhysics, WorldPhysics } from "./multiplayer/physics.ts";
 
 test("expanded lobby landmarks and buildings fit inside the playable world", () => {
@@ -14,8 +15,27 @@ test("expanded lobby landmarks and buildings fit inside the playable world", () 
     assert.ok(Math.abs(building.x) + Math.max(Math.abs(building.foot.x0), Math.abs(building.foot.x1)) < MOVE.bounds, building.id);
     assert.ok(Math.abs(building.z) + Math.max(Math.abs(building.foot.z0), Math.abs(building.foot.z1)) < MOVE.bounds, building.id);
   }
-  assert.ok(DOORS.length <= 31);
-  assert.ok(!DOORS.some((door) => BUILDINGS.find((b) => b.id === door.building)?.template));
+  assert.equal(DOOR_WORD_COUNT, Math.ceil(DOORS.length / DOORS_PER_WORD));
+  for (const house of BLACKGLASS_HOMES) assert.ok(DOORS.some((door) => door.building === house.id && door.exterior), house.id);
+
+  // Ensure no shop stall or street stall overlaps any district landmark (fountains, springs, etc.) or the waterfall
+  const boxOf = (cx: number, cz: number, w: number, d: number) => ({ x0: cx - w / 2, x1: cx + w / 2, z0: cz - d / 2, z1: cz + d / 2 });
+  const overlaps = (a: ReturnType<typeof boxOf>, b: ReturnType<typeof boxOf>) => a.x0 < b.x1 && a.x1 > b.x0 && a.z0 < b.z1 && a.z1 > b.z0;
+  const distBoxes = DISTRICTS.flatMap((d) =>
+    landmarkBoxes(d.kind).map((b) => ({ id: d.id, ...boxOf(d.x + b.x, d.z + b.z, b.w, b.d) })),
+  );
+  const waterfallBoxes = WATERFALL_BOXES.map((b) => boxOf(DECOR.waterfall[0] + b[0], DECOR.waterfall[1] + b[2], b[3], b[5]));
+  for (const shop of WORLD_SHOPS) {
+    for (const sb of shopBoxes(shop)) {
+      const box = boxOf(sb.x, sb.z, sb.w, sb.d);
+      for (const db of distBoxes) {
+        assert.ok(!overlaps(box, db), `shop ${shop.id} overlaps district ${db.id}`);
+      }
+      for (const wb of waterfallBoxes) {
+        assert.ok(!overlaps(box, wb), `shop ${shop.id} overlaps waterfall`);
+      }
+    }
+  }
 });
 
 test("indexed line of sight agrees with direct collision tests through the expanded lobby", () => {
@@ -136,9 +156,39 @@ test("server door toggles require a reachable doorway and reject remote or backw
     ]) {
       world.add(route.id, { x: door.x, y: 1.1, z: door.z + route.offset });
       world.move(route.id, { ...NEUTRAL_INPUT, yaw: route.yaw, doors: 1 << door.index });
-      assert.equal(!!((world.actors.get(route.id)!.doors >> door.index) & 1), route.opens, route.id);
+      assert.equal(doorIsOpen(world.actors.get(route.id)!.doors, door.index), route.opens, route.id);
       world.remove(route.id);
     }
+  } finally { world.close(); }
+});
+
+test("public lodging doors beyond the first word block movement until opened within reach", async () => {
+  await initializePhysics();
+  const world = new WorldPhysics();
+  try {
+    const door = DOORS.find((entry) => entry.building === BLACKGLASS_HOMES[0].id)!;
+    assert.ok(door.index >= DOORS_PER_WORD);
+    const { x, z } = door;
+    const { input: command } = worldInputSchema.parse({
+      protocolVersion: PROTOCOL_VERSION, locationRevision: "d0000000-0000-4000-8000-000000000000", inputSeq: 1,
+      input: { ...NEUTRAL_INPUT, doors: withDoorOpen(0, door.index, true) },
+    });
+    const request = command.doors;
+    world.add("lodging", { x, y: 1.1, z: z + 3 });
+    const actor = world.actors.get("lodging")!;
+    world.move("lodging", { ...NEUTRAL_INPUT, yaw: Math.PI, doors: request });
+    assert.equal(doorIsOpen(actor.doors, door.index), false);
+    world.teleport("lodging", { x, y: 1.1, z: z + 1.2 });
+    const forward = { ...NEUTRAL_INPUT, forward: 1, walk: true, yaw: Math.PI };
+    for (let i = 0; i < WORLD_HZ; i++) { world.move("lodging", forward); world.step(); }
+    assert.ok(actor.motion.z > z, "closed door should stop the player outside");
+    for (let i = 0; i < WORLD_HZ; i++) { world.move("lodging", { ...forward, doors: request }); world.step(); }
+    assert.equal(doorIsOpen(actor.doors, door.index), true);
+    assert.ok(actor.motion.z < z - 0.35, "open door should let the player through");
+    assert.equal(doorIsOpen(actor.doors, door.index % DOORS_PER_WORD), false, "extra words must not toggle early doors");
+    world.teleport("lodging", { x, y: 1.1, z: z + 1.2 });
+    world.move("lodging", { ...NEUTRAL_INPUT, yaw: Math.PI, doors: 0 });
+    assert.equal(doorIsOpen(actor.doors, door.index), false);
   } finally { world.close(); }
 });
 
@@ -245,16 +295,21 @@ test("Blackglass gates, the far graveyard and shop counters are physically reach
   await initializePhysics();
   const world = new WorldPhysics();
   try {
-    const { x, z } = OUTLAW_WARD;
-    world.add("gate", { x, z: z - 46, y: 1.1 });
-    for (let tick = 0; tick < WORLD_HZ * 4; tick++) {
+    assert.ok(!inOutlawWard(OUTLAW_CROSSING));
+    world.add("gate", { ...OUTLAW_CROSSING, y: 1.1 });
+    for (let tick = 0; tick < WORLD_HZ * 15; tick++) {
       world.move("gate", { ...NEUTRAL_INPUT, forward: 1, yaw: 0 });
       world.step();
     }
     const gate = world.actors.get("gate")!.motion;
-    assert.ok(inOutlawWard(gate) && gate.z > z - 34);
+    assert.ok(inOutlawWard(gate) && gate.z > OUTLAW_WARD.z - 34);
+    for (const { door, hall, approach } of BLACKGLASS_BEDS) {
+      assert.ok(civicLineOfSight(door, hall, world.obstacles));
+      assert.ok(civicLineOfSight(hall, approach, world.obstacles));
+    }
     for (const shop of WORLD_SHOPS) {
-      assert.ok(civicLineOfSight({ x: shop.x, z: shop.z + 1.4 }, shop, world.obstacles), shop.id);
+      const facing = shop.stall?.[2] ?? 0;
+      assert.ok(civicLineOfSight({ x: shop.x + Math.sin(facing) * 1.4, z: shop.z + Math.cos(facing) * 1.4 }, shop, world.obstacles), shop.id);
     }
     const grave = DISTRICTS.find(({ id }) => id === "winterrest")!;
     world.add("grave", { x: grave.x, z: grave.z + 16, y: 1.1 });

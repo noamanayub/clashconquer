@@ -215,10 +215,7 @@ function Silo({ x, z }: { x: number; z: number }) {
 export function Farm({ crops }: { crops?: CropView[] }) {
   return (
     <>
-      {FARM.fields.map((f) => (
-        <Field key={f.id} f={f} />
-      ))}
-      {CROP_PLOTS.map((plot) => <Field key={plot.id} f={plot} stage={crops?.find((crop) => crop.id === plot.id)?.stage ?? 3} />)}
+      {CROP_PLOTS.map((plot) => <Field key={plot.id} f={plot} stage={crops?.find((crop) => crop.id === plot.id)?.stage ?? (crops ? 0 : 3)} />)}
       <Fences />
       {FARM.scarecrows.map((s) => (
         <Scarecrow key={s[0] + "," + s[1]} x={s[0]} z={s[1]} />

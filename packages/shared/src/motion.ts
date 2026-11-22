@@ -2,7 +2,7 @@ import { MOVE, SPAWN, movementVector, type GameInput } from "./index.ts";
 
 export const WORLD_HZ = 30;
 export const WORLD_DT = 1 / WORLD_HZ;
-export type MotionAnimation = "Idle" | "Walk" | "Run" | "Jump" | "Dodge";
+export type MotionAnimation = "Idle" | "Walk" | "Run" | "Jump" | "Dodge" | "Block";
 export interface MotionState {
   knockbackX?: number;
   knockbackZ?: number;
@@ -70,13 +70,15 @@ export function stepMotion(
   previous: MotionState,
   input: GameInput,
   collide: (desired: { x: number; y: number; z: number }) => MovementCollision,
+  shieldEquipped = false,
 ): MotionState {
   const s = { ...previous, tick: previous.tick + 1 },
     dt = WORLD_DT;
-  const moving = input.forward !== 0 || input.right !== 0;
+  const braced = shieldEquipped && input.block;
+  const moving = !braced && (input.forward !== 0 || input.right !== 0);
   const sprint =
     input.sprint && !input.walk && !input.block && moving && !s.exhausted && s.stamina > 0;
-  let velocity = movementVector({ ...input, sprint }, s.stamina);
+  let velocity = braced ? { x: 0, z: 0 } : movementVector({ ...input, sprint }, s.stamina);
   if (input.block) { velocity.x *= 0.45; velocity.z *= 0.45; s.spentTick = s.tick; }
   if (sprint) {
     s.stamina = Math.max(0, s.stamina - 14 * dt);
@@ -84,12 +86,13 @@ export function stepMotion(
     if (s.stamina === 0) s.exhausted = true;
   }
   if (!input.sprint && s.stamina >= 20) s.exhausted = false;
-  if (input.jump && !s.jumpHeld && s.grounded) {
+  if (!braced && input.jump && !s.jumpHeld && s.grounded) {
     s.vertical = MOVE.jump;
     s.grounded = false;
   }
   s.jumpHeld = input.jump;
   if (
+    !braced &&
     input.dodge &&
     !s.dodgeHeld &&
     s.grounded &&
@@ -105,6 +108,7 @@ export function stepMotion(
     s.spentTick = s.tick;
   }
   s.dodgeHeld = input.dodge;
+  if (braced) s.dodgeUntil = Math.min(s.dodgeUntil, s.tick);
   const dodging = s.tick < s.dodgeUntil;
   if (dodging)
     velocity = { x: s.dodgeX * MOVE.dodge, z: s.dodgeZ * MOVE.dodge };
@@ -130,15 +134,18 @@ export function stepMotion(
     s.z = SPAWN[2];
     s.vertical = 0;
   }
-  if (moving || dodging) s.facing = Math.atan2(velocity.x, velocity.z);
+  if (braced) s.facing = input.yaw;
+  else if (moving || dodging) s.facing = Math.atan2(velocity.x, velocity.z);
   s.animation = dodging
     ? "Dodge"
     : !s.grounded
       ? "Jump"
-      : moving
-        ? input.walk
-          ? "Walk"
-          : "Run"
-        : "Idle";
+      : braced
+        ? "Block"
+        : moving
+          ? input.walk
+            ? "Walk"
+            : "Run"
+          : "Idle";
   return s;
 }

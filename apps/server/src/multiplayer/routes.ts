@@ -5,11 +5,15 @@ import {
   admitSchema,
   friendRequestSchema,
   friendRespondSchema,
+  leaderboardQuerySchema,
+  matchmakingTicketSchema,
+  moderationReportSchema,
   roomConfigSchema,
   roomJoinSchema,
+  socialBlockSchema,
 } from "@clash/shared/multiplayer";
 import type { MultiplayerService } from "./service.js";
-import type { LobbyRoom } from "./rooms.js";
+import type { LobbyRoom, PublicWorldRoom } from "./rooms.js";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { HttpError } from "../http-error.js";
 
@@ -59,10 +63,13 @@ export function registerMultiplayerRoutes(
       );
     if (query.scope === "MATCH") {
       const current = service.current(id);
-      const room = current
-        ? (service.rooms.get(current.roomId) as LobbyRoom | undefined)
-        : undefined;
-      const activeMatchId = room?.survival?.matchId;
+      const room = current ? service.rooms.get(current.roomId) : undefined;
+      const activeMatchId =
+        room?.mode === "lobby"
+          ? (room as LobbyRoom).survival?.matchId
+          : room?.mode === "tdm"
+            ? (room as unknown as { matchId?: string | null }).matchId
+            : undefined;
       if (
         !current ||
         (current.roomId !== query.scopeId && activeMatchId !== query.scopeId) ||
@@ -73,7 +80,7 @@ export function registerMultiplayerRoutes(
           "SCOPE_FORBIDDEN",
           "Private match inventory requires active membership in that match.",
         );
-    } else if (query.scopeId !== "public") {
+    } else if (query.scopeId !== "public" && query.scopeId !== "storage") {
       throw new HttpError(
         403,
         "SCOPE_MISMATCH",
@@ -140,7 +147,7 @@ export function registerMultiplayerRoutes(
   );
   app.get("/api/v1/me/history", options, async (req, reply) => {
     const id = user(req);
-    const [matches, duels] = await Promise.all([
+    const [matches, duels, achievements, ratingRow, tdmRatingRow] = await Promise.all([
       prisma.participantResult.findMany({
         where: { userId: id },
         include: { matchResult: true },
@@ -152,18 +159,44 @@ export function registerMultiplayerRoutes(
         orderBy: { createdAt: "desc" },
         take: 50,
       }),
+      service.expansion.getAchievements(id),
+      service.expansion.getOrCreateRating(id, "ranked"),
+      service.expansion.getOrCreateRating(id, "tdm"),
     ]);
-    const survivalPlayed = matches.filter((m) => m.role !== "SPECTATOR").length;
-    const survivalWins = matches.filter((m) => m.role === "WINNER").length;
+    const isTdmMatch = (reason: string) =>
+      reason === "score_limit" ||
+      reason === "time_limit" ||
+      reason === "time_limit_draw" ||
+      reason === "simultaneous_score_draw";
+    const survivalMatches = matches.filter((m) => !isTdmMatch(m.matchResult.reason));
+    const tdmMatches = matches.filter((m) => isTdmMatch(m.matchResult.reason));
+    const survivalPlayed = survivalMatches.filter((m) => m.role !== "SPECTATOR").length;
+    const survivalWins = survivalMatches.filter((m) => m.role === "WINNER").length;
+    const tdmPlayed = tdmMatches.length;
+    const tdmWins = tdmMatches.filter((m) => m.role === "WINNER").length;
+    const tdmDraws = tdmMatches.filter(
+      (m) => m.role === "DRAW" || m.eliminationReason === "draw",
+    ).length;
+    const tdmKills = tdmMatches.reduce((sum, m) => sum + m.duelWins, 0);
     const duelWins = duels.filter((d) => d.winnerId === id).length;
     const totalDamageDealt = matches.reduce((sum, m) => sum + m.damageDealt, 0);
     return send(req, reply, {
       summary: {
         survivalPlayed,
         survivalWins,
+        tdmPlayed,
+        tdmWins,
+        tdmDraws,
+        tdmKills,
+        tdmRating: tdmRatingRow.rating,
         duelWins,
         totalDamageDealt,
+        rankedRating: ratingRow.rating,
+        rankedWins: ratingRow.wins,
+        rankedLosses: ratingRow.losses,
+        rankedDraws: ratingRow.draws,
       },
+      achievements,
       matches: matches.map((m) => ({
         matchId: m.matchId,
         roomId: m.matchResult.roomId,
@@ -360,6 +393,12 @@ export function registerMultiplayerRoutes(
           "INVALID_PLAYER",
           "Choose another existing adventurer.",
         );
+      if (await service.expansion.isPairBlocked(id, target.id))
+        throw new HttpError(
+          403,
+          "PLAYER_BLOCKED",
+          "Cannot send a friend request while a block is active.",
+        );
       const pairKey = pair(id, target.id);
       const result = await transaction(async (tx) => {
         if (await tx.friendship.findUnique({ where: { pairKey } }))
@@ -424,6 +463,191 @@ export function registerMultiplayerRoutes(
         where: { pairKey: pair(user(req), target) },
       });
       return send(req, reply, { removed: true });
+    },
+  );
+
+  // ---- Phase 6: Leaderboards, Challenges, Matchmaking, Moderation & Social Blocking ----
+
+  app.get("/api/v1/leaderboards", options, async (req, reply) => {
+    const query = parse(leaderboardQuerySchema, req.query ?? {});
+    return send(
+      req,
+      reply,
+      await service.expansion.getLeaderboard({
+        mode: query.mode,
+        season: query.season,
+        cursor: query.cursor,
+        limit: query.limit,
+      }),
+    );
+  });
+
+  app.get("/api/v1/me/challenges", options, async (req, reply) => {
+    const id = user(req);
+    return send(req, reply, {
+      challenges: await service.expansion.getPlayerChallenges(id),
+    });
+  });
+
+  app.get("/api/v1/matchmaking/tickets/current", options, async (req, reply) =>
+    send(req, reply, {
+      ticket: service.expansion.getActiveTicketForUser(user(req)),
+    }),
+  );
+
+  app.get("/api/v1/ops/metrics", options, async (req, reply) =>
+    send(req, reply, await service.getMetricsAndAlerts()),
+  );
+
+  app.post("/api/v1/matchmaking/tickets", options, async (req, reply) => {
+    if (service.draining) {
+      throw new HttpError(
+        503,
+        "HOST_DRAINING",
+        "This host is draining for maintenance. Please retry shortly.",
+      );
+    }
+    const body = parse(matchmakingTicketSchema, req.body ?? {});
+    if (body.contentVersion && body.contentVersion !== CONTENT_VERSION) {
+      throw new HttpError(
+        409,
+        "CONTENT_MISMATCH",
+        "Reload the page to update game content.",
+      );
+    }
+    const id = user(req);
+    const lease = service.leases.get(id);
+    if (lease) {
+      if (lease.mode === "lobby") {
+        throw new HttpError(
+          409,
+          "PLAYER_BUSY",
+          "Cannot queue for matchmaking while in a private lobby or survival match.",
+        );
+      }
+      if (
+        lease.locationState !== "WORLD" ||
+        lease.duelId !== null ||
+        lease.unsettledDuelId !== null
+      ) {
+        throw new HttpError(
+          409,
+          "PLAYER_BUSY",
+          "Cannot queue for matchmaking while reserved or fighting in an arena.",
+        );
+      }
+    }
+    const u = await prisma.user.findUniqueOrThrow({
+      where: { id },
+      select: { username: true },
+    });
+    const ticket = await service.expansion.createMatchmakingTicket({
+      userId: id,
+      username: u.username,
+      mode: body.mode,
+      region: body.region,
+      tryPairRankedDuel: async (ticketA, ticketB) => {
+        const leaseA = service.leases.get(ticketA.userId);
+        const leaseB = service.leases.get(ticketB.userId);
+        if (
+          !leaseA ||
+          !leaseB ||
+          !leaseA.connected ||
+          !leaseB.connected ||
+          leaseA.mode !== "public" ||
+          leaseB.mode !== "public" ||
+          leaseA.roomId !== leaseB.roomId ||
+          leaseA.locationState !== "WORLD" ||
+          leaseB.locationState !== "WORLD" ||
+          leaseA.duelId !== null ||
+          leaseB.duelId !== null
+        ) {
+          return null;
+        }
+        const room = service.rooms.get(leaseA.roomId) as
+          | PublicWorldRoom
+          | undefined;
+        if (!room || room.mode !== "public") return null;
+        try {
+          const { duelId } = await room.duels.startRankedDuel(leaseA, leaseB);
+          return { duelId, roomId: room.roomId };
+        } catch {
+          return null;
+        }
+      },
+    });
+    return send(req, reply.status(201), { ticket });
+  });
+
+  app.delete<{ Params: { id: string } }>(
+    "/api/v1/matchmaking/tickets/:id",
+    options,
+    async (req, reply) => {
+      const ticketId = parse(z.uuid(), req.params.id);
+      const ticket = service.expansion.cancelMatchmakingTicket(
+        user(req),
+        ticketId,
+      );
+      return send(req, reply, { ticket });
+    },
+  );
+
+  app.post("/api/v1/moderation/reports", options, async (req, reply) => {
+    const body = parse(moderationReportSchema, req.body);
+    const id = user(req);
+    const current = service.leases.get(id);
+    const roomId = body.roomId ?? current?.roomId ?? "public";
+    const result = await service.expansion.submitModerationReport({
+      reporterId: id,
+      targetUserId: body.targetUserId,
+      roomId,
+      requestId: body.requestId,
+      messageId: body.messageId,
+      reason: body.reason,
+    });
+    return send(req, reply.status(result.replayed ? 200 : 201), result);
+  });
+
+  app.post("/api/v1/social/blocks", options, async (req, reply) => {
+    const body = parse(socialBlockSchema, req.body);
+    const id = user(req);
+    const result = await service.expansion.blockUser(id, body.targetUserId);
+    await prisma.friendship.deleteMany({
+      where: { pairKey: pair(id, body.targetUserId) },
+    });
+    await prisma.friendRequest.deleteMany({
+      where: { pairKey: pair(id, body.targetUserId) },
+    });
+    const lease = service.leases.get(id);
+    if (lease) {
+      lease.blockedUsers = await service.expansion.getBlockedUserIds(id);
+    }
+    const targetLease = service.leases.get(body.targetUserId);
+    if (targetLease) {
+      targetLease.blockedUsers = await service.expansion.getBlockedUserIds(
+        body.targetUserId,
+      );
+    }
+    return send(req, reply.status(201), result);
+  });
+
+  app.delete<{ Params: { userId: string } }>(
+    "/api/v1/social/blocks/:userId",
+    options,
+    async (req, reply) => {
+      const targetUserId = parse(z.uuid(), req.params.userId);
+      const id = user(req);
+      const result = await service.expansion.unblockUser(id, targetUserId);
+      const lease = service.leases.get(id);
+      if (lease) {
+        lease.blockedUsers = await service.expansion.getBlockedUserIds(id);
+      }
+      const targetLease = service.leases.get(targetUserId);
+      if (targetLease) {
+        targetLease.blockedUsers =
+          await service.expansion.getBlockedUserIds(targetUserId);
+      }
+      return send(req, reply, result);
     },
   );
 }

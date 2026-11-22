@@ -3,8 +3,11 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import type { Group } from "three";
 import { Heart, Shield, Sparkles, Swords, Timer, Wind } from "lucide-react";
 import {
+  ABILITY_DEFINITIONS,
   ARENA_BOUNDS,
   ARENA_HZ,
+  isShield,
+  type AbilityId,
   type ArenaControlInput,
   type ArenaFighterState,
   type Preferences,
@@ -105,6 +108,8 @@ function ArenaFighter({
         equipment={fighter.equipment}
         animation={fighterAnimation(fighter)}
         animated={!reducedMotion}
+        shieldStamina={fighter.stamina}
+        reducedMotion={reducedMotion}
       />
       {fighter.invulnerable && (
         <mesh position={[0, 1.0, 0]}>
@@ -118,7 +123,7 @@ function ArenaFighter({
           />
         </mesh>
       )}
-      {fighter.blocking && (
+      {fighter.blocking && !isShield(fighter.equipment.offhand) && (
         <mesh position={[fighter.facing * 0.42, 1.15, 0]}>
           <boxGeometry args={[0.12, 1.2, 0.85]} />
           <meshStandardMaterial
@@ -198,11 +203,18 @@ export default function ArenaView({
     block: false,
     dodge: false,
   });
-  const latchRef = useRef({
+  const latchRef = useRef<{
+    jump: boolean;
+    punch: boolean;
+    kick: boolean;
+    dodge: boolean;
+    abilityId: AbilityId | null;
+  }>({
     jump: false,
     punch: false,
     kick: false,
     dodge: false,
+    abilityId: null,
   });
 
   useEffect(() => {
@@ -286,6 +298,18 @@ export default function ArenaView({
           keysRef.current.dodge = true;
           if (!event.repeat) latchRef.current.dodge = true;
           break;
+        case "KeyQ":
+          if (!event.repeat) {
+            const self = arena.state.fighters.find((f) => f.userId === userId);
+            if (self?.slotQ) latchRef.current.abilityId = self.slotQ;
+          }
+          break;
+        case "KeyR":
+          if (!event.repeat) {
+            const self = arena.state.fighters.find((f) => f.userId === userId);
+            if (self?.slotR) latchRef.current.abilityId = self.slotR;
+          }
+          break;
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
@@ -368,11 +392,13 @@ export default function ArenaView({
         kick: k.kick || l.kick,
         block: k.block,
         dodge: k.dodge || l.dodge,
+        ...(l.abilityId ? { abilityId: l.abilityId } : {}),
       };
       l.jump = false;
       l.punch = false;
       l.kick = false;
       l.dodge = false;
+      l.abilityId = null;
       connection.sendArenaInput(arena.duelId, input);
     }, Math.round(1000 / ARENA_HZ));
     return () => clearInterval(interval);
@@ -474,6 +500,22 @@ export default function ArenaView({
           STATE: {f.moveId.toUpperCase()} ({f.phase.toUpperCase()})
         </span>
         {f.comboHits > 0 && <span>COMBO ×{f.comboHits}</span>}
+        {(f.statuses ?? []).map((s) => (
+          <span
+            key={s.kind}
+            style={{
+              color:
+                s.kind === "burn"
+                  ? "#ff752f"
+                  : s.kind === "slow"
+                    ? "#72d6ff"
+                    : "#ffd166",
+              fontWeight: 700,
+            }}
+          >
+            {s.kind.toUpperCase()} ×{s.stacks}
+          </span>
+        ))}
         {!f.connected && <span style={{ color: "#ff7a7a" }}>DISCONNECTED (10S GRACE)</span>}
       </div>
     </div>
@@ -668,6 +710,36 @@ export default function ArenaView({
           >
             Dodge (Shift)
           </button>
+          {([
+            ["Q", selfFighter.slotQ],
+            ["R", selfFighter.slotR],
+          ] as const).map(([slotKey, abId]) => {
+            if (!abId) return null;
+            const def = ABILITY_DEFINITIONS[abId];
+            const readyFrame = selfFighter.cooldowns?.[abId] ?? 0;
+            const cdSeconds = Math.max(
+              0,
+              Math.ceil((readyFrame - state.frame) / ARENA_HZ),
+            );
+            const canCast =
+              cdSeconds === 0 &&
+              selfFighter.energy >= def.energyCost &&
+              selfFighter.stunFrames === 0;
+            return (
+              <button
+                key={slotKey}
+                type="button"
+                className="button button-secondary"
+                disabled={!canCast}
+                onClick={() => {
+                  latchRef.current.abilityId = abId;
+                }}
+              >
+                <Sparkles size={14} /> {def.name} ({slotKey}) ·{" "}
+                {cdSeconds > 0 ? `${cdSeconds}s` : `${def.energyCost} EN`}
+              </button>
+            );
+          })}
         </div>
         <div className="control-strip hud-panel">
           <span>

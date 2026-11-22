@@ -155,10 +155,13 @@ export function buildApp(config: Config) {
     return parsed.data;
   };
   const publicProfile = async (userId: string) => {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: { profile: true, progression: true },
-    });
+    const [user, progression] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        include: { profile: true },
+      }),
+      multiplayer.expansion.getProgression(userId),
+    ]);
     if (!user?.profile) throw unauthorized();
     return {
       id: user.id,
@@ -169,14 +172,7 @@ export function buildApp(config: Config) {
       preferences: preferencesSchema.parse(user.profile.preferences),
       appearanceRevision: user.profile.appearanceRevision,
       preferencesRevision: user.profile.preferencesRevision,
-      progression: user.progression
-        ? {
-            xp: user.progression.xp,
-            level: user.progression.level,
-            skillPoints: user.progression.skillPoints,
-            revision: user.progression.revision,
-          }
-        : { xp: 0, level: 1, skillPoints: 0, revision: 0 },
+      progression,
     };
   };
   const authenticate = async (request: FastifyRequest) => {

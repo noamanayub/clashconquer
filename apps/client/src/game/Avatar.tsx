@@ -40,12 +40,13 @@ import { SCALE, gait, gaitPhaseDistance } from "./gait";
 import { HIP_X, SHOULDER_X, body, type BodyMat } from "./avatar-body";
 import { Cloth } from "./avatar-cloth";
 import { PI, mix, type V3 } from "./avatar-geo";
-import { armorParts, bagParts, flaskParts, gearMats, helmetParts, isSword, packProxies, shieldParts, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
-import { EYE, eyeTexture, faceTexture, headParts } from "./avatar-head";
-import { SHEATH, hands, shoes, sword } from "./avatar-parts";
+import { armorParts, bagParts, flaskParts, gearMats, helmetParts, isSword, packProxies, shieldLooks, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
+import { EYE, eyeTexture, faceTexture, headParts, skeletonFaceTexture } from "./avatar-head";
+import { SHEATH, SWORD_GRIP, hands, shoes, sword } from "./avatar-parts";
 import { canvasTexture, capeTexture, nrm, sharedTexture, strandTexture, tex } from "./avatar-textures";
 import { buildNpcGear, type RoleGear } from "./npc-gear";
 import { createGearModel } from "./GearModel";
+import { ShieldBarrier } from "./ShieldBarrier";
 
 export type { RoleGear };
 export type AnimationName = "Idle" | "Walk" | "Run" | "Jump" | "Dodge" | "Punch" | "Kick" | "Block" | "Hit" | "KO" | "Victory";
@@ -55,6 +56,7 @@ export interface NpcAvatarPose {
   punch: number;
   leftPunch: boolean;
   recovery?: "bandaging" | "drinking";
+  cropWork?: { action: "sow" | "water" | "cut"; amount: number };
 }
 
 export interface AvatarProps {
@@ -67,6 +69,9 @@ export interface AvatarProps {
   highDetail?: boolean;
   roleGear?: RoleGear;
   npcPose?: RefObject<NpcAvatarPose>;
+  sleeping?: RefObject<boolean>;
+  shieldStamina?: number | RefObject<number>;
+  reducedMotion?: boolean;
 }
 
 // =============================================================================================
@@ -127,13 +132,18 @@ type Mats = Record<MatKey, MeshStandardMaterial>;
 type Surface = Parameters<typeof tex>[0];
 const matCache = new Map<string, Mats>();
 
-function getMats(a: Appearance, skeleton = false): Mats {
-  const key = `${a.cape}|${a.hair}|${a.skin}|${skeleton}`;
+export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
+  const skeleton = !!roleGear?.skeleton;
+  const outfit = roleGear?.outfit;
+  const skinHex = skeleton ? "#dcd2b4" : (roleGear?.skinHex ?? SKIN_COLORS[a.skin]);
+  const outfitKey = outfit
+    ? `${outfit.jerkin}|${outfit.shirt}|${outfit.trousers}|${outfit.boot}|${outfit.mantle}|${outfit.strap ?? ""}|${outfit.metal ?? ""}`
+    : "hero";
+  const key = `${a.cape}|${a.hair}|${a.skin}|${skinHex}|${skeleton}|${outfitKey}`;
   let m = matCache.get(key);
   if (m) return m;
-  const skinHex = skeleton ? "#ded5be" : SKIN_COLORS[a.skin],
-    hairHex = skeleton ? "#2b2623" : HAIR_COLORS[a.hair],
-    capeHex = skeleton ? "#2b2623" : CAPE_COLORS[a.cape],
+  const hairHex = skeleton ? "#2b2623" : HAIR_COLORS[a.hair],
+    capeHex = skeleton ? (outfit?.mantle ?? "#3b1717") : (outfit?.mantle ?? CAPE_COLORS[a.cape]),
     // every avatar geometry carries vertex colours (seams, wear, contact shading)
     std = (color: ColorRepresentation, surface: Surface | null, roughness: number, extra: object = {}) =>
       new MeshStandardMaterial({ color, roughness, vertexColors: true, ...(surface ? { map: tex(surface), normalMap: nrm(surface) } : {}), ...extra }),
@@ -178,26 +188,26 @@ function getMats(a: Appearance, skeleton = false): Mats {
   m = {
     skin: skin(),
     face: skeleton
-      ? skin({ color: skinHex, normalMap: pores, normalScale: new Vector2(0.28, 0.28), alphaTest: 0.5 })
+      ? skin({ color: "#ffffff", map: skeletonFaceTexture(skinHex), normalMap: pores, normalScale: new Vector2(0.35, 0.35), alphaTest: 0.5 })
       : skin({ color: "#ffffff", map: faceTexture(skinHex), normalMap: pores, normalScale: new Vector2(0.28, 0.28), alphaTest: 0.5 }),
     flesh: skin({ side: DoubleSide }),
     eye: skeleton
-      ? new MeshStandardMaterial({ color: "#ff1100", emissive: new Color("#ff2200"), emissiveIntensity: 2.5, roughness: 0.2 })
+      ? new MeshStandardMaterial({ color: "#ff1100", emissive: new Color("#ff2200"), emissiveIntensity: 2.8, roughness: 0.2 })
       : new MeshStandardMaterial({ map: eyeTexture(IRIS[a.skin]), roughness: 0.08, metalness: 0.12, envMapIntensity: 1.8, vertexColors: true }),
     brow: std(new Color(hairHex).lerp(new Color("#191411"), 0.45), null, 0.68, { side: DoubleSide }),
     scalp: hair(false),
     hairCard: hair(true),
-    jerkin: std("#5c3e28", "leather", 0.55),
+    jerkin: std(outfit?.jerkin ?? "#5c3e28", "leather", 0.58),
     mantle: std(capeHex, "wool", 0.92),
-    shirt: std("#d4c7ac", "linen", 0.88),
-    trousers: std("#3c404a", "twill", 0.88),
-    metal: std("#c49a52", "metal", 0.28, { metalness: 0.94 }),
-    strap: std("#7e5330", "leather", 0.58),
-    boot: std("#402c1f", "leather", 0.52),
-    shoe: std("#402c1f", "leather", 0.52),
+    shirt: std(outfit?.shirt ?? "#d4c7ac", "linen", 0.88),
+    trousers: std(outfit?.trousers ?? "#3c404a", "twill", 0.88),
+    metal: std(outfit?.metal ?? "#c49a52", "metal", 0.28, { metalness: 0.94 }),
+    strap: std(outfit?.strap ?? "#7e5330", "leather", 0.58),
+    boot: std(outfit?.boot ?? "#402c1f", "leather", 0.52),
+    shoe: std(outfit?.boot ?? "#402c1f", "leather", 0.52),
     sole: std("#4a3524", "leather", 0.85),
     blade: std("#d5dbe4", "metal", 0.18, { metalness: 0.96 }),
-    brass: std("#be924b", "metal", 0.28, { metalness: 0.93 }),
+    brass: std(outfit?.metal ?? "#be924b", "metal", 0.28, { metalness: 0.93 }),
     grip: std("#3b2a1f", "wrap", 0.72),
     scabbard: std("#35261e", "leather", 0.55),
     cape: new MeshStandardMaterial({ map: capeTexture(capeHex), normalMap: nap, alphaTest: 0.5, side: DoubleSide, roughness: 0.9 }),
@@ -226,11 +236,7 @@ const add = (parent: Object3D, geo: BufferGeometry, mat: MeshStandardMaterial, c
 // thumb side of the fist, canted toward the knuckles the way a wrist holds a weapon
 const _swing = new Quaternion(), _euler = new Euler();
 const SHEATHED = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), SHEATH.dir),
-  CANT = 0.5,
-  HELD = new Quaternion().setFromRotationMatrix(
-    new Matrix4().makeBasis(new Vector3(0, -Math.cos(CANT), -Math.sin(CANT)), new Vector3(0, -Math.sin(CANT), Math.cos(CANT)), new Vector3(-1, 0, 0)),
-  ),
-  HELD_AT: V3 = [-0.019, -0.068, 0.004],
+  { at: HELD_AT, rotation: HELD } = SWORD_GRIP,
   HAIR_PIVOT = 0.15;
 
 function buildRig(mats: Mats, includeNpcGear = false) {
@@ -338,15 +344,8 @@ function buildRig(mats: Mats, includeNpcGear = false) {
   };
   const swordR = heldSword(aR.hand, 1), swordL = heldSword(aL.hand, -1);
   // shields are strapped to the outside of the left forearm, facing out; spares hang on the back
-  const SH = shieldParts();
-  const shieldLooks: Record<string, [BufferGeometry, MeshStandardMaterial][]> = {
-    wooden_shield: [[SH.round.face, gm.wood], [SH.round.trim, gm.darkSteel]],
-    iron_shield: [[SH.heater.face, gm.steel], [SH.heater.trim, gm.brass]],
-    fire_shield: [[SH.heater.face, gm.fire], [SH.heater.trim, gm.darkSteel]],
-    lightning_shield: [[SH.heater.face, gm.lightning], [SH.heater.trim, gm.steel]],
-  };
   const shields: Record<string, Object3D> = {}, backShields: Record<string, Object3D> = {};
-  for (const [id, look] of Object.entries(shieldLooks)) {
+  for (const [id, look] of Object.entries(shieldLooks())) {
     shields[id] = piece(aL.hand, look, [-0.05, 0.08, 0], -PI / 2);
     backShields[id] = piece(chest, look, [0, 0.24, -0.25], PI);
   }
@@ -646,9 +645,12 @@ const Avatar = memo(function Avatar({
   highDetail = true,
   roleGear,
   npcPose,
+  sleeping,
+  shieldStamina,
+  reducedMotion,
 }: AvatarProps) {
   const hasNpcGear = !!roleGear;
-  const mats = useMemo(() => getMats(appearance, !!roleGear?.skeleton), [appearance, roleGear?.skeleton]),
+  const mats = useMemo(() => avatarMaterials(appearance, roleGear), [appearance, roleGear]),
     rig = useMemo(() => buildRig(mats, hasNpcGear), [mats, hasNpcGear]),
     outer = useRef<Group>(null),
     barrier = useRef<Mesh>(null),
@@ -671,6 +673,7 @@ const Avatar = memo(function Avatar({
       minVy: 0,
       prev: animation as AnimationName,
       guard: 0,
+      shieldBrace: 0,
       spd: 0,
       prevSpd: 0,
       accel: 0,
@@ -806,6 +809,7 @@ const Avatar = memo(function Avatar({
     if (st.current.anim !== animation) {
       st.current.anim = animation;
       st.current.animT = 0;
+      st.current.settle = 40;
     }
   }, [animation]);
 
@@ -824,7 +828,8 @@ const Avatar = memo(function Avatar({
     const wp = w.tmp;
     out.getWorldPosition(wp);
     const camDistSq = wp.distanceToSquared(camera.position);
-    const nearDetail = reaching || (highDetail && camDistSq < 11 * 11);
+    const isSleeping = !!sleeping?.current;
+    const nearDetail = isSleeping || reaching || (highDetail && camDistSq < 11 * 11);
     if (Number.isNaN(s.lastY)) {
       s.lastY = wp.y;
       s.lastPos.copy(wp);
@@ -840,7 +845,7 @@ const Avatar = memo(function Avatar({
     // ---- target pose (reuses scratch object — zero GC) ----
     const t = w.poseScratch;
     for (let i = 0; i < K.length; i++) t[K[i]!] = 0;
-    const a = s.anim,
+    const a = isSleeping ? "Idle" : s.anim,
       going = a === "Walk" || a === "Run";
 
     s.spd += (Math.min(9, Math.hypot(s.vel.x, s.vel.z)) - s.spd) * (1 - Math.exp(-delta * 18));
@@ -1087,17 +1092,23 @@ const Avatar = memo(function Avatar({
         t.tL = -0.12; t.kL = 0.18; t.tR = 0.14; t.kR = 0.2;
         t.bob = -0.03 * progress;
       } else if (hasSwordR) {
-        // Dynamic sword slash cycle
-        const progress = Math.min(1, (s.animT % 0.45) / 0.45);
-        const slash = Math.sin(progress * PI);
-        t.sRx = -2.4 + 1.8 * slash;
-        t.sRz = 0.2 - 0.35 * slash;
-        t.eR = -1.1 + 0.8 * slash;
-        t.sLx = -0.6; t.sLz = -0.2; t.eL = -1.1;
-        t.chX = 0.1 + 0.15 * slash;
-        t.chY = 0.25 * slash;
-        t.tL = -0.2; t.kL = 0.3; t.tR = 0.18; t.kR = 0.22;
-        t.bob = -0.04 * slash;
+        // Fast diagonal right-to-left sword slash cycle with full-body twist & lunge
+        const p = Math.min(1, (s.animT % 0.48) / 0.48);
+        const wind = p < 0.25 ? sm(p / 0.25) : 1;
+        const cut = p < 0.25 ? 0 : p < 0.52 ? sm((p - 0.25) / 0.27) : 1;
+        const rec = p < 0.52 ? 0 : sm((p - 0.52) / 0.48);
+        const u = cut * (1 - rec * 0.82);
+        const w = wind * (1 - rec * 0.9);
+        t.sRx = mix(-1.05, mix(-2.25, -0.42, cut), w);
+        t.sRz = mix(0.08, mix(0.48, -0.55, cut), w);
+        t.eR = mix(-0.7, mix(-1.32, -0.22, cut), w);
+        t.sLx = -0.68 - 0.22 * u; t.sLz = -0.24 - 0.14 * u; t.eL = -1.15 - 0.18 * u;
+        t.chX = 0.08 + 0.16 * u;
+        t.chY = (0.32 * wind - 0.78 * cut) * (1 - rec * 0.85);
+        t.hipY = (0.14 * wind - 0.34 * cut) * (1 - rec * 0.85);
+        t.hdY = -t.chY * 0.72;
+        t.tL = -0.24 - 0.16 * u; t.kL = 0.34 + 0.22 * u; t.tR = 0.2 + 0.14 * u; t.kR = 0.22;
+        t.bob = -0.06 * u;
       } else {
         // straight right, the left fist guarding the chin, the rear hip driving the turn
         t.sRx = -1.65; t.eR = -0.15; t.sLx = -0.95; t.eL = -1.45;
@@ -1112,20 +1123,14 @@ const Avatar = memo(function Avatar({
       t.bob = -0.02;
     } else if (a === "Block") {
       if (hasShieldL) {
-        // High shield guard facing forward
         t.sLx = -1.15; t.sLz = 0.28; t.eL = -1.65;
         t.sRx = -0.85; t.sRz = 0.15; t.eR = -0.95;
-        t.chX = 0.12; t.hdX = 0.08;
-        t.tL = -0.32; t.kL = 0.52; t.tR = -0.22; t.kR = 0.42;
-        t.bob = -0.07;
       } else {
         t.sLx = -1.25; t.sRx = -1.35; t.sLz = 0.25; t.sRz = -0.28;
         t.eL = -1.55; t.eR = -1.5; t.chX = 0.12; t.hdX = 0.08;
         t.tL = -0.32; t.kL = 0.52; t.tR = -0.22; t.kR = 0.42;
         t.bob = -0.07;
       }
-      t.tL = -0.32; t.kL = 0.52; t.tR = -0.22; t.kR = 0.42;
-      t.bob = -0.07;
     } else if (a === "Hit") {
       t.chX = -0.34; t.hdX = -0.38;
       t.sLx = -0.6; t.sRx = -0.6; t.sLz = -0.45; t.sRz = 0.45; t.eL = -0.5; t.eR = -0.5;
@@ -1222,10 +1227,26 @@ const Avatar = memo(function Avatar({
       const drawn = !equipment && (swinging || s.guard > 0.05);
       if (drawn !== (R.blade.parent === R.aR.hand)) R.wield(drawn);
     }
+    const shieldRaised = hasShieldL && !isSleeping && (reaching ? combat.defend && !swinging && !seated.current : a === "Block");
+    const braceTarget = shieldRaised && a !== "Jump" ? 1 : 0;
+    s.shieldBrace = mix(s.shieldBrace, braceTarget, reducedMotion ? 1 : 1 - Math.exp(-dt * 15));
+    const brace = s.shieldBrace;
+    if (brace > 0.001) {
+      R.pivot.position.y = mix(R.pivot.position.y, 0.76, brace);
+      R.pivot.position.z -= 0.055 * brace;
+      R.chest.rotation.x = mix(R.chest.rotation.x, 0.29, brace);
+      R.head.rotation.x = mix(R.head.rotation.x, -0.07, brace);
+      R.lL.thigh.rotation.x = mix(R.lL.thigh.rotation.x, -0.77, brace);
+      R.lR.thigh.rotation.x = mix(R.lR.thigh.rotation.x, -0.42, brace);
+      R.lL.thigh.rotation.z = mix(R.lL.thigh.rotation.z, -0.21, brace);
+      R.lR.thigh.rotation.z = mix(R.lR.thigh.rotation.z, 0.21, brace);
+      R.lL.knee.rotation.x = mix(R.lL.knee.rotation.x, 1.19, brace);
+      R.lR.knee.rotation.x = mix(R.lR.knee.rotation.x, 1.19, brace);
+    }
     const rightHeld = reaching && ((!equipment && (swinging || s.guard > 0.05)) || R.gear.swordR.group.visible);
     const leftAttack = combat.attackHand === "offhand";
     const attackArmed = leftAttack ? R.gear.swordL.group.visible : rightHeld;
-    const barePunch = reaching && swinging && !attackArmed && !hasSwordR && !hasSwordL && !hasShieldL;
+    const barePunch = reaching && swinging && !attackArmed && !(leftAttack ? equipment?.offhand : equipment?.weapon);
     const punchKind: PunchKind = combat.punchKind;
     const pp = barePunch ? evalPunchPhases(at, punchKind) : evalPunchPhases(-1, punchKind);
     const bareGuard = reaching && !swinging && s.guard > 0.005 && !hasSwordR && !hasSwordL && !hasShieldL && !rightHeld;
@@ -1290,7 +1311,7 @@ const Avatar = memo(function Avatar({
     R.lL.foot.rotation.x = c.fL - R.lL.thigh.rotation.x - R.lL.knee.rotation.x;
     R.lR.foot.rotation.x = c.fR + punchFootLiftR - R.lR.thigh.rotation.x - R.lR.knee.rotation.x;
     // toes turned slightly out (orthodox stance: lead foot angled cleanly toward target, rear foot anchored out for drive)
-    const boxFoot = bx * (moving ? 0.3 : 1);
+    const boxFoot = Math.max(brace, bx * (moving ? 0.3 : 1));
     R.lL.foot.rotation.y = mix(-0.08, -0.22, boxFoot);
     R.lR.foot.rotation.y = mix(0.08, 0.28, boxFoot);
 
@@ -1310,7 +1331,7 @@ const Avatar = memo(function Avatar({
       }
     }
 
-    if (nearDetail && (a === "Idle" || moving)) {
+    if (nearDetail && (a === "Idle" || moving || (a === "Block" && hasShieldL))) {
       // Align the lowest sole with the collider's base after all pose offsets
       R.root.updateWorldMatrix(true, true);
       const { inverse, transform, point } = R.contact;
@@ -1334,7 +1355,7 @@ const Avatar = memo(function Avatar({
       const legs = [R.lL, R.lR];
       for (let index = 0; index < 2; index++) {
         const shadow = R.footShadows[index]!;
-        shadow.visible = a === "Idle" || moving;
+        shadow.visible = a === "Idle" || moving || (a === "Block" && hasShieldL);
         R.contact.transform.multiplyMatrices(R.contact.inverse, legs[index]!.foot.matrixWorld);
         const ankle = R.contact.point.set(0, 0, 0.05).applyMatrix4(R.contact.transform);
         shadow.position.set(ankle.x, 0.003, ankle.z);
@@ -1363,15 +1384,51 @@ const Avatar = memo(function Avatar({
       const isDrinking = drinking >= 0 && drinking < 1;
 
       if (swinging && attackArmed) {
-        const w = Math.min(1, at / 0.1, (ATTACK_TIME - at) / 0.2),
-          u = sm(Math.max(0, Math.min(1, (at - 0.15) / 0.13))),
-          arm = leftAttack ? R.aL : R.aR,
+        // Fast, smooth diagonal sword slash (high-outside -> low-across) engaging shoulder, elbow, wrist, torso, hips, head, off-arm & legs
+        const p = Math.max(0, Math.min(1, at / ATTACK_TIME));
+        const blend = Math.min(1, p / 0.12, (1 - p) / 0.28);
+        const wind = p < 0.24 ? sm(p / 0.24) : 1;
+        const cut = p < 0.24 ? 0 : p < 0.50 ? sm((p - 0.24) / 0.26) : 1;
+        const arm = leftAttack ? R.aL : R.aR,
+          otherArm = leftAttack ? R.aR : R.aL,
           side = leftAttack ? -1 : 1;
-        // overhead wind-up, fast downward cut, then recover
-        arm.shoulder.rotation.set(mix(leftAttack ? c.sLx : c.sRx, -2.7 + 2.1 * u, w), 0, mix(leftAttack ? c.sLz : c.sRz, side * 0.15, w));
-        arm.elbow.rotation.x = mix(leftAttack ? c.eL : c.eR, -1.3 + 1.15 * u, w);
-        R.chest.rotation.y += side * (0.25 - 0.55 * u) * w;
-        R.chest.rotation.x += 0.12 * u * w;
+        const sx = mix(-2.35, -0.38, cut);
+        const sy = side * mix(0.32, -0.42, cut);
+        const sz = side * mix(0.52, -0.58, cut);
+        const ex = mix(-1.35, -0.18, cut);
+        const hx = mix(-0.35, 0.48, cut);
+        const hy = side * mix(-0.22, 0.38, cut);
+        const hz = side * mix(-0.35, 0.30, cut);
+        const w = blend * wind;
+        arm.shoulder.rotation.set(
+          mix(leftAttack ? c.sLx : c.sRx, sx, w),
+          mix(0, sy, w),
+          mix(leftAttack ? c.sLz : c.sRz, sz, w),
+        );
+        arm.elbow.rotation.x = mix(leftAttack ? c.eL : c.eR, ex, w);
+        arm.hand.rotation.set(
+          mix(arm.hand.rotation.x, hx, w),
+          mix(arm.hand.rotation.y, hy, w),
+          mix(arm.hand.rotation.z, hz, w),
+        );
+        // Off-hand counterbalance & guard tuck
+        otherArm.shoulder.rotation.x = mix(otherArm.shoulder.rotation.x, -0.75 - 0.3 * cut, w * 0.7);
+        otherArm.shoulder.rotation.z = mix(otherArm.shoulder.rotation.z, -side * (0.28 + 0.18 * cut), w * 0.7);
+        otherArm.elbow.rotation.x = mix(otherArm.elbow.rotation.x, -1.15 - 0.2 * cut, w * 0.7);
+        // Full-body kinetic chain: hips -> chest -> head counter-tracking -> lunge legs
+        const hipTurn = side * mix(0.20, -0.24, cut) * w;
+        const chestTurn = side * mix(0.36, -0.52, cut) * w;
+        R.hips.rotation.y += hipTurn;
+        R.chest.rotation.y += chestTurn;
+        R.chest.rotation.x += mix(-0.08, 0.22, cut) * w;
+        R.chest.rotation.z += side * mix(0.06, -0.12, cut) * w;
+        R.head.rotation.y -= (hipTurn + chestTurn) * 0.82;
+        R.head.rotation.x -= mix(-0.04, 0.14, cut) * w;
+        R.pivot.position.y -= (0.03 + 0.05 * cut) * w;
+        R.lL.thigh.rotation.x -= (0.12 + 0.18 * cut) * w;
+        R.lL.knee.rotation.x += (0.20 + 0.26 * cut) * w;
+        R.lR.thigh.rotation.x += (0.08 + 0.16 * cut) * w;
+        R.lR.knee.rotation.x += 0.12 * cut * w;
         localBoneDirty = true;
       } else if (!bareGuard && s.guard > 0.001 && !swinging) {
         const g = s.guard;
@@ -1379,7 +1436,7 @@ const Avatar = memo(function Avatar({
         R.aR.elbow.rotation.x = mix(c.eR, -0.9, g);
         R.aL.shoulder.rotation.set(mix(c.sLx, -1.1, g), 0, mix(c.sLz, 0.2, g));
         R.aL.elbow.rotation.x = mix(c.eL, -1.5, g);
-        R.chest.rotation.x += 0.1 * g;
+        if (!hasShieldL) R.chest.rotation.x += 0.1 * g;
         localBoneDirty = true;
       } else if (!doorReaching && !seated.current) {
         // Analytical 2-bone boxing IK for high orthodox guard, 4-punch combos (Jab / Cross / Lead Hook / Rear Uppercut), and bare-hand peek-a-boo guard
@@ -1471,8 +1528,8 @@ const Avatar = memo(function Avatar({
             }
           }
 
-          if (!isDrinking) solveBoxingArmIK(R.aL, -1, lx, ly, lz, lhx, lhy, lhz, lthx, lthy, lthz, boxIkBlend);
-          solveBoxingArmIK(R.aR, 1, rx, ry, rz, rhx, rhy, rhz, rthx, rthy, rthz, boxIkBlend);
+          if (!isDrinking && !equipment?.offhand) solveBoxingArmIK(R.aL, -1, lx, ly, lz, lhx, lhy, lhz, lthx, lthy, lthz, boxIkBlend);
+          if (!equipment?.weapon) solveBoxingArmIK(R.aR, 1, rx, ry, rz, rhx, rhy, rhz, rthx, rthy, rthz, boxIkBlend);
           localBoneDirty = true;
         }
       }
@@ -1517,6 +1574,17 @@ const Avatar = memo(function Avatar({
         localBoneDirty = true;
     }
     if (pose) {
+      if (pose.cropWork) {
+        const { action, amount } = pose.cropWork;
+        R.chest.rotation.x += (action === "water" ? 0.35 : 0.72) * amount;
+        R.aR.shoulder.rotation.x = -0.4 - amount * 0.8;
+        R.aR.shoulder.rotation.z = (action === "cut" ? 0.65 : 0.25) * (1 - amount);
+        R.aR.elbow.rotation.x = -0.85 + amount * 0.65;
+        if (action === "water") {
+          R.aL.shoulder.rotation.x = -0.4 - amount * 0.65;
+          R.aL.elbow.rotation.x = -0.65;
+        }
+      }
       if (pose.cheer > 0) {
         R.aR.shoulder.rotation.x = -1.8 - 0.65 * pose.cheer;
         R.aL.shoulder.rotation.x = -1.5 - 0.65 * pose.cheer;
@@ -1540,11 +1608,27 @@ const Avatar = memo(function Avatar({
     }
 
     // Re-sync world matrices after local combat/IK edits so cloth (cape/tabard) & arm colliders whip cleanly with every punch!
+    if (isSleeping) {
+      R.pivot.position.set(0, 0.925, 0);
+      R.pivot.rotation.set(0, 0, 0);
+      R.hips.rotation.set(0, 0, 0);
+      R.chest.rotation.set(0, 0, 0);
+      R.head.rotation.set(0.06, 0, 0);
+      for (const [leg, arm, side] of [[R.lL, R.aL, -1], [R.lR, R.aR, 1]] as const) {
+        leg.thigh.rotation.set(0, 0, side * 0.045);
+        leg.knee.rotation.x = 0.04;
+        leg.foot.rotation.x = 0;
+        arm.shoulder.rotation.set(0.05, 0, side * 0.09);
+        arm.elbow.rotation.x = -0.12;
+      }
+      R.footShadows.forEach((shadow) => (shadow.visible = false));
+      localBoneDirty = true;
+    }
     if (localBoneDirty && (R.cape.mesh.visible || R.tabard.mesh.visible)) {
       R.root.updateWorldMatrix(true, true);
     }
 
-    if (barrier.current) barrier.current.visible = (a === "Block" || (reaching && s.guard > 0.12)) && isShield(equipment?.offhand);
+    if (barrier.current) barrier.current.visible = shieldRaised;
 
     // Fine facial/finger/scabbard secondary motion only for close-up characters
     if (nearDetail) {
@@ -1579,7 +1663,7 @@ const Avatar = memo(function Avatar({
       const eyeYaw = Math.max(-0.35, Math.min(0.35, gaze.x + s.look * 0.6));
       R.eyes[0]!.rotation.set(-gaze.y, eyeYaw, 0);
       R.eyes[1]!.rotation.set(-gaze.y, eyeYaw, 0);
-      const lidRot = closing * 0.74 + Math.max(0, -gaze.y) * 0.6;
+      const lidRot = isSleeping ? 0.74 : closing * 0.74 + Math.max(0, -gaze.y) * 0.6;
       R.lids[0]!.rotation.x = lidRot;
       R.lids[1]!.rotation.x = lidRot;
 
@@ -1666,10 +1750,8 @@ const Avatar = memo(function Avatar({
 
   return (
     <group ref={outer}>
-      <mesh ref={barrier} position={[0, 1.05, 0]} visible={false}>
-        <sphereGeometry args={[1.05, 22, 16]} />
-        <meshStandardMaterial color="#60efff" emissive="#0ea5e9" emissiveIntensity={1.5} transparent opacity={0.24} depthWrite={false} />
-      </mesh>
+      {isShield(equipment?.offhand) && <ShieldBarrier meshRef={barrier} shield={equipment?.offhand}
+        stamina={shieldStamina} reducedMotion={reducedMotion} />}
     </group>
   );
 });

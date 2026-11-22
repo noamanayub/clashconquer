@@ -1,4 +1,4 @@
-import { biomeMix, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CROP_PLOTS, DECOR, DISTRICTS, FARM, HOUSES, onHubRoad, propBox, ROCKS, TREES, toWorld, WORLD_HALF, WORLD_SHOPS } from "@clash/shared";
+import { biomeMix, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, DECOR, DISTRICTS, FARM, HOUSES, onHubRoad, propBox, ROCKS, TREES, toWorld, WORLD_HALF, WORLD_SHOPS } from "@clash/shared";
 
 export const GRASS_CELL = 8;
 export const GRASS_SETTINGS = {
@@ -23,7 +23,7 @@ const exteriorProps = BUILDINGS.flatMap((building) => building.props.filter((p) 
   (p.x - p.w / 2 < building.foot.x0 || p.x + p.w / 2 > building.foot.x1 ||
     p.z - p.d / 2 < building.foot.z0 || p.z + p.d / 2 > building.foot.z1),
 ).map((p) => toWorld(building, propBox(building, p))));
-const fields = [...FARM.fields, ...CROP_PLOTS];
+const fields = FARM.fields;
 
 // Spatial hash grid for O(1) grass obstacle exclusion — preserves exact deterministic rules
 // while eliminating the O(N) scan over all buildings/trees/rocks/props per candidate blade.

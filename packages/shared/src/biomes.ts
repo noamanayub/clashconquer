@@ -1,3 +1,4 @@
+import { BUILDINGS } from "./buildings.ts";
 import { biomeAt, DISTRICTS, onHubRoad, WORLD_HALF, type Biome } from "./hub.ts";
 
 export type BiomePropKind = "pine" | "snowpine" | "oak" | "cactus" | "boulder" | "deadbush";
@@ -12,6 +13,14 @@ const TABLE: Record<Exclude<Biome, "meadow">, [BiomePropKind, number][]> = {
   highlands: [["boulder", 0.1], ["pine", 0.15], ["oak", 0.2], ["deadbush", 0.24]],
 };
 export const BIOME_CELL = 9;
+const nearBuilding = (x: number, z: number, margin = 4.5) =>
+  BUILDINGS.some((d) => {
+    const c = Math.round(Math.cos(d.yaw)), s = Math.round(Math.sin(d.yaw));
+    const dx = x - d.x, dz = z - d.z;
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    return lx > d.foot.x0 - margin && lx < d.foot.x1 + margin &&
+           lz > d.foot.z0 - margin && lz < d.foot.z1 + margin;
+  });
 /** Deterministic wilderness scatter (jittered grid), shared by the renderer and both physics worlds. */
 export const BIOME_PROPS: readonly BiomeProp[] = (() => {
   const props: BiomeProp[] = [], n = Math.floor(WORLD_HALF / BIOME_CELL);
@@ -22,6 +31,7 @@ export const BIOME_PROPS: readonly BiomeProp[] = (() => {
     const biome = biomeAt(x, z);
     if (biome === "meadow" || onHubRoad(x, z, 7) || (z > -42 && z < -16)) continue;
     if (DISTRICTS.some((d) => Math.hypot(x - d.x, z - d.z) < 32)) continue;
+    if (nearBuilding(x, z)) continue;
     const roll = hash(seed + 2), kind = TABLE[biome].find(([, p]) => roll < p)?.[0];
     if (kind) props.push({ kind, biome, x, z, scale: 0.75 + hash(seed + 3) * 0.6, yaw: hash(seed + 4) * Math.PI * 2 });
   }

@@ -20,12 +20,17 @@ import {
   applyPenaltyToStats,
   createInitialArenaState,
   freshCivicSave,
+  isPointInsideSafeZone,
   stepArenaState,
+  unlockedAbilitiesFromSkills,
+  type AbilityId,
   type ArenaControlInput,
   type ArenaSimState,
   type DuelOutcomeReason,
+  type InventorySnapshot,
   type PlayerProgression,
   type PlayerVitals,
+  type SurvivalZoneSnapshot,
 } from "@clash/shared";
 import type {
   ArenaInputCommand,
@@ -66,6 +71,7 @@ export interface ActiveDuelSession {
   startedAt: number;
   finalizing: boolean;
   civicFight?: boolean;
+  rankedDuel?: boolean;
   pendingResult?: ArenaResultEvent;
 }
 
@@ -109,15 +115,54 @@ export function selectSafeWorldDestination(
   preferred: { x: number; y: number; z: number } | null,
   occupied: { x: number; z: number }[],
   seedIndex = 0,
+  zone?: Pick<
+    SurvivalZoneSnapshot,
+    "centerX" | "centerZ" | "currentRadius"
+  > | null,
 ): { x: number; y: number; z: number } {
-  if (preferred && isWalkableWorldPoint(preferred, occupied)) {
+  const validForZone = (pt: { x: number; z: number }) =>
+    !zone || zone.currentRadius <= 0 || isPointInsideSafeZone(pt, zone);
+
+  if (
+    preferred &&
+    validForZone(preferred) &&
+    isWalkableWorldPoint(preferred, occupied)
+  ) {
     return { ...preferred };
   }
+
+  // D16: If active zone has shrunk past preferred point, sample inward toward zone center
+  if (zone && zone.currentRadius > 0 && preferred) {
+    const dx = preferred.x - zone.centerX;
+    const dz = preferred.z - zone.centerZ;
+    const dist = Math.hypot(dx, dz) || 1;
+    const maxR = Math.max(0, zone.currentRadius - 0.8);
+    for (const ratio of [0.9, 0.7, 0.5, 0.3, 0]) {
+      const candidate = {
+        x: Number((zone.centerX + (dx / dist) * maxR * ratio).toFixed(2)),
+        y: SPAWN[1],
+        z: Number((zone.centerZ + (dz / dist) * maxR * ratio).toFixed(2)),
+      };
+      if (
+        validForZone(candidate) &&
+        isWalkableWorldPoint(candidate, occupied)
+      ) {
+        return candidate;
+      }
+    }
+  }
+
   for (let i = 0; i < SAFE_RESPAWN_CANDIDATES.length; i++) {
     const [x, y, z] =
       SAFE_RESPAWN_CANDIDATES[(seedIndex + i) % SAFE_RESPAWN_CANDIDATES.length];
     const candidate = { x, y, z };
-    if (isWalkableWorldPoint(candidate, occupied)) return candidate;
+    if (validForZone(candidate) && isWalkableWorldPoint(candidate, occupied))
+      return candidate;
+  }
+
+  // Designated central emergency platform inside current zone (D16)
+  if (zone) {
+    return { x: zone.centerX, y: SPAWN[1], z: zone.centerZ };
   }
   return { x: SPAWN[0], y: SPAWN[1], z: SPAWN[2] };
 }
@@ -125,6 +170,7 @@ export function selectSafeWorldDestination(
 export class DuelCoordinator {
   readonly challenges = new Map<string, DuelOfferedEvent>();
   readonly duels = new Map<string, ActiveDuelSession>();
+  readonly timings: number[] = [];
   private queue: Promise<void> = Promise.resolve();
   private seededMoves = false;
   private reconciling = false;
@@ -192,17 +238,7 @@ export class DuelCoordinator {
   }
 
   async getOrCreateProgression(userId: string): Promise<PlayerProgression> {
-    const row = await this.prisma.progression.upsert({
-      where: { userId },
-      create: { userId, xp: 0, level: 1, skillPoints: 0, revision: 0 },
-      update: {},
-    });
-    return {
-      xp: row.xp,
-      level: row.level,
-      skillPoints: row.skillPoints,
-      revision: row.revision,
-    };
+    return this.service.expansion.getProgression(userId);
   }
 
   serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -305,6 +341,8 @@ export class DuelCoordinator {
       );
       if (challenger.civic?.friends.includes(targetUserId) || target.civic?.friends.includes(challenger.userId))
         throw new HttpError(409, "FRIEND_PROTECTED", "Hold F to break your friendship before fighting.");
+      if (await this.service.expansion.isPairBlocked(challenger.userId, targetUserId))
+        throw new HttpError(403, "PLAYER_BLOCKED", "Cannot challenge a blocked adventurer.");
       this.callbacks.canStartNewDuel?.(challenger, target);
       const posA = this.callbacks.getWorldPosition(challenger.userId);
       const posB = this.callbacks.getWorldPosition(target.userId);
@@ -477,16 +515,99 @@ export class DuelCoordinator {
     });
   }
 
+  /**
+   * Phase 6 Task 5: Normalized ranked quick-match arena duel.
+   * Uses baseline stats (ATK 10 / DEF 0) regardless of public equipment.
+   */
+  async startRankedDuel(
+    fighterA: Lease,
+    fighterB: Lease,
+  ): Promise<{ duelId: string }> {
+    return this.serialize(async () => {
+      await this.ensureMoveCatalog();
+      const validA = this.ensureWorldEligible(fighterA, "Fighter A");
+      const validB = this.ensureWorldEligible(fighterB, "Fighter B");
+      this.callbacks.canStartNewDuel?.(validA, validB);
+      const posA = this.callbacks.getWorldPosition(validA.userId) ?? {
+        x: SPAWN[0],
+        y: SPAWN[1],
+        z: SPAWN[2],
+      };
+      const posB = this.callbacks.getWorldPosition(validB.userId) ?? {
+        x: SPAWN[0],
+        y: SPAWN[1],
+        z: SPAWN[2],
+      };
+      const duelId = await this.reserveAndStartTransfer(
+        validA,
+        validB,
+        posA,
+        posB,
+        false,
+        true,
+      );
+      return { duelId };
+    });
+  }
+
+  private resolveArenaAbilities(
+    lease: Lease,
+    inv: InventorySnapshot,
+  ): {
+    allowedAbilities: AbilityId[];
+    slotQ: AbilityId | null;
+    slotR: AbilityId | null;
+  } {
+    // D04: Private survival matches never import public skill unlocks; only match-found stones/scrolls grant abilities
+    if (this.mode === "survival") {
+      const matchFound: AbilityId[] = [];
+      for (const item of inv.items) {
+        if (item.definitionId === "fire_stone" && !matchFound.includes("fire_burst"))
+          matchFound.push("fire_burst");
+        if (item.definitionId === "lightning_stone" && !matchFound.includes("lightning_surge"))
+          matchFound.push("lightning_surge");
+        if (item.definitionId === "venom_stone" && !matchFound.includes("earth_shatter"))
+          matchFound.push("earth_shatter");
+        if (item.definitionId === "rare_gem" && !matchFound.includes("ice_lance"))
+          matchFound.push("ice_lance");
+      }
+      return {
+        allowedAbilities: matchFound,
+        slotQ: matchFound[0] ?? null,
+        slotR: matchFound[1] ?? null,
+      };
+    }
+    const unlocked = unlockedAbilitiesFromSkills(
+      lease.progression?.unlockedSkills ?? [],
+    );
+    const slotQ =
+      lease.progression?.slotQ && unlocked.includes(lease.progression.slotQ)
+        ? lease.progression.slotQ
+        : (unlocked[0] ?? null);
+    const slotR =
+      lease.progression?.slotR &&
+      unlocked.includes(lease.progression.slotR) &&
+      lease.progression.slotR !== slotQ
+        ? lease.progression.slotR
+        : (unlocked.find((a) => a !== slotQ) ?? null);
+    return {
+      allowedAbilities: unlocked,
+      slotQ,
+      slotR,
+    };
+  }
+
   private async reserveAndStartTransfer(
     validChallenger: Lease,
     validTarget: Lease,
     posA: { x: number; y: number; z: number },
     posB: { x: number; y: number; z: number },
     civicFight = false,
+    rankedDuel = false,
   ): Promise<string> {
     const { scope, scopeId } = this.currentScope();
     // Refresh both players' durable inventory snapshots and lock both containers atomically
-    const [invA, invB] = await Promise.all([
+    const [invA, invB, progA, progB] = await Promise.all([
       this.service.inventory.getOrCreateSnapshot(
         validChallenger.userId,
         scope,
@@ -497,9 +618,20 @@ export class DuelCoordinator {
         scope,
         scopeId,
       ),
+      this.mode === "public"
+        ? this.getOrCreateProgression(validChallenger.userId)
+        : Promise.resolve(validChallenger.progression),
+      this.mode === "public"
+        ? this.getOrCreateProgression(validTarget.userId)
+        : Promise.resolve(validTarget.progression),
     ]);
     validChallenger.inventory = invA;
     validTarget.inventory = invB;
+    validChallenger.progression = progA;
+    validTarget.progression = progB;
+
+    const abilitiesA = this.resolveArenaAbilities(validChallenger, invA);
+    const abilitiesB = this.resolveArenaAbilities(validTarget, invB);
 
     const duelId = randomUUID();
     const outcomeId = randomUUID();
@@ -521,8 +653,18 @@ export class DuelCoordinator {
       [validTarget.userId]: { ...validTarget.vitals },
     };
     const now = Date.now();
-    const statsA = applyPenaltyToStats(invA.stats, validChallenger.penaltyUntil, now);
-    const statsB = applyPenaltyToStats(invB.stats, validTarget.penaltyUntil, now);
+    const normalizedStats = {
+      attack: 10,
+      defense: 0,
+      healthBonus: 0,
+      staminaBonus: 0,
+    };
+    const statsA = rankedDuel
+      ? normalizedStats
+      : applyPenaltyToStats(invA.stats, validChallenger.penaltyUntil, now);
+    const statsB = rankedDuel
+      ? normalizedStats
+      : applyPenaltyToStats(invB.stats, validTarget.penaltyUntil, now);
     const loadoutSnapshot = {
       [validChallenger.userId]: {
         revision: invA.revision,
@@ -591,6 +733,9 @@ export class DuelCoordinator {
         appearance: validChallenger.appearance,
         equipment: invA.publicEquipment,
         stats: statsA,
+        allowedAbilities: abilitiesA.allowedAbilities,
+        slotQ: abilitiesA.slotQ,
+        slotR: abilitiesA.slotR,
       },
       fighterB: {
         userId: validTarget.userId,
@@ -598,6 +743,9 @@ export class DuelCoordinator {
         appearance: validTarget.appearance,
         equipment: invB.publicEquipment,
         stats: statsB,
+        allowedAbilities: abilitiesB.allowedAbilities,
+        slotQ: abilitiesB.slotQ,
+        slotR: abilitiesB.slotR,
       },
       tieBreakWinnerId,
       seedCommitment,
@@ -631,6 +779,7 @@ export class DuelCoordinator {
       startedAt: Date.now(),
       finalizing: false,
       civicFight,
+      rankedDuel,
     };
     this.duels.set(duelId, session);
 
@@ -890,6 +1039,7 @@ export class DuelCoordinator {
 
   /** Step all active 60 Hz arenas and check prepare/reconnect timeouts */
   stepArenas() {
+    const stepStart = performance.now();
     const now = Date.now();
     for (const [id, c] of this.challenges) {
       if (c.expiresAt <= now) this.challenges.delete(id);
@@ -988,6 +1138,10 @@ export class DuelCoordinator {
       if (duel.sim.status === "finished") {
         void this.finalizeDuel(duel);
       }
+    }
+    if (this.duels.size > 0) {
+      this.timings.push(performance.now() - stepStart);
+      if (this.timings.length > 900) this.timings.shift();
     }
   }
 
@@ -1210,6 +1364,26 @@ export class DuelCoordinator {
         rewardStatus: "committed",
         xpGranted,
       };
+      if (duel.rankedDuel) {
+        await this.service.expansion
+          .applyRankedOutcome({
+            outcomeId: duel.outcomeId,
+            playerAId: duel.playerAId,
+            playerBId: duel.playerBId,
+            winnerId,
+            reason,
+          })
+          .catch(() => {});
+      }
+      if (winnerId && reason !== "no_contest") {
+        await this.service.expansion
+          .recordPublicDuelWinForChallenges({
+            userId: winnerId,
+            outcomeId: duel.outcomeId,
+            mode: duel.rankedDuel ? "ranked" : duel.mode,
+          })
+          .catch(() => {});
+      }
       await this.applyOutcomeToWorld(duel, committedEvent);
     } catch {
       duel.finalizing = false;

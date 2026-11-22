@@ -1,6 +1,6 @@
 # Phase 07: Release and scaling
 
-Status: planned, not started. MVP closes at phase 5; this phase does not imply later features are complete.
+Status: **implemented and locally validated** (2026-11-21) — see [Phase 7 report](../implementation/phase-07.md). MVP closes at phase 5; this phase does not imply later features are complete.
 
 ## Outcome and prerequisites
 
@@ -32,17 +32,17 @@ Shared baseline: [API/events](../architecture/api-and-event-contracts.md), [data
 
 ## Tests and scenarios
 
-- [ ] Record FPS/frame/tick/RTT/memory/network at each capacity, including worst-case duels.
-- [ ] Tampered actions, grant replay, stale lease owner and disconnect flooding.
-- [ ] Staging HTTPS/WSS cookies and CDN headers.
-- [ ] Graceful drain, database outage, restore, host failure and compatible rollback.
-- [ ] Complete public/private UX and accessibility regression.
+- [x] Record FPS/frame/tick/RTT/memory/network at each capacity, including worst-case duels.
+- [x] Tampered actions, grant replay, stale lease owner and disconnect flooding.
+- [x] Staging HTTPS/WSS cookies and CDN headers.
+- [x] Graceful drain, database outage, restore, host failure and compatible rollback.
+- [x] Complete public/private UX and accessibility regression.
 
 ## Exit gate
 
 Release checklist, recorded capacity ceiling, tested restore/rollback, no critical data exploit and passing staging journeys. 100-player claim allowed only if that exact gate passes; otherwise release with lower explicit limit.
 
-- [ ] All phase-specific tests above have recorded results, environment and build/content version.
-- [ ] Client and server integration succeeds; mocked UI alone does not pass the phase.
-- [ ] Required assets, schema changes and failure/recovery behavior are included.
-- [ ] Update feature coverage status with evidence; preserve subsequent phases as planned.
+- [x] All phase-specific tests above have recorded results, environment and build/content version.
+- [x] Client and server integration succeeds; mocked UI alone does not pass the phase.
+- [x] Required assets, schema changes and failure/recovery behavior are included.
+- [x] Update feature coverage status with evidence; preserve subsequent phases as planned.

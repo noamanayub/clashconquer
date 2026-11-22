@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   CapsuleCollider,
@@ -12,16 +12,18 @@ import {
   PerspectiveCamera,
   Vector3,
   type Group,
+  type Light,
   type Mesh,
 } from "three";
 import {
-  SKIN_COLORS,
+  restingBlackglassBed,
   buildingAt,
-  ARENA_STEWARD_ID, nearArenaSteward, nearbyCrop,
+  doorIsOpen,
+  ARENA_STEWARD_ID, cropInteraction, nearArenaSteward, nearbyCrop,
   CIVIC_RANGE,
   CIVIC_STRIKE_COOLDOWN_MS,
   ITEM_DEFINITIONS, DRINK_TIME_MS, STRIKE_CONTACT_MS, isPotion, isShield, ELEMENT_COLORS,
-  instrumentAbility, isArtisanGear, weaponAbility, type ArtisanGearId,
+  instrumentAbility, weaponAbility,
   nearestResourceNode,
   type GameInput,
   type Appearance,
@@ -53,7 +55,10 @@ import {
 import { bindExplorationCombat, bindExplorationControls } from "./controls";
 import { nearbyCivicTarget } from "./civic-target";
 import { findSeat, seated } from "./seats";
-import { createGearModel } from "./GearModel";
+import { ShieldBarrier } from "./ShieldBarrier";
+import { FirstPersonArm } from "./FirstPersonArm";
+import { isSword } from "./avatar-gear";
+import { applyFirstPersonSwordSwing } from "./first-person-swing";
 export interface PlayerState {
   seated?: boolean;
   serverX?: number;
@@ -89,6 +94,8 @@ const Player = memo(function Player({
   const fpRightHand = useRef<Group>(null);
   const fpLeftHand = useRef<Group>(null);
   const fpBarrier = useRef<Mesh>(null);
+  const shieldStamina = useRef(100);
+  const guardEyeDrop = useRef(0);
   const fpPotion = useRef<Group>(null);
   const keys = useRef(new Set<string>());
   const look = useRef({ yaw: Math.PI, pitch: 0.12 });
@@ -102,6 +109,7 @@ const Player = memo(function Player({
   const stepsThisFrame = useRef(0);
   const lastGrounded = useRef(true);
   const lastSeated = useRef(false);
+  const sleeping = useRef(false);
   const camDist = useRef(7);
   const activeCamDist = useRef(7);
   const firstPerson = useRef(false); // V toggles between third and first person
@@ -128,7 +136,7 @@ const Player = memo(function Player({
     seated.current = null;
     return () => { seated.current = null; };
   }, [connection]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const c = world.createCharacterController(0.03);
     c.enableAutostep(0.45, 0.2, true);
     c.enableSnapToGround(0.3);
@@ -160,30 +168,20 @@ const Player = memo(function Player({
       const throwing = isPotion(held);
       strikeReadyAt = now + (throwing ? 1500 : profile?.cooldownMs ?? CIVIC_STRIKE_COOLDOWN_MS);
       combat.defend = false; combat.attack = now; combat.attackHand = hand;
-      // Bare-hand punch enters boxing stance (auto-relaxes after 4s) and chains natural 4-punch boxing combos
+      // Keep each punch on the hand that initiated it, even in a combination.
       const hasAnyWeapon = !sparring && (
         (inventory.publicEquipment.weapon && ITEM_DEFINITIONS[inventory.publicEquipment.weapon].category === "weapon") ||
         (inventory.publicEquipment.offhand && (ITEM_DEFINITIONS[inventory.publicEquipment.offhand].category === "weapon" || isShield(inventory.publicEquipment.offhand)))
       );
-      if (!held && !hasAnyWeapon) {
+      if (!held) {
         const withinCombo = now - combat.lastPunchAt < 1250;
         const prev = withinCombo ? combat.punchKind : null;
-        if (hand === "offhand") {
-          combat.punchKind = prev === "cross" || prev === "jab" ? "hook" : "jab";
-        } else if (prev === "jab") {
-          combat.punchKind = "cross";
-        } else if (prev === "cross") {
-          combat.punchKind = "hook";
-        } else if (prev === "hook") {
-          combat.punchKind = "uppercut";
-        } else if (prev === "uppercut") {
-          combat.punchKind = "jab";
-        } else {
-          combat.punchKind = "cross";
-        }
+        combat.punchKind = hand === "offhand"
+          ? (prev === "jab" ? "hook" : "jab")
+          : (prev === "cross" ? "uppercut" : "cross");
         combat.lastPunchAt = now;
-        combat.boxingStance = true;
-      } else if (held) {
+        combat.boxingStance = !hasAnyWeapon;
+      } else {
         combat.boxingStance = false;
       }
       const stackId = inventory.equipment[hand];
@@ -194,10 +192,14 @@ const Player = memo(function Player({
       }, profile?.contactMs ?? STRIKE_CONTACT_MS);
     };
     const disposeCombat = bindExplorationCombat({
-      pointer: document, canvas: gl.domElement, blocked: () => blocked || !!seated.current,
-      onGuard: (active) => { combat.defend = active; },
-      onAttack: () => attack("weapon"),
-      onLeftAction: () => {
+      pointer: document, canvas: gl.domElement, blocked: () => blocked || !!seated.current || sleeping.current,
+      onOffhandRelease: () => { combat.defend = false; },
+      onMainAttack: () => {
+        if (combat.defend && isShield(connection.getView().inventory.publicEquipment.offhand) &&
+            connection.latest?.civic?.arena?.player !== "fighting") return;
+        attack("weapon");
+      },
+      onOffhandUse: () => {
         if (connection.latest?.civic?.arena?.player === "fighting") {
           if (performance.now() - combat.attack >= CIVIC_STRIKE_COOLDOWN_MS) combat.defend = true;
           return;
@@ -276,11 +278,12 @@ const Player = memo(function Player({
       }
       const crop = nearbyCrop(s, connection.latest?.civic?.crops ?? []);
       if (crop) {
-        if (crop.stage === 3) {
+        const interaction = cropInteraction(crop);
+        if (interaction) {
           reach.start = performance.now();
           reach.dx = crop.x - s.x;
           reach.dz = crop.z - s.z;
-          connection.civicCommand("harvest_crop", crop.id);
+          connection.civicCommand(interaction.action, crop.id);
         }
         return;
       }
@@ -354,7 +357,11 @@ const Player = memo(function Player({
     if (!collider) return;
     // Cap physics catch-up bursts to max 3 steps per render frame (smooth down to 10 FPS while preventing freeze spirals)
     if (++stepsThisFrame.current > 3) return;
+    const snapshot = connection.latest;
+    const sparring = snapshot.civic?.arena?.player === "fighting";
+    const shieldEquipped = !sparring && isShield(connection.getView().inventory.publicEquipment.offhand);
     const simulate = (motion: MotionState, input: GameInput) => {
+      const braced = shieldEquipped && input.block;
       // Fast-path: stationary grounded idle with no forces skips Rapier WASM queries completely (0.00ms!)
       if (
         motion.grounded &&
@@ -362,12 +369,14 @@ const Player = memo(function Player({
         !motion.knockbackZ &&
         motion.vertical <= 0 &&
         motion.dodgeUntil <= motion.tick &&
-        input.forward === 0 &&
-        input.right === 0 &&
-        !input.jump &&
-        !input.dodge
+        (braced || (input.forward === 0 && input.right === 0 && !input.jump && !input.dodge))
       ) {
-        const next = { ...motion, tick: motion.tick + 1, animation: "Idle" as const, jumpHeld: false, dodgeHeld: false };
+        const next: MotionState = {
+          ...motion, tick: motion.tick + 1,
+          animation: braced ? "Block" : "Idle",
+          facing: braced ? input.yaw : motion.facing,
+          jumpHeld: input.jump, dodgeHeld: input.dodge,
+        };
         if (input.block) next.spentTick = next.tick;
         else if (next.tick - next.spentTick > 30) {
           next.stamina = Math.min(next.maxStamina ?? 100, next.stamina + 10 / 30);
@@ -388,14 +397,12 @@ const Player = memo(function Player({
           // doors this player has opened do not block them
           (other) => {
             const di = doorHandles.get(other.handle);
-            return di === undefined || !(((input.doors ?? 0) >> di) & 1);
+            return di === undefined || !doorIsOpen(input.doors ?? 0, di);
           },
         );
         return { ...c.computedMovement(), grounded: c.computedGrounded() };
-      });
+      }, shieldEquipped);
     };
-    const snapshot = connection.latest;
-    const sparring = snapshot.civic?.arena?.player === "fighting";
     if (sparring !== sparringMode.current) {
       sparringMode.current = sparring;
       pending.current = [];
@@ -515,17 +522,36 @@ const Player = memo(function Player({
     const p = renderedPosition.current;
     if (visual.current?.parent) visual.current.parent.getWorldPosition(p);
     else p.copy(body.current.translation());
-    p.add(reconcileOffset.current);
+    const snapshot = connection.latest;
+    shieldStamina.current = snapshot?.self.stamina ?? state.current.stamina;
+    const bed = snapshot && restingBlackglassBed(snapshot.self, snapshot.civic?.blackglass);
+    if (bed && !sleeping.current) {
+      seated.current = null;
+      combat.defend = false;
+      combat.boxingStance = false;
+      combat.attack = -10000;
+      combat.drink = -10000;
+    }
+    sleeping.current = !!bed;
+    if (!bed) p.add(reconcileOffset.current);
     // seated: the body stays where the player stood; the visible character moves onto the seat
     const seat = seated.current;
     if (seat && Math.hypot(seat.x - p.x, seat.z - p.z) > 2) seated.current = null; // moved away (server correction)
     if (visual.current) {
-      if (seated.current && seat) {
+      if (bed) {
+        // Keep the movement body beside the bed so standing up restores a clear position.
+        const resting = bed.sleepPose;
+        visual.current.position.set(resting.x - p.x, resting.y - p.y, resting.z - p.z);
+        visual.current.rotation.set(resting.pitch, 0, 0);
+        p.set(bed.x, resting.y, bed.z);
+      } else if (seated.current && seat) {
         visual.current.position.set(seat.x - p.x, seat.base - p.y, seat.z - p.z);
+        visual.current.rotation.x = 0;
         visual.current.rotation.y = seat.yaw;
         p.set(seat.x, seat.base + 0.9, seat.z); // camera follows the seated character
       } else {
         visual.current.position.set(reconcileOffset.current.x, -0.9 + reconcileOffset.current.y, reconcileOffset.current.z);
+        visual.current.rotation.x = 0;
       }
     }
     // Dynamic sprint/dodge FOV feel (subtle speed sensation, respects reducedMotion)
@@ -543,10 +569,14 @@ const Player = memo(function Player({
     const inside = buildingAt(p.x, p.y, p.z);
     view.indoor = inside?.id ?? null;
     view.floor = inside?.floor ?? 0;
-    if (firstPerson.current) {
+    const shieldRaised = combat.defend && isShield(equipment?.offhand) && !sparringMode.current;
+    if (fpBarrier.current) fpBarrier.current.visible = firstPerson.current && !bed && shieldRaised;
+    const eyeDrop = shieldRaised && state.current.grounded ? 0.19 : 0;
+    guardEyeDrop.current += (eyeDrop - guardEyeDrop.current) * (reduced ? 1 : 1 - Math.exp(-clampedDelta * 16));
+    if (firstPerson.current && !bed) {
       // eye level, slightly forward of the neck; the body is hidden so it never blocks the view
       if (visual.current) visual.current.visible = false;
-      const eye = p.y + 0.72;
+      const eye = p.y + 0.72 - guardEyeDrop.current;
       camera.position.set(
         p.x + Math.sin(yaw) * 0.12,
         eye,
@@ -583,51 +613,57 @@ const Player = memo(function Player({
             : 0;
         const fpBoxing = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
         const guardLift = fpBoxing ? 1 : 0;
-        const weaponIn = (id?: string | null) => !!id && ITEM_DEFINITIONS[id as keyof typeof ITEM_DEFINITIONS].category === "weapon";
-        const rightBare = !weaponIn(equipment?.weapon);
+        const rightBare = !equipment?.weapon;
         const leftBare = !equipment?.offhand;
+        const rightSwing = combat.attackHand === "weapon";
+        const swordRight = isSword(equipment?.weapon);
+        const swordLeft = isSword(equipment?.offhand);
         const pk = combat.punchKind;
         if (fpRightHand.current) {
           if (rightBare) {
-            const j = pk === "cross" || pk === "uppercut" ? punchEnv : 0;
+            const j = rightSwing && (pk === "cross" || pk === "uppercut") ? punchEnv : 0;
             const upper = pk === "uppercut" ? j : 0;
             const cross = pk === "cross" ? j : 0;
             fpRightHand.current.position.set(
               0.24 - cross * 0.18 - upper * 0.15,
-              -0.27 + guardLift * 0.08 + bob + cross * 0.09 + (upper < 0 ? upper * 0.45 : upper * 0.22),
-              -0.44 + guardLift * 0.02 - cross * 0.38 - Math.max(0, upper) * 0.22,
+              -0.235 + guardLift * 0.06 + bob + cross * 0.09 + (upper < 0 ? upper * 0.45 : upper * 0.22),
+              -0.58 + guardLift * 0.04 - cross * 0.32 - Math.max(0, upper) * 0.22,
             );
             fpRightHand.current.rotation.set(-0.1 + cross * 0.15 + upper * 0.5, 0.2 - cross * 0.25, 0.15 - cross * 0.65);
           } else {
-            const swing = combat.attackHand === "weapon" ? atkSwing : 0;
-            fpRightHand.current.position.set(0.32, -0.26 + bob, -0.46 - swing * 0.14);
-            fpRightHand.current.rotation.set(-0.35 - swing * 1.15, 0.25 + swing * 0.5, 0.15);
+            const swing = rightSwing && !swordRight ? atkSwing : 0;
+            fpRightHand.current.position.set(0.26, -0.22 + bob, -0.62 - swing * 0.14);
+            fpRightHand.current.rotation.set(-0.37 - swing * 1.15, 0.19 + swing * 0.5, 0.15);
+            if (rightSwing && swordRight) applyFirstPersonSwordSwing(fpRightHand.current, 1, atkElapsed, reduced);
           }
         }
         if (fpLeftHand.current && leftBare && !combat.defend && nowMs - combat.drink >= DRINK_TIME_MS) {
-          const j = pk === "jab" || pk === "hook" ? punchEnv : 0;
+          const j = !rightSwing && (pk === "jab" || pk === "hook") ? punchEnv : 0;
           const jab = pk === "jab" ? j : 0;
           const hook = pk === "hook" ? j : 0;
           fpLeftHand.current.position.set(
             -0.24 + jab * 0.18 + (hook < 0 ? hook * 0.55 : hook * 0.36),
-            -0.27 + guardLift * 0.08 + bob + jab * 0.08 + Math.max(0, hook) * 0.07,
-            -0.44 + guardLift * 0.04 - jab * 0.36 - Math.sin(Math.max(0, hook) * Math.PI) * 0.18,
+            -0.235 + guardLift * 0.06 + bob + jab * 0.08 + Math.max(0, hook) * 0.07,
+            -0.58 + guardLift * 0.04 - jab * 0.32 - Math.sin(Math.max(0, hook) * Math.PI) * 0.18,
           );
           fpLeftHand.current.rotation.set(-0.1 + jab * 0.15, -0.2 + jab * 0.25 + hook * 0.7, -0.15 + jab * 0.65 + hook * 0.35);
         } else if (fpLeftHand.current) {
           const blocking = combat.defend ? 1 : 0;
-          const swing = combat.attackHand === "offhand" ? atkSwing : 0;
+          const swing = !rightSwing && !swordLeft ? atkSwing : 0;
           const drinkTime = (nowMs - combat.drink) / DRINK_TIME_MS;
           const drink = drinkTime >= 0 && drinkTime < 1 ? Math.min(1, drinkTime / 0.28, (1 - drinkTime) / 0.25) : 0;
           fpLeftHand.current.position.set(
-            -0.32 + blocking * 0.14 + drink * 0.22,
-            -0.28 + bob + blocking * 0.12 + drink * 0.22,
-            -0.46 + blocking * 0.04 + drink * 0.28 - swing * 0.14,
+            -0.26 + blocking * 0.05 + drink * 0.18,
+            -0.23 + bob + blocking * 0.09 + drink * 0.22,
+            -0.62 - blocking * 0.025 + drink * 0.31 - swing * 0.14,
           );
-          fpLeftHand.current.rotation.set(-0.25 + blocking * 0.15 - swing * 1.15 + drink * 1.2, -0.25 + blocking * 0.75 - swing * 0.5, -0.15 - drink * 0.4);
+          fpLeftHand.current.rotation.set(-0.31 + blocking * 0.23 - swing * 1.15 + drink * 1.2, -0.22 + blocking * 0.46 - swing * 0.5, -0.15 - drink * 0.4);
+          if (!rightSwing && swordLeft) applyFirstPersonSwordSwing(fpLeftHand.current, -1, atkElapsed, reduced);
         }
-        if (fpBarrier.current) {
-          fpBarrier.current.visible = combat.defend && isShield(equipment?.offhand);
+        if (camera instanceof PerspectiveCamera && camera.aspect < 1.2) {
+          const spread = Math.max(0.38, camera.aspect / 1.2);
+          if (fpLeftHand.current) fpLeftHand.current.position.x *= spread;
+          if (fpRightHand.current) fpRightHand.current.position.x *= spread;
         }
       }
       return;
@@ -638,17 +674,17 @@ const Player = memo(function Player({
     camDist.current +=
       ((inside ? (inside.id === "castle" ? 5.6 : 3.4) : 7) - camDist.current) * (1 - Math.exp(-delta * 6));
     const dist = camDist.current;
-    target.current.set(p.x, p.y + 0.9, p.z);
+    target.current.set(p.x, p.y + (bed ? 0.13 : 0.9), p.z);
     desired.current.set(
       p.x - Math.sin(yaw) * dist * Math.cos(pitch),
-      p.y + 1.1 + Math.sin(pitch) * dist,
+      p.y + (bed ? 1.35 + Math.sin(Math.max(0, pitch)) * dist : 1.1 + Math.sin(pitch) * dist),
       p.z - Math.cos(yaw) * dist * Math.cos(pitch),
     );
     const nowMs = performance.now();
     const boxingActive = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
     if (combat.boxingStance && !boxingActive) combat.boxingStance = false;
-    if (seated.current) {
-      // facing was set with the seat
+    if (bed || seated.current) {
+      // facing was set with the bed or seat
     } else if (
       visual.current &&
       (nowMs - reach.start) / 1000 < REACH_TIME
@@ -689,7 +725,7 @@ const Player = memo(function Player({
       body.current,
       (other) => {
         const di = doorHandles.get(other.handle);
-        return di === undefined || !((mask >> di) & 1);
+        return di === undefined || !doorIsOpen(mask, di);
       },
     );
     const hitDist = hit ? (hit.timeOfImpact ?? (hit as unknown as { toi?: number }).toi ?? maxDistance) : maxDistance;
@@ -707,17 +743,42 @@ const Player = memo(function Player({
     );
     camera.lookAt(target.current);
   }, -50);
-  const skinColor = SKIN_COLORS[appearance.skin] ?? "#d7a279";
-  const sleeveColor =
-    equipment?.chest === "guard_uniform"
-      ? "#9c2b2b"
-      : equipment?.chest === "leather_tunic"
-        ? "#6b472b"
-        : equipment?.chest === "chest_armor"
-          ? "#7c8996"
-          : "#534131";
   const rightWeapon = equipment?.weapon ?? null;
   const leftOffhand = equipment?.offhand ?? null;
+  const fpLightSyncAt = useRef(0);
+
+  useLayoutEffect(() => {
+    fpHands.current?.traverse((o) => o.layers.set(1));
+  }, [rightWeapon, leftOffhand]);
+
+  // Render first-person viewmodel (layer 1) in a separate depth-cleared pass so hands/weapons never clip into buildings or windows
+  useFrame(({ gl, scene, camera }) => {
+    if (!fpHands.current?.visible) {
+      camera.layers.set(0);
+      gl.autoClear = true;
+      gl.render(scene, camera);
+      return;
+    }
+    const now = performance.now();
+    if (now - fpLightSyncAt.current > 1000) {
+      fpLightSyncAt.current = now;
+      scene.traverse((o) => {
+        if ((o as Light).isLight) o.layers.enable(1);
+      });
+    }
+    camera.layers.set(0);
+    gl.autoClear = true;
+    gl.render(scene, camera);
+    const prevBg = scene.background;
+    scene.background = null;
+    camera.layers.set(1);
+    gl.autoClear = false;
+    gl.clearDepth();
+    gl.render(scene, camera);
+    scene.background = prevBg;
+    camera.layers.set(0);
+    gl.autoClear = true;
+  }, 1);
 
 
   return (
@@ -736,107 +797,26 @@ const Player = memo(function Player({
             equipment={equipment}
             animation={animation}
             sprinting={sprinting}
+            sleeping={sleeping}
+            shieldStamina={shieldStamina}
+            reducedMotion={reduced}
             reaching
           />
         </group>
       </RigidBody>
       {/* First-person V-mode hands & equipped right/left hand weapons */}
       <group ref={fpHands} visible={false}>
-        <group ref={fpRightHand} position={[0.32, -0.26, -0.46]} rotation={[-0.35, 0.25, 0.15]}>
-          <mesh position={[0, -0.06, 0.14]} rotation={[Math.PI / 2, 0, 0]}>
-            <capsuleGeometry args={[0.048, 0.22, 4, 8]} />
-            <meshStandardMaterial color={sleeveColor} roughness={0.85} />
-          </mesh>
-          <mesh position={[0, -0.02, -0.02]}>
-            <sphereGeometry args={[0.055, 10, 10]} />
-            <meshStandardMaterial color={skinColor} roughness={0.75} />
-          </mesh>
-          {isArtisanGear(rightWeapon) ? <HeldGear itemId={rightWeapon} /> : rightWeapon && ITEM_DEFINITIONS[rightWeapon].category === "weapon" && <HeldSword itemId={rightWeapon} />}
-        </group>
-        <group ref={fpLeftHand} position={[-0.32, -0.28, -0.46]} rotation={[-0.25, -0.25, -0.15]}>
-          <mesh position={[0, -0.06, 0.14]} rotation={[Math.PI / 2, 0, 0]}>
-            <capsuleGeometry args={[0.048, 0.22, 4, 8]} />
-            <meshStandardMaterial color={sleeveColor} roughness={0.85} />
-          </mesh>
-          <mesh position={[0, -0.02, -0.02]}>
-            <sphereGeometry args={[0.055, 10, 10]} />
-            <meshStandardMaterial color={skinColor} roughness={0.75} />
-          </mesh>
-          {isArtisanGear(leftOffhand) ? <HeldGear itemId={leftOffhand} /> : leftOffhand && ITEM_DEFINITIONS[leftOffhand].category === "weapon" && <HeldSword itemId={leftOffhand} />}
-          <group ref={fpPotion} visible={isPotion(leftOffhand)} position={[0, 0.03, -0.05]}>
+        <FirstPersonArm armRef={fpRightHand} side={1} appearance={appearance} item={rightWeapon} reducedMotion={reduced} />
+        <FirstPersonArm armRef={fpLeftHand} side={-1} appearance={appearance} item={leftOffhand} reducedMotion={reduced}>
+          <group ref={fpPotion} visible={isPotion(leftOffhand)} position={[0.012, 0.03, -0.095]}>
             <mesh><sphereGeometry args={[0.065, 12, 10]} /><meshStandardMaterial color={leftOffhand && ITEM_DEFINITIONS[leftOffhand].element ? ELEMENT_COLORS[ITEM_DEFINITIONS[leftOffhand].element!] : "#be343b"} roughness={0.18} /></mesh>
             <mesh position={[0, 0.075, 0]}><cylinderGeometry args={[0.02, 0.025, 0.07, 10]} /><meshStandardMaterial color="#bacbd0" metalness={0.4} roughness={0.2} /></mesh>
           </group>
-          {leftOffhand === "wooden_shield" && (
-            <group position={[0.04, 0.04, -0.08]} rotation={[0, 0.45, 0]}>
-              <mesh rotation={[Math.PI / 2, 0, 0]}>
-                <cylinderGeometry args={[0.19, 0.19, 0.032, 16]} />
-                <meshStandardMaterial color="#8c6239" roughness={0.8} />
-              </mesh>
-              <mesh position={[0, 0, -0.02]}>
-                <sphereGeometry args={[0.045, 10, 8]} />
-                <meshStandardMaterial color="#8a96a3" metalness={0.7} roughness={0.35} />
-              </mesh>
-            </group>
-          )}
-          {(leftOffhand === "iron_shield" || leftOffhand === "fire_shield" || leftOffhand === "lightning_shield") && (
-            <group position={[0.04, 0.04, -0.08]} rotation={[0, 0.45, 0]}>
-              <mesh>
-                <boxGeometry args={[0.28, 0.38, 0.036]} />
-                <meshStandardMaterial color={leftOffhand && ITEM_DEFINITIONS[leftOffhand].element ? ELEMENT_COLORS[ITEM_DEFINITIONS[leftOffhand].element!] : "#8a96a3"} metalness={0.75} roughness={0.3} />
-              </mesh>
-              <mesh position={[0, 0, -0.022]}>
-                <boxGeometry args={[0.04, 0.32, 0.015]} />
-                <meshStandardMaterial color="#c7a354" metalness={0.75} roughness={0.3} />
-              </mesh>
-            </group>
-          )}
-        </group>
-        <mesh ref={fpBarrier} position={[0, -0.05, -0.68]} visible={false}>
-          <sphereGeometry args={[0.52, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.65]} />
-          <meshStandardMaterial
-            color="#60efff"
-            emissive="#0ea5e9"
-            emissiveIntensity={1.6}
-            transparent
-            opacity={0.28}
-            depthWrite={false}
-          />
-        </mesh>
+        </FirstPersonArm>
+        {isShield(equipment?.offhand) && <ShieldBarrier meshRef={fpBarrier} shield={equipment?.offhand}
+          stamina={shieldStamina} reducedMotion={reduced} firstPerson />}
       </group>
     </>
   );
 });
 export default Player;
-
-function HeldGear({ itemId }: { itemId: ArtisanGearId }) {
-  const model = useMemo(() => createGearModel(itemId), [itemId]);
-  return <group rotation={[-0.55, 0, -0.2]} scale={0.65}><primitive object={model} /></group>;
-}
-
-function HeldSword({ itemId }: { itemId: NonNullable<PublicEquippedItems["weapon"]> }) {
-  const bladeColor = ITEM_DEFINITIONS[itemId].element ? ELEMENT_COLORS[ITEM_DEFINITIONS[itemId].element!] : itemId === "wooden_sword" ? "#8c6239" : itemId === "stone_sword" ? "#8f9499" : itemId === "gem_sword" ? "#54d0ff" : "#d8e2ec";
-  return (<group position={[0, 0.04, -0.04]} rotation={[-0.55, 0, 0]}>
-              <mesh position={[0, 0, 0]}>
-                <cylinderGeometry args={[0.018, 0.018, 0.14, 8]} />
-                <meshStandardMaterial color="#4e3422" roughness={0.8} />
-              </mesh>
-              <mesh position={[0, 0.08, 0]}>
-                <boxGeometry args={[0.16, 0.03, 0.04]} />
-                <meshStandardMaterial
-                  color={itemId === "wooden_sword" ? "#6d4c2f" : "#c7a354"}
-                  metalness={itemId === "wooden_sword" ? 0.1 : 0.7}
-                  roughness={0.35}
-                />
-              </mesh>
-              <mesh position={[0, 0.36, 0]}>
-                <boxGeometry args={[0.055, 0.54, 0.016]} />
-                <meshStandardMaterial
-                  color={bladeColor}
-                  emissive={ITEM_DEFINITIONS[itemId].element ? bladeColor : itemId === "gem_sword" ? "#1e7fa8" : "#000000"}
-                  metalness={itemId === "wooden_sword" || itemId === "stone_sword" ? 0.1 : 0.75}
-                  roughness={0.3}
-                />
-              </mesh>
-            </group>);
-}

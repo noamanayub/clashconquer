@@ -412,9 +412,16 @@ export function faceTexture(skinHex: string) {
       FH,
       (g) => {
         const skin = new Color(skinHex),
+          luma = 0.2126 * skin.r + 0.7152 * skin.g + 0.0722 * skin.b,
+          darkSkin = luma < 0.28,
           tone = (target: string, t: number) => skin.clone().lerp(new Color(target), t),
-          flush = tone("#b0322c", 0.4), shadow = tone("#3b1a12", 0.6), cool = tone("#4d5a60", 0.35), lip = tone("#9a3634", 0.64),
-          dark = skin.clone().multiplyScalar(0.06), stubble = tone("#221a15", 0.8), scalp = tone("#1b1512", 0.72),
+          flush = darkSkin ? tone("#8a2b24", 0.32) : tone("#b0322c", 0.4),
+          shadow = darkSkin ? skin.clone().multiplyScalar(0.45) : tone("#3b1a12", 0.6),
+          cool = darkSkin ? tone("#2b2936", 0.35) : tone("#4d5a60", 0.35),
+          lip = darkSkin ? tone("#5e2422", 0.52) : tone("#9a3634", 0.64),
+          dark = skin.clone().multiplyScalar(0.06),
+          stubble = darkSkin ? tone("#120d0a", 0.72) : tone("#221a15", 0.8),
+          scalp = tone("#1b1512", 0.72),
           px = (X: number, Y: number): XY => {
             const [u, v] = faceUV(frontTheta(X, Y), Y);
             return [u * FW, (1 - v) * FH];
@@ -718,6 +725,94 @@ export function eyeTexture(irisHex: string) {
         g.beginPath();
         g.arc(C + R * 0.25, C + R * 0.22, R * 0.075, 0, TAU);
         g.fill();
+      },
+      false,
+    ),
+  );
+}
+
+/** Skull face map for skeleton guardians: hollowed eye sockets, nasal cavity, bone sutures, and teeth */
+export function skeletonFaceTexture(boneHex = "#dcd2b4") {
+  return sharedTexture(`skeleton-face:${boneHex}`, () =>
+    canvasTexture(
+      FW,
+      FH,
+      (g) => {
+        const bone = new Color(boneHex),
+          hollow = new Color("#191412"),
+          crease = new Color("#5e5344"),
+          px = (X: number, Y: number): XY => {
+            const [u, v] = faceUV(frontTheta(X, Y), Y);
+            return [u * FW, (1 - v) * FH];
+          },
+          both = (fn: (s: number) => void) => {
+            fn(-1);
+            fn(1);
+          };
+
+        g.fillStyle = css(bone);
+        g.fillRect(0, 0, FW, FH);
+
+        // Weathered bone mottling and temple/cheek hollows
+        for (let i = 0; i < 220; i++) {
+          const x = hash(i * 4.7) * FW,
+            y = hash(i * 9.1) * FH,
+            r = (3 + hash(i * 2.3) * 8) * FS;
+          g.fillStyle = css(i % 2 === 0 ? crease : bone.clone().multiplyScalar(0.86), 0.12);
+          g.beginPath();
+          g.arc(x, y, r, 0, TAU);
+          g.fill();
+        }
+        both((s) => {
+          const [cx, cy] = px(s * 0.044, 0.066);
+          const gr = g.createRadialGradient(cx, cy, 2, cx, cy, 26 * FS);
+          gr.addColorStop(0, css(hollow, 0.55));
+          gr.addColorStop(1, css(hollow, 0));
+          g.fillStyle = gr;
+          g.beginPath();
+          g.arc(cx, cy, 26 * FS, 0, TAU);
+          g.fill();
+        });
+
+        // Deep dark eye sockets + cut-out eye openings so glowing red eyes sit inside sockets
+        both((s) => {
+          const [ex, ey] = px(s * EYE.x, EYE.y);
+          const gr = g.createRadialGradient(ex, ey, 6 * FS, ex, ey, 24 * FS);
+          gr.addColorStop(0, css(hollow, 0.98));
+          gr.addColorStop(0.65, css(hollow, 0.85));
+          gr.addColorStop(1, css(hollow, 0));
+          g.fillStyle = gr;
+          g.beginPath();
+          g.arc(ex, ey, 24 * FS, 0, TAU);
+          g.fill();
+
+          g.globalCompositeOperation = "destination-out";
+          g.fillStyle = "#000";
+          g.beginPath();
+          g.ellipse(ex, ey, 11 * FS, 9 * FS, 0, 0, TAU);
+          g.fill();
+          g.globalCompositeOperation = "source-over";
+        });
+
+        // Inverted-heart nasal cavity
+        const [nx, ny] = px(0, 0.082);
+        g.fillStyle = css(hollow, 0.94);
+        g.beginPath();
+        g.moveTo(nx, ny - 14 * FS);
+        g.lineTo(nx + 9 * FS, ny + 8 * FS);
+        g.lineTo(nx, ny + 5 * FS);
+        g.lineTo(nx - 9 * FS, ny + 8 * FS);
+        g.closePath();
+        g.fill();
+
+        // Exposed skeletal teeth grin
+        const [mx, my] = px(0, 0.045);
+        g.fillStyle = css(hollow, 0.92);
+        g.fillRect(mx - 28 * FS, my - 5 * FS, 56 * FS, 12 * FS);
+        g.fillStyle = css(bone.clone().lerp(new Color("#fff9ea"), 0.35));
+        for (let t = -4; t <= 4; t++) {
+          g.fillRect(mx + t * 5.8 * FS - 2.1 * FS, my - 4 * FS, 4.2 * FS, 10 * FS);
+        }
       },
       false,
     ),

@@ -1,6 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUILDINGS, DOORS, buildingAt, canReachDoor, stairBoxes, toWorld } from "./buildings.ts";
+import { BUILDINGS, DOORS, buildingAt, canReachDoor, propBox, slabBoxes, stairBoxes, toWorld, wallBoxes, type Box } from "./buildings.ts";
+
+test("solid furniture never clips walls, stairs, floors or other furniture", () => {
+  const hit = (a: Box, b: Box) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 - 0.01 &&
+    Math.abs(a.z - b.z) < (a.d + b.d) / 2 - 0.01 && Math.abs(a.y - b.y) < (a.h + b.h) / 2 - 0.01;
+  for (const def of BUILDINGS) {
+    const fixed = [...wallBoxes(def).map((w) => w.box), ...stairBoxes(def), ...slabBoxes(def)];
+    const props = def.props.filter((p) => !p.hidden && p.solid !== false).map((p) => ({ p, b: propBox(def, p) }));
+    props.forEach(({ p, b }, i) => {
+      assert.ok(!fixed.some((f) => hit(b, f)), `${def.id} prop at ${p.x},${p.z} clips the structure`);
+      assert.ok(!props.slice(i + 1).some((q) => hit(b, q.b)), `${def.id} prop at ${p.x},${p.z} overlaps another prop`);
+    });
+  }
+});
 
 test("house camera detects enclosed rooms without treating the empty L-shaped corner as indoors", () => {
   const house = BUILDINGS.find((b) => b.id === "hearth")!;

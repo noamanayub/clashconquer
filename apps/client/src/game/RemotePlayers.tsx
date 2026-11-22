@@ -1,6 +1,7 @@
 import { memo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { MathUtils, Vector3, type Group } from "three";
+import { BLACKGLASS_BED_BY_ID } from "@clash/shared";
 import type { PublicPlayer } from "@clash/shared/multiplayer";
 import type { MotionAnimation } from "@clash/shared/motion";
 import type { RealmConnection } from "../network/connection";
@@ -16,7 +17,8 @@ function RemotePlayer({
   labels: Map<string, HTMLDivElement>;
 }) {
   const group = useRef<Group>(null),
-    point = useRef(new Vector3());
+    point = useRef(new Vector3()),
+    sleeping = useRef(false);
   const [animation, setAnimation] = useState<MotionAnimation>("Idle");
   const { camera, size } = useThree();
   useFrame((_, delta) => {
@@ -44,20 +46,27 @@ function RemotePlayer({
     const x = MathUtils.lerp(a.x, b.x, t),
       y = MathUtils.lerp(a.y, b.y, t),
       z = MathUtils.lerp(a.z, b.z, t);
-    group.current.position.set(x, y - 0.9, z);
-    const facing =
-        a.facing +
-        Math.atan2(Math.sin(b.facing - a.facing), Math.cos(b.facing - a.facing)) *
-          t,
-      turn = facing - group.current.rotation.y;
-    group.current.rotation.y +=
-      Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-delta * 12));
+    const bed = b.restingBedId ? BLACKGLASS_BED_BY_ID.get(b.restingBedId) : undefined;
+    sleeping.current = !!bed;
+    if (bed) {
+      const pose = bed.sleepPose;
+      group.current.position.set(pose.x, pose.y, pose.z);
+      group.current.rotation.set(pose.pitch, 0, 0);
+    } else {
+      group.current.position.set(x, y - 0.9, z);
+      group.current.rotation.x = 0;
+      const facing = a.facing + Math.atan2(Math.sin(b.facing - a.facing), Math.cos(b.facing - a.facing)) * t;
+      const turn = facing - group.current.rotation.y;
+      group.current.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-delta * 12));
+    }
     const speed = Math.hypot(b.x - a.x, b.z - a.z);
     const resolvedAnim = b.animation === "Idle" && speed > 0.05 ? "Walk" : b.animation;
     if (animation !== resolvedAnim) setAnimation(resolvedAnim);
     const label = labels.get(player.id);
     if (label) {
-      point.current.set(x, y + 1.25, z).project(camera);
+      if (bed) point.current.set(bed.x, bed.sleepPose.y + 0.7, bed.z);
+      else point.current.set(x, y + 1.25, z);
+      point.current.project(camera);
       label.hidden = point.current.z > 1 || point.current.z < -1;
       label.style.transform = `translate(${((point.current.x + 1) * size.width) / 2}px,${((1 - point.current.y) * size.height) / 2}px) translate(-50%,-100%)`;
     }
@@ -68,6 +77,7 @@ function RemotePlayer({
         appearance={player.appearance}
         equipment={player.equipment}
         animation={animation}
+        sleeping={sleeping}
       />
     </group>
   );

@@ -14,6 +14,7 @@ import {
   MAX_ENERGY,
   MOVE,
   OBSTACLES,
+  PRISON_KEY_IDS,
   SPAWN,
   type Appearance,
   type DuelLocationState,
@@ -34,7 +35,9 @@ import { digest, token } from "../security.js";
 import { HttpError } from "../http-error.js";
 import { initializePhysics } from "./physics.js";
 import { InventoryService } from "./inventory.js";
+import { ExpansionService } from "./expansion-service.js";
 import { LobbyRoom, PublicWorldRoom, type SessionRoom } from "./rooms.js";
+import { TDMRoom } from "./tdm.js";
 type SeatReservation = Awaited<ReturnType<typeof matchMaker.joinById>>;
 
 export interface Lease {
@@ -45,7 +48,7 @@ export interface Lease {
   authExpiresAt: number;
   username: string;
   appearance: Appearance;
-  mode: "public" | "lobby";
+  mode: "public" | "lobby" | "tdm";
   roomId: string;
   generation: string;
   clientId: string;
@@ -61,7 +64,10 @@ export interface Lease {
   inputs: WorldInput[];
   vitals: PlayerVitals;
   inventory: InventorySnapshot;
+  storage?: InventorySnapshot;
   progression: PlayerProgression;
+  challenges?: import("@clash/shared").PlayerChallengeView[];
+  blockedUsers?: Set<string>;
   locationState: DuelLocationState;
   duelId: string | null;
   unsettledDuelId: string | null;
@@ -94,23 +100,27 @@ export class MultiplayerService {
   readonly presence = new Map<string, number>();
   readonly creationKey = token();
   readonly inventory: InventoryService;
+  readonly expansion: ExpansionService;
   private gameServer?: Server;
   private timer?: NodeJS.Timeout;
   private validating = false;
   private lastSessionSweepAt = 0;
   private publicAdmission: Promise<unknown> = Promise.resolve();
   private stopping = false;
+  draining = false;
   readonly graceSeconds = RECONNECT_SECONDS;
   constructor(
     readonly prisma: PrismaClient,
     readonly config: Config,
   ) {
     this.inventory = new InventoryService(prisma);
+    this.expansion = new ExpansionService(prisma);
   }
   async start() {
     if (this.gameServer) return;
     await initializePhysics();
     await this.inventory.ensureCatalog();
+    await this.expansion.ensureCatalog();
     await this.prisma.roomConfig.updateMany({
       where: { status: "lobby" },
       data: { status: "closed" },
@@ -135,6 +145,10 @@ export class MultiplayerService {
       creationKey: this.creationKey,
     });
     server.define("private_lobby", LobbyRoom, {
+      service: this,
+      creationKey: this.creationKey,
+    });
+    server.define("tdm_room", TDMRoom, {
       service: this,
       creationKey: this.creationKey,
     });
@@ -197,6 +211,12 @@ export class MultiplayerService {
         "REALM_UNAVAILABLE",
         "The realm is not ready. Please try again.",
       );
+    if (this.draining)
+      throw new HttpError(
+        503,
+        "HOST_DRAINING",
+        "This host is draining for maintenance. Please retry shortly.",
+      );
     if (this.leases.has(userId))
       throw new HttpError(
         409,
@@ -212,8 +232,9 @@ export class MultiplayerService {
     config: PrivateRoomConfig,
   ) {
     this.ensureAvailable(userId);
+    const roomMode: Lease["mode"] = config.mode === "tdm" ? "tdm" : "lobby";
     // Reserve identity before any asynchronous operation, including room creation.
-    const lease = await this.reserveIdentity(userId, authSessionId, "lobby");
+    const lease = await this.reserveIdentity(userId, authSessionId, roomMode);
     let roomId = "";
     try {
       const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -224,18 +245,24 @@ export class MultiplayerService {
           () => alphabet[randomInt(alphabet.length)],
         ).join("");
       } while (this.codes.has(digest(code)));
-      const room = await matchMaker.createRoom("private_lobby", {
-        config,
-        ownerId: userId,
-        code,
-      });
+      const room = await matchMaker.createRoom(
+        roomMode === "tdm" ? "tdm_room" : "private_lobby",
+        {
+          config,
+          ownerId: userId,
+          code,
+        },
+      );
       roomId = room.roomId;
       await this.prisma.roomConfig.create({
         data: {
           id: roomId,
           ownerId: userId,
           codeHash: digest(code),
-          ...config,
+          name: config.name,
+          capacity: config.capacity,
+          encounter: config.encounter,
+          zoneEnabled: config.zoneEnabled,
         },
       });
       this.codes.set(digest(code), roomId);
@@ -249,27 +276,40 @@ export class MultiplayerService {
   async admit(
     userId: string,
     authSessionId: string,
-    mode: "public" | "lobby",
+    mode: "public" | "lobby" | "tdm",
     roomId?: string,
     invited = false,
   ) {
     this.ensureAvailable(userId);
-    const lease = await this.reserveIdentity(userId, authSessionId, mode);
+    const targetRoom = roomId ? this.rooms.get(roomId) : undefined;
+    const effectiveMode: Lease["mode"] =
+      mode === "tdm" || (mode === "lobby" && targetRoom?.mode === "tdm")
+        ? "tdm"
+        : mode;
+    const lease = await this.reserveIdentity(
+      userId,
+      authSessionId,
+      effectiveMode,
+    );
     try {
-      if (mode === "lobby") {
-        if (!invited)
+      if (effectiveMode === "lobby" || effectiveMode === "tdm") {
+        if (!invited && mode !== "tdm")
           throw new HttpError(
             403,
             "INVITATION_REQUIRED",
             "Join private rooms with their invitation code.",
           );
         const target = roomId ? this.rooms.get(roomId) : undefined;
-        if (!target || target.mode !== "lobby")
+        if (
+          !target ||
+          (target.mode !== "lobby" && target.mode !== "tdm")
+        )
           throw new HttpError(
             404,
             "ROOM_EXPIRED",
             "That private room has expired. Ask for a new invitation.",
           );
+        lease.mode = target.mode;
         return await this.reserveSeat(lease, target.roomId);
       }
       // Serialize shard allocation so each public lobby fills to capacity before spilling to the next.
@@ -499,7 +539,7 @@ export class MultiplayerService {
       y: SPAWN[1],
       z: SPAWN[2] + Math.floor(index / 2) * 2,
     };
-    const [saved, inventory, progression] = await Promise.all([
+    const [saved, inventory, storage, progression, challenges, blockedUsers] = await Promise.all([
       this.prisma.worldSave.upsert({
         where: { userId: lease.userId },
         create: {
@@ -517,30 +557,23 @@ export class MultiplayerService {
         update: { generation: lease.generation },
       }),
       this.inventory.getOrCreateSnapshot(lease.userId, "PUBLIC", "public"),
-      this.prisma.progression.upsert({
-        where: { userId: lease.userId },
-        create: {
-          userId: lease.userId,
-          xp: 0,
-          level: 1,
-          skillPoints: 0,
-          revision: 0,
-        },
-        update: {},
-      }),
+      this.inventory.getOrCreateSnapshot(lease.userId, "PUBLIC", "storage"),
+      this.expansion.getProgression(lease.userId),
+      this.expansion.getPlayerChallenges(lease.userId),
+      this.expansion.getBlockedUserIds(lease.userId),
     ]);
-    lease.inventory = inventory;
-    lease.progression = {
-      xp: progression.xp,
-      level: progression.level,
-      skillPoints: progression.skillPoints,
-      revision: progression.revision,
-    };
+    lease.storage = storage;
+    lease.progression = progression;
+    lease.challenges = challenges;
+    lease.blockedUsers = blockedUsers;
     const limits = loadoutVitalLimits(inventory.stats);
     const parsedVitals = vitalsSchema.safeParse(saved.vitals);
     const { civicSaveSchema, freshCivicSave } = await import("@clash/shared");
     const civic = civicSaveSchema.safeParse((saved.vitals as { civic?: unknown })?.civic);
     lease.civic = civic.success ? civic.data : freshCivicSave();
+    lease.inventory = !lease.civic.jailed && inventory.items.some((item) => PRISON_KEY_IDS.includes(item.definitionId))
+      ? await this.inventory.removeItems(lease.userId, "PUBLIC", "public", PRISON_KEY_IDS)
+      : inventory;
     const rawPenalty = (saved.vitals as { penaltyUntil?: unknown })?.penaltyUntil;
     lease.penaltyUntil =
       typeof rawPenalty === "number" && rawPenalty > Date.now()
@@ -652,6 +685,7 @@ export class MultiplayerService {
       });
   }
   async release(lease: Lease) {
+    this.expansion.releaseUserTickets(lease.userId);
     this.tickets.delete(lease.ticket);
     if (lease.seatCounted && lease.roomId) {
       lease.seatCounted = false;
@@ -754,6 +788,7 @@ export class MultiplayerService {
   }
   async close() {
     this.stopping = true;
+    this.draining = false;
     if (this.timer) clearInterval(this.timer);
     if (this.gameServer) {
       for (const l of [...this.leases.values()]) await this.leave(l.userId);
@@ -761,5 +796,322 @@ export class MultiplayerService {
       this.gameServer = undefined;
     }
     this.presence.clear();
+  }
+
+  /**
+   * Phase 7 Task 5 & 6: Graceful host drain before maintenance or release rollout.
+   * Refuses new admissions, aborts uncommitted transfers, waits up to `deadlineMs` for
+   * active arenas to settle, checkpoints public worlds, and aborts any private survival
+   * matches exceeding the drain deadline as `no-contest` (`aborted`).
+   */
+  async beginDrain(options?: { deadlineMs?: number }): Promise<{
+    draining: true;
+    publicCheckpointed: number;
+    arenasSettled: number;
+    privateMatchesAborted: number;
+  }> {
+    this.draining = true;
+    const deadlineMs = options?.deadlineMs ?? 2000;
+    const deadline = Date.now() + deadlineMs;
+
+    for (const userId of this.leases.keys()) {
+      this.expansion.releaseUserTickets(userId);
+    }
+
+    let publicCheckpointed = 0;
+    let arenasSettled = 0;
+    let privateMatchesAborted = 0;
+
+    // 1. Cancel uncommitted TRANSFERRING duels immediately
+    for (const room of this.rooms.values()) {
+      if (room.mode === "tdm") continue;
+      const coordinator =
+        room.mode === "public"
+          ? (room as PublicWorldRoom).duels
+          : (room as LobbyRoom).survival.duels;
+      coordinator.challenges.clear();
+      for (const duel of [...coordinator.duels.values()]) {
+        if (duel.state === "TRANSFERRING") {
+          await coordinator.abortPreStartDuel(
+            duel.duelId,
+            "Server is draining for maintenance.",
+          );
+        }
+      }
+    }
+
+    // 2. Wait up to deadlineMs for active ARENA / RESULT_PENDING duels to settle
+    while (Date.now() < deadline) {
+      let activeDuels = 0;
+      for (const room of this.rooms.values()) {
+        if (room.mode === "tdm") continue;
+        const coordinator =
+          room.mode === "public"
+            ? (room as PublicWorldRoom).duels
+            : (room as LobbyRoom).survival.duels;
+        await coordinator.reconcilePending().catch(() => {});
+        activeDuels += coordinator.duels.size;
+      }
+      if (activeDuels === 0) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    // 3. Checkpoint public worlds and abort any private survival/TDM matches exceeding the drain deadline as no-contest
+    for (const room of this.rooms.values()) {
+      if (room.mode === "public") {
+        const pub = room as PublicWorldRoom;
+        await pub.duels.reconcilePending().catch(() => {});
+        await pub.flushCheckpoint().catch(() => {});
+        publicCheckpointed++;
+      } else if (room.mode === "lobby") {
+        const lob = room as LobbyRoom;
+        await lob.survival.duels.reconcilePending().catch(() => {});
+        if (
+          lob.survival.status === "COUNTDOWN" ||
+          lob.survival.status === "ACTIVE" ||
+          lob.survival.status === "SETTLING"
+        ) {
+          await lob.survival.dispose();
+          privateMatchesAborted++;
+        }
+      } else if (room.mode === "tdm") {
+        const tdm = room as TDMRoom;
+        if (tdm.status === "ACTIVE" || tdm.status === "COUNTDOWN") {
+          await tdm.finalizeMatch("aborted", "aborted", null).catch(() => {});
+          privateMatchesAborted++;
+        }
+      }
+    }
+
+    const appliedCount = await this.prisma.outboxEvent.count({
+      where: { status: "applied" },
+    });
+    arenasSettled = appliedCount;
+
+    return {
+      draining: true,
+      publicCheckpointed,
+      arenasSettled,
+      privateMatchesAborted,
+    };
+  }
+
+  resumeAdmissions() {
+    this.draining = false;
+  }
+
+  /**
+   * Phase 7 Task 6: Observability metrics and threshold alerts.
+   */
+  async getMetricsAndAlerts() {
+    const percentile95 = (values: readonly number[]): number => {
+      if (!values.length) return 0;
+      const sorted = [...values].sort((a, b) => a - b);
+      const idx = Math.min(
+        sorted.length - 1,
+        Math.floor(sorted.length * 0.95),
+      );
+      return Number(sorted[idx]!.toFixed(3));
+    };
+
+    const worldSamples: number[] = [];
+    const arenaSamples: number[] = [];
+    let activeArenas = 0;
+    let inMemoryPendingOutcomes = 0;
+    for (const room of this.rooms.values()) {
+      if (room.mode === "public") {
+        const pub = room as PublicWorldRoom;
+        worldSamples.push(...pub.timings);
+        arenaSamples.push(...pub.duels.timings);
+        activeArenas += pub.duels.duels.size;
+        for (const d of pub.duels.duels.values()) {
+          if (d.state === "RESULT_PENDING") inMemoryPendingOutcomes++;
+        }
+      } else if (room.mode === "lobby") {
+        const lob = room as LobbyRoom;
+        arenaSamples.push(...lob.survival.duels.timings);
+        activeArenas += lob.survival.duels.duels.size;
+        for (const d of lob.survival.duels.duels.values()) {
+          if (d.state === "RESULT_PENDING") inMemoryPendingOutcomes++;
+        }
+      }
+    }
+
+    const pendingOutbox = await this.prisma.outboxEvent.findMany({
+      where: { status: "pending" },
+      orderBy: { createdAt: "asc" },
+      take: 50,
+    });
+    const now = Date.now();
+    const oldestPendingOutcomeMs =
+      pendingOutbox.length > 0
+        ? Math.max(0, now - pendingOutbox[0]!.createdAt.getTime())
+        : 0;
+
+    const worldTickP95Ms = percentile95(worldSamples);
+    const arenaTickP95Ms = percentile95(arenaSamples);
+    const rssMiB = Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+    const alerts: string[] = [];
+    if (this.draining) alerts.push("host_draining");
+    if (oldestPendingOutcomeMs > 30_000) alerts.push("pending_outcome_stalled");
+    if (worldTickP95Ms > 25) alerts.push("world_tick_budget_breach");
+    if (arenaTickP95Ms > 12) alerts.push("arena_tick_budget_breach");
+
+    return {
+      draining: this.draining,
+      activeSessions: this.leases.size,
+      connectedSessions: [...this.leases.values()].filter((l) => l.connected)
+        .length,
+      maxSessions: this.config.REALM_MAX_SESSIONS,
+      publicShardCapacity: this.config.PUBLIC_SHARD_CAPACITY,
+      publicShards: this.publicShardIds.length,
+      totalRooms: this.rooms.size,
+      activeArenas,
+      worldTickP95Ms,
+      arenaTickP95Ms,
+      rssMiB,
+      pendingOutcomesCount: pendingOutbox.length + inMemoryPendingOutcomes,
+      oldestPendingOutcomeMs,
+      alerts,
+    };
+  }
+
+  /**
+   * Phase 7 Task 6: Crash-recovery & backup-restore reconciliation drill.
+   * Reconciles unapplied outbox events, unlocks containers from interrupted transfers,
+   * aborts orphaned private matches as no-contest, and verifies grant ledger uniqueness.
+   */
+  async reconcileStartupAndVerifyLedger(): Promise<{
+    reconciledOutboxCount: number;
+    abortedTransfersCount: number;
+    abortedOrphanMatchesCount: number;
+    totalRewardGrants: number;
+    uniqueGrantKeys: number;
+  }> {
+    let reconciledOutboxCount = 0;
+    let abortedTransfersCount = 0;
+    let abortedOrphanMatchesCount = 0;
+
+    // 1. Reconcile any live room pending outcomes first
+    for (const room of this.rooms.values()) {
+      if (room.mode === "tdm") continue;
+      const coordinator =
+        room.mode === "public"
+          ? (room as PublicWorldRoom).duels
+          : (room as LobbyRoom).survival.duels;
+      await coordinator.reconcilePending().catch(() => {});
+    }
+
+    // 2. Reconcile remaining pending OutboxEvents whose destination room is no longer live
+    const pendingEvents = await this.prisma.outboxEvent.findMany({
+      where: { status: "pending" },
+      take: 100,
+    });
+    for (const evt of pendingEvents) {
+      if (this.rooms.has(evt.destination)) continue;
+      const payload = evt.payload as { duelId?: string } | null;
+      await this.prisma.$transaction(async (tx) => {
+        await tx.appliedEvent.upsert({
+          where: {
+            consumerId_eventId: {
+              consumerId: evt.destination,
+              eventId: evt.eventId,
+            },
+          },
+          create: {
+            consumerId: evt.destination,
+            eventId: evt.eventId,
+          },
+          update: {},
+        });
+        await tx.outboxEvent.update({
+          where: { eventId: evt.eventId },
+          data: { status: "applied" },
+        });
+        if (payload?.duelId) {
+          const transfer = await tx.duelTransfer.findUnique({
+            where: { duelId: payload.duelId },
+          });
+          if (transfer) {
+            await tx.duelTransfer.update({
+              where: { duelId: transfer.duelId },
+              data: { state: "COMPLETED" },
+            });
+            await tx.inventoryContainer.updateMany({
+              where: {
+                userId: { in: [transfer.playerAId, transfer.playerBId] },
+              },
+              data: { locked: false },
+            });
+          }
+        }
+      });
+      reconciledOutboxCount++;
+    }
+
+    // 3. Abort any orphaned TRANSFERRING duel transfers whose parent room is not live and unlock their containers
+    const stuckTransfers = await this.prisma.duelTransfer.findMany({
+      where: { state: "TRANSFERRING" },
+      take: 100,
+    });
+    for (const tr of stuckTransfers) {
+      if (this.rooms.has(tr.parentId)) continue;
+      await this.prisma.$transaction([
+        this.prisma.duelTransfer.update({
+          where: { duelId: tr.duelId },
+          data: { state: "ABORTED" },
+        }),
+        this.prisma.inventoryContainer.updateMany({
+          where: { userId: { in: [tr.playerAId, tr.playerBId] } },
+          data: { locked: false },
+        }),
+      ]);
+      abortedTransfersCount++;
+    }
+
+    // 4. Mark any orphaned private Match rows (whose room is not live) as ABORTED (no-contest)
+    const activeMatches = await this.prisma.match.findMany({
+      where: {
+        status: {
+          in: [
+            "COUNTDOWN",
+            "ACTIVE",
+            "SETTLING",
+            "countdown",
+            "active",
+            "settling",
+          ],
+        },
+      },
+      take: 100,
+    });
+    for (const m of activeMatches) {
+      if (this.rooms.has(m.roomId)) continue;
+      await this.prisma.$transaction([
+        this.prisma.match.update({
+          where: { id: m.id },
+          data: { status: "ABORTED", endedAt: new Date() },
+        }),
+        this.prisma.inventoryContainer.deleteMany({
+          where: { scope: "MATCH", scopeId: m.id },
+        }),
+      ]);
+      abortedOrphanMatchesCount++;
+    }
+
+    // 5. Verify durable grant uniqueness invariant
+    const grants = await this.prisma.rewardGrant.findMany({
+      select: { grantKey: true },
+    });
+    const uniqueKeys = new Set(grants.map((g) => g.grantKey));
+
+    return {
+      reconciledOutboxCount,
+      abortedTransfersCount,
+      abortedOrphanMatchesCount,
+      totalRewardGrants: grants.length,
+      uniqueGrantKeys: uniqueKeys.size,
+    };
   }
 }

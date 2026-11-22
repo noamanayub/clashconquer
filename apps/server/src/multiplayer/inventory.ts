@@ -2,6 +2,7 @@ import type { PrismaClient } from "../../generated/prisma/client.js";
 import {
   BASE_INVENTORY_SLOTS,
   CONTENT_VERSION,
+  CRAFTING_RECIPES,
   INVENTORY_SLOTS,
   ITEM_DEFINITIONS,
   NPC_TRADE_COOLDOWN_MS,
@@ -27,13 +28,20 @@ export type StockChange = { shopId: string; itemId: ItemId; delta: number; minim
 export type StockRow = { shopId: string; itemId: string; quantity: number; revision: number };
 
 function assertScope(scope: InventoryScope, scopeId: string) {
-  if (scope === "PUBLIC" && scopeId !== "public")
+  if (
+    scope === "PUBLIC" &&
+    scopeId !== "public" &&
+    scopeId !== "storage"
+  )
     throw new HttpError(
       403,
       "SCOPE_MISMATCH",
-      "Public inventory requires the public scope identifier.",
+      "Public inventory requires the public or storage scope identifier.",
     );
-  if (scope === "MATCH" && (!scopeId || scopeId === "public"))
+  if (
+    scope === "MATCH" &&
+    (!scopeId || scopeId === "public" || scopeId === "storage")
+  )
     throw new HttpError(
       403,
       "SCOPE_MISMATCH",
@@ -115,8 +123,8 @@ export class InventoryService {
       } });
       if (existing) return { snapshot: await this.loadSnapshotTx(tx, params.userId, params.scope, params.scopeId), replayed: true };
       const market = params.market;
-      const operation = market ? `market.${market.buy ? "buy" : "sell"}.${params.npcId}` : params.claimId ? `civic.loot.${params.claimId}` : `civic.job.${params.npcId}`;
-      const recent = market ? null : await tx.inventoryOperation.findFirst({ where: {
+      const operation = params.claimId ? `civic.loot.${params.claimId}` : market ? `market.${market.buy ? "buy" : "sell"}.${params.npcId}` : `civic.job.${params.npcId}`;
+      const recent = market && !params.claimId ? null : await tx.inventoryOperation.findFirst({ where: {
         userId: params.userId, operation,
         ...(params.claimId ? {} : { createdAt: { gte: new Date(params.now - Math.max(params.cooldownMs, NPC_TRADE_COOLDOWN_MS)) } }),
       } });
@@ -1355,14 +1363,16 @@ export class InventoryService {
     return this.runSerializable(async (tx) => {
       const container = await this.ensureContainerTx(tx, userId, scope, scopeId);
       let remaining = limit;
+      let changed = false;
       for (const stack of container.stacks) {
         if (remaining <= 0) break;
         if (!definitionIds.includes(stack.definitionId as ItemId)) continue;
         if (stack.quantity <= remaining) await tx.itemStack.delete({ where: { id: stack.id } });
         else await tx.itemStack.update({ where: { id: stack.id }, data: { quantity: stack.quantity - remaining } });
         remaining -= stack.quantity;
+        changed = true;
       }
-      if (remaining === limit) return this.formatSnapshot(container);
+      if (!changed) return this.formatSnapshot(container);
       const nextRevision = container.revision + 1;
       await tx.inventoryContainer.update({
         where: { id: container.id },
@@ -1576,6 +1586,491 @@ export class InventoryService {
       });
       const snapshot = await this.loadSnapshotTx(tx, params.userId, scope, scopeId);
       return { snapshot, resultingRevision: nextRevision, dropped, spilled };
+    });
+  }
+
+  /**
+   * Phase 6 Task 2: Transfer items between public backpack ("public") and personal storage ("storage")
+   * within the PUBLIC scope only. Never permits cross-mode transfers between MATCH and PUBLIC/storage.
+   */
+  async transferBetweenContainers(params: {
+    userId: string;
+    fromContainerId: string;
+    toContainerId: string;
+    fromSlot: number;
+    toSlot: number;
+    quantity: number;
+    expectedFromRevision: number;
+    expectedToRevision?: number;
+    requestId: string;
+  }): Promise<{
+    backpack: InventorySnapshot;
+    storage: InventorySnapshot;
+    resultingRevision: number;
+    replayed: boolean;
+  }> {
+    return this.runSerializable(async (tx) => {
+      const existing = await tx.inventoryOperation.findUnique({
+        where: {
+          userId_scopeId_requestId: {
+            userId: params.userId,
+            scopeId: "public",
+            requestId: params.requestId,
+          },
+        },
+      });
+      if (existing) {
+        return {
+          backpack: await this.loadSnapshotTx(
+            tx,
+            params.userId,
+            "PUBLIC",
+            "public",
+          ),
+          storage: await this.loadSnapshotTx(
+            tx,
+            params.userId,
+            "PUBLIC",
+            "storage",
+          ),
+          resultingRevision: existing.resultingRevision,
+          replayed: true,
+        };
+      }
+
+      const [fromC, toC] = await Promise.all([
+        tx.inventoryContainer.findUnique({
+          where: { id: params.fromContainerId },
+          include: { stacks: true, equipment: true },
+        }),
+        tx.inventoryContainer.findUnique({
+          where: { id: params.toContainerId },
+          include: { stacks: true, equipment: true },
+        }),
+      ]);
+      if (
+        !fromC ||
+        !toC ||
+        fromC.userId !== params.userId ||
+        toC.userId !== params.userId
+      ) {
+        throw new HttpError(
+          403,
+          "FORBIDDEN_CONTAINER",
+          "Both containers must belong to your account.",
+        );
+      }
+      if (fromC.scope !== "PUBLIC" || toC.scope !== "PUBLIC") {
+        throw new HttpError(
+          403,
+          "CROSS_MODE_TRANSFER_DENIED",
+          "Cannot transfer items between private match containers and public storage.",
+        );
+      }
+      if (fromC.id === toC.id) {
+        const moved = await this.moveItem({
+          userId: params.userId,
+          scope: "PUBLIC",
+          scopeId: fromC.scopeId,
+          requestId: params.requestId,
+          fromSlot: params.fromSlot,
+          toSlot: params.toSlot,
+          quantity: params.quantity,
+          expectedRevision: params.expectedFromRevision,
+        });
+        return {
+          backpack:
+            fromC.scopeId === "public"
+              ? moved.snapshot
+              : await this.loadSnapshotTx(tx, params.userId, "PUBLIC", "public"),
+          storage:
+            fromC.scopeId === "storage"
+              ? moved.snapshot
+              : await this.loadSnapshotTx(tx, params.userId, "PUBLIC", "storage"),
+          resultingRevision: moved.resultingRevision,
+          replayed: moved.replayed,
+        };
+      }
+      if (fromC.locked || toC.locked) {
+        throw new HttpError(
+          409,
+          "INVENTORY_LOCKED",
+          "Containers are locked during an active transfer.",
+        );
+      }
+      if (
+        fromC.revision !== params.expectedFromRevision ||
+        (params.expectedToRevision !== undefined &&
+          toC.revision !== params.expectedToRevision)
+      ) {
+        throw new HttpError(
+          409,
+          "STALE_REVISION",
+          "Container revision changed. Refresh and try again.",
+        );
+      }
+      const source = fromC.stacks.find((s) => s.slot === params.fromSlot);
+      if (!source) {
+        throw new HttpError(404, "SLOT_EMPTY", "Source slot is empty.");
+      }
+      if (fromC.equipment.some((e) => e.itemStackId === source.id)) {
+        throw new HttpError(
+          409,
+          "ITEM_EQUIPPED",
+          "Unequip that item before moving it to storage.",
+        );
+      }
+      if (params.quantity < 1 || params.quantity > source.quantity) {
+        throw new HttpError(422, "INVALID_QUANTITY", "Invalid transfer quantity.");
+      }
+      const toCap =
+        toC.scopeId === "storage"
+          ? INVENTORY_SLOTS
+          : this.formatSnapshot(toC).capacity;
+      if (params.toSlot < 0 || params.toSlot >= toCap) {
+        throw new HttpError(422, "INVALID_SLOT", "Target slot is out of bounds.");
+      }
+
+      const target = toC.stacks.find((s) => s.slot === params.toSlot);
+      const def = ITEM_DEFINITIONS[source.definitionId as ItemId];
+      if (!target) {
+        if (params.quantity === source.quantity) {
+          await tx.itemStack.delete({ where: { id: source.id } });
+        } else {
+          await tx.itemStack.update({
+            where: { id: source.id },
+            data: { quantity: source.quantity - params.quantity },
+          });
+        }
+        await tx.itemStack.create({
+          data: {
+            containerId: toC.id,
+            slot: params.toSlot,
+            definitionId: source.definitionId,
+            quantity: params.quantity,
+            upgradeLevel: source.upgradeLevel,
+          },
+        });
+      } else if (
+        target.definitionId === source.definitionId &&
+        (target.upgradeLevel ?? 1) === (source.upgradeLevel ?? 1) &&
+        def.maxStack > 1
+      ) {
+        if (target.quantity + params.quantity > def.maxStack) {
+          throw new HttpError(
+            409,
+            "STACK_FULL",
+            `Cannot exceed stack limit of ${def.maxStack}.`,
+          );
+        }
+        await tx.itemStack.update({
+          where: { id: target.id },
+          data: { quantity: target.quantity + params.quantity },
+        });
+        if (params.quantity === source.quantity) {
+          await tx.itemStack.delete({ where: { id: source.id } });
+        } else {
+          await tx.itemStack.update({
+            where: { id: source.id },
+            data: { quantity: source.quantity - params.quantity },
+          });
+        }
+      } else {
+        throw new HttpError(
+          409,
+          "SLOT_OCCUPIED",
+          "Target storage slot is already occupied.",
+        );
+      }
+
+      const nextFromRev = fromC.revision + 1;
+      const nextToRev = toC.revision + 1;
+      await tx.inventoryContainer.update({
+        where: { id: fromC.id },
+        data: { revision: nextFromRev },
+      });
+      await tx.inventoryContainer.update({
+        where: { id: toC.id },
+        data: { revision: nextToRev },
+      });
+      await tx.inventoryOperation.create({
+        data: {
+          userId: params.userId,
+          scope: "PUBLIC",
+          scopeId: "public",
+          requestId: params.requestId,
+          operation: "inventory.storage_transfer",
+          resultingRevision: nextFromRev,
+          outcome: {
+            fromContainerId: fromC.id,
+            toContainerId: toC.id,
+            fromSlot: params.fromSlot,
+            toSlot: params.toSlot,
+            quantity: params.quantity,
+          },
+        },
+      });
+      return {
+        backpack: await this.loadSnapshotTx(tx, params.userId, "PUBLIC", "public"),
+        storage: await this.loadSnapshotTx(tx, params.userId, "PUBLIC", "storage"),
+        resultingRevision: nextFromRev,
+        replayed: false,
+      };
+    });
+  }
+
+  /**
+   * Phase 6 `craft.request` contract handler: supports recipe crafting by `recipeId` + `count`
+   * OR equipment upgrade when `targetItemInstanceId` is provided (`count === 1`).
+   */
+  async craftByRecipeId(params: {
+    userId: string;
+    scope?: InventoryScope;
+    scopeId?: string;
+    requestId: string;
+    recipeId: string;
+    count: number;
+    expectedRevision: number;
+    targetItemInstanceId?: string;
+    sourceItemInstanceId?: string;
+  }): Promise<{
+    snapshot: InventorySnapshot;
+    resultingRevision: number;
+    craftedId: ItemId;
+    replayed: boolean;
+  }> {
+    const scope = params.scope ?? "PUBLIC";
+    const scopeId = params.scopeId ?? "public";
+    assertScope(scope, scopeId);
+
+    // Upgrade recipe path requires owned targetItemInstanceId and count === 1
+    if (params.targetItemInstanceId) {
+      if (params.count !== 1) {
+        throw new HttpError(
+          422,
+          "INVALID_UPGRADE_COUNT",
+          "Equipment upgrade recipes require count = 1.",
+        );
+      }
+      const snap = await this.getOrCreateSnapshot(params.userId, scope, scopeId);
+      const targetStack = snap.items.find(
+        (i) => i.id === params.targetItemInstanceId,
+      );
+      if (!targetStack) {
+        throw new HttpError(
+          404,
+          "TARGET_NOT_OWNED",
+          "Upgrade target item does not exist in your inventory.",
+        );
+      }
+      const sourceStack = params.sourceItemInstanceId
+        ? snap.items.find((i) => i.id === params.sourceItemInstanceId)
+        : snap.items.find(
+            (i) =>
+              i.id !== targetStack.id &&
+              i.definitionId === targetStack.definitionId &&
+              (i.upgradeLevel ?? 1) === (targetStack.upgradeLevel ?? 1),
+          );
+      if (!sourceStack) {
+        throw new HttpError(
+          409,
+          "MISSING_UPGRADE_MATERIAL",
+          "A second matching item of the same level is required to upgrade.",
+        );
+      }
+      const combined = await this.combineItems({
+        userId: params.userId,
+        scope,
+        scopeId,
+        targetStackId: targetStack.id,
+        sourceStackId: sourceStack.id,
+        expectedRevision: params.expectedRevision,
+        requestId: params.requestId,
+      });
+      return {
+        snapshot: combined.snapshot,
+        resultingRevision: combined.resultingRevision,
+        craftedId: targetStack.definitionId,
+        replayed: false,
+      };
+    }
+
+    const recipe = CRAFTING_RECIPES.find(
+      (r) => r.id === params.recipeId || r.outputId === params.recipeId,
+    );
+    if (!recipe) {
+      throw new HttpError(
+        422,
+        "UNKNOWN_RECIPE",
+        "Unknown crafting recipe identifier.",
+      );
+    }
+    const baseIngredients = getRecipeIngredients(recipe);
+    const outputDef = ITEM_DEFINITIONS[recipe.outputId];
+
+    return this.runSerializable(async (tx) => {
+      const existing = await tx.inventoryOperation.findUnique({
+        where: {
+          userId_scopeId_requestId: {
+            userId: params.userId,
+            scopeId,
+            requestId: params.requestId,
+          },
+        },
+      });
+      if (existing) {
+        return {
+          snapshot: await this.loadSnapshotTx(tx, params.userId, scope, scopeId),
+          resultingRevision: existing.resultingRevision,
+          craftedId: recipe.outputId,
+          replayed: true,
+        };
+      }
+      const container = await this.ensureContainerTx(
+        tx,
+        params.userId,
+        scope,
+        scopeId,
+      );
+      if (container.locked) {
+        throw new HttpError(
+          409,
+          "INVENTORY_LOCKED",
+          "Inventory is locked during transfer.",
+        );
+      }
+      if (container.revision !== params.expectedRevision) {
+        throw new HttpError(
+          409,
+          "STALE_REVISION",
+          "Inventory changed. Please try crafting again.",
+        );
+      }
+
+      const capacity = this.formatSnapshot(container).capacity;
+      const workingStacks = container.stacks.map((s) => ({ ...s }));
+      const deletes = new Set<string>();
+
+      for (const [reqId, singleQty] of Object.entries(baseIngredients) as [
+        ItemId,
+        number,
+      ][]) {
+        let needed = singleQty * params.count;
+        for (const stack of workingStacks) {
+          if (needed <= 0) break;
+          if (stack.definitionId !== reqId || stack.quantity <= 0) continue;
+          const take = Math.min(stack.quantity, needed);
+          stack.quantity -= take;
+          needed -= take;
+          if (stack.quantity === 0) deletes.add(stack.id);
+        }
+        if (needed > 0) {
+          throw new HttpError(
+            409,
+            "MISSING_MATERIALS",
+            `Need ${singleQty * params.count}x ${ITEM_DEFINITIONS[reqId].name} to craft ${recipe.name}.`,
+          );
+        }
+      }
+
+      // Verify output fits before mutating (overflow must reject the whole craft and preserve ingredients)
+      let remaining = recipe.outputQuantity * params.count;
+      const stackableAdditions: { id: string; nextQty: number }[] = [];
+      for (const stack of workingStacks) {
+        if (deletes.has(stack.id) || remaining <= 0) continue;
+        if (
+          stack.definitionId === outputDef.id &&
+          stack.quantity < outputDef.maxStack
+        ) {
+          const add = Math.min(remaining, outputDef.maxStack - stack.quantity);
+          stackableAdditions.push({
+            id: stack.id,
+            nextQty: stack.quantity + add,
+          });
+          remaining -= add;
+        }
+      }
+      const occupied = new Set(
+        workingStacks.filter((s) => !deletes.has(s.id)).map((s) => s.slot),
+      );
+      const newOutputs: { slot: number; qty: number }[] = [];
+      for (let slot = 0; slot < capacity && remaining > 0; slot++) {
+        if (occupied.has(slot)) continue;
+        const add = Math.min(remaining, outputDef.maxStack);
+        newOutputs.push({ slot, qty: add });
+        occupied.add(slot);
+        remaining -= add;
+      }
+      if (remaining > 0) {
+        throw new HttpError(
+          409,
+          "INVENTORY_FULL",
+          "Your backpack does not have enough free slots for the crafted items.",
+        );
+      }
+
+      for (const id of deletes) {
+        await tx.itemStack.delete({ where: { id } });
+      }
+      for (const stack of workingStacks) {
+        if (deletes.has(stack.id)) continue;
+        const original = container.stacks.find((s) => s.id === stack.id);
+        if (original && original.quantity !== stack.quantity) {
+          await tx.itemStack.update({
+            where: { id: stack.id },
+            data: { quantity: stack.quantity },
+          });
+        }
+      }
+      for (const add of stackableAdditions) {
+        await tx.itemStack.update({
+          where: { id: add.id },
+          data: { quantity: add.nextQty },
+        });
+      }
+      for (const out of newOutputs) {
+        await tx.itemStack.create({
+          data: {
+            containerId: container.id,
+            slot: out.slot,
+            definitionId: outputDef.id,
+            quantity: out.qty,
+          },
+        });
+      }
+
+      const nextRevision = container.revision + 1;
+      await tx.inventoryContainer.update({
+        where: { id: container.id },
+        data: { revision: nextRevision },
+      });
+      if (scope === "PUBLIC") {
+        await tx.worldSave.updateMany({
+          where: { userId: params.userId },
+          data: { inventoryRevision: nextRevision },
+        });
+      }
+      await tx.inventoryOperation.create({
+        data: {
+          userId: params.userId,
+          scope,
+          scopeId,
+          requestId: params.requestId,
+          operation: "craft.request",
+          resultingRevision: nextRevision,
+          outcome: {
+            recipeId: recipe.id,
+            count: params.count,
+            outputId: recipe.outputId,
+          },
+        },
+      });
+      return {
+        snapshot: await this.loadSnapshotTx(tx, params.userId, scope, scopeId),
+        resultingRevision: nextRevision,
+        craftedId: recipe.outputId,
+        replayed: false,
+      };
     });
   }
 }

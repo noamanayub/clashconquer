@@ -27,6 +27,15 @@ model User {
   inventoryOperations InventoryOperation[]
   resourceClaims ResourceNodeClaim[]
   progression Progression?
+  skillUnlocks SkillUnlock[]
+  achievementGrants AchievementGrant[]
+  playerChallenges PlayerChallenge[]
+  challengeCompletions ChallengeCompletion[]
+  ratings Rating[]
+  reportsSubmitted ModerationReport[] @relation("reportsSubmitted")
+  reportsReceived ModerationReport[] @relation("reportsReceived")
+  blocksInitiated Block[] @relation("blocksInitiated")
+  blocksReceived Block[] @relation("blocksReceived")
   rewardGrants RewardGrant[]
   matchParticipants MatchParticipant[]
   participantResults ParticipantResult[]
@@ -295,8 +304,155 @@ model Progression {
   xp Int @default(0)
   level Int @default(1)
   skillPoints Int @default(0)
+  slotQ String?
+  slotR String?
   revision Int @default(0)
   updatedAt DateTime @updatedAt
+}
+
+model RecipeDefinition {
+  id String @id
+  contentVersion String
+  name String
+  outputItemId String
+  outputQuantity Int
+  ingredients Json
+  createdAt DateTime @default(now())
+}
+
+model AbilityDefinition {
+  id String @id
+  contentVersion String
+  name String
+  element String
+  energyCost Int
+  cooldownFrames Int
+  damage Int
+  reach Float
+  statusEffect String
+  statusDurationFrames Int
+  statusMaxStacks Int
+  createdAt DateTime @default(now())
+}
+
+model SkillUnlock {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skillId String
+  contentVersion String
+  unlockedAt DateTime @default(now())
+  @@unique([userId, skillId])
+}
+
+model AchievementGrant {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievementId String
+  sourceEventId String
+  grantedAt DateTime @default(now())
+  @@unique([userId, achievementId])
+}
+
+model ChallengeDefinition {
+  id String @id
+  version Int @default(1)
+  title String
+  description String
+  kind String
+  targetCount Int
+  xpReward Int
+  createdAt DateTime @default(now())
+  @@unique([id, version])
+}
+
+model PlayerChallenge {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challengeId String
+  version Int @default(1)
+  progress Int @default(0)
+  completed Boolean @default(false)
+  sourceEvents Json @default("[]")
+  updatedAt DateTime @updatedAt
+  @@unique([userId, challengeId, version])
+}
+
+model ChallengeCompletion {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challengeId String
+  version Int @default(1)
+  grantKey String @unique
+  xpGranted Int
+  completedAt DateTime @default(now())
+  @@unique([userId, challengeId, version])
+}
+
+model PublicWorldDelta {
+  id String @id @default(uuid()) @db.Uuid
+  worldId String
+  entityId String
+  contentVersion String
+  state Json
+  respawnAt DateTime?
+  updatedAt DateTime @updatedAt
+  @@unique([worldId, entityId])
+}
+
+model Season {
+  id String @id
+  name String
+  startsAt DateTime @default(now())
+  endsAt DateTime?
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  ratings Rating[]
+}
+
+model Rating {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  seasonId String
+  season Season @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  mode String
+  rating Int @default(1000)
+  wins Int @default(0)
+  losses Int @default(0)
+  draws Int @default(0)
+  matchesPlayed Int @default(0)
+  lastOutcomeId String?
+  updatedAt DateTime @updatedAt
+  @@unique([userId, seasonId, mode])
+}
+
+model ModerationReport {
+  id String @id @default(uuid()) @db.Uuid
+  reporterId String @db.Uuid
+  reporter User @relation("reportsSubmitted", fields: [reporterId], references: [id], onDelete: Cascade)
+  targetUserId String @db.Uuid
+  targetUser User @relation("reportsReceived", fields: [targetUserId], references: [id], onDelete: Cascade)
+  roomId String
+  requestId String @db.Uuid
+  messageId String?
+  reason String
+  evidence Json
+  createdAt DateTime @default(now())
+  @@unique([reporterId, requestId])
+}
+
+model Block {
+  id String @id @default(uuid()) @db.Uuid
+  blockerId String @db.Uuid
+  blocker User @relation("blocksInitiated", fields: [blockerId], references: [id], onDelete: Cascade)
+  blockedId String @db.Uuid
+  blocked User @relation("blocksReceived", fields: [blockedId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  @@unique([blockerId, blockedId])
 }
 
 model OutboxEvent {

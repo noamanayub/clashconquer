@@ -5,10 +5,14 @@ import { Lod } from "./lod";
 import { shared } from "./materials";
 
 function Structure({ boxes, timber = false }: { boxes: LandmarkBox[]; timber?: boolean }) {
-  return <group>{boxes.map((box, index) => <mesh key={index} position={[box.x, box.y, box.z]} receiveShadow castShadow userData={{ cameraObstacle: true }}
-    material={shared(timber || index > 0 ? "wood" : "stone", 1.4, box.color, 0.25)}>
-    <boxGeometry args={[box.w, box.h, box.d]} />
-  </mesh>)}</group>;
+  return <group>{boxes.map((box, index) => {
+    const isCanopy = timber && index === boxes.length - 1;
+    const matKind = isCanopy ? "canvas" : timber || index > 0 ? "timber" : "stone";
+    return <mesh key={index} position={[box.x, box.y, box.z]} receiveShadow castShadow userData={{ cameraObstacle: true }}
+      material={shared(matKind, isCanopy ? 1.8 : 1.4, box.color, isCanopy ? 0.35 : 0.25)}>
+      <boxGeometry args={[box.w, box.h, box.d]} />
+    </mesh>;
+  })}</group>;
 }
 
 const stalls = WORLD_SHOPS.map((shop) => ({ ...shop, boxes: shopBoxes(shop) }));
@@ -17,7 +21,7 @@ export function SettlementBuildings({ construction }: { construction?: Construct
   return <>
     {stalls.map((shop) => <Lod key={shop.id} x={shop.x} z={shop.z} near={55} r={3.8} camera proxy={<Structure boxes={shop.boxes} timber />}>
       <Structure boxes={shop.boxes} timber />
-      <DistrictSign district={shop} shop />
+      <DistrictSign district={shop} shop yaw={shop.stall?.[2]} />
     </Lod>)}
     {BUILD_PROJECTS.map((project) => {
       const stage = construction?.[project.id] ?? 0;

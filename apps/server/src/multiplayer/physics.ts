@@ -8,6 +8,7 @@ import {
   type MotionState,
 } from "@clash/shared/motion";
 import type { GameInput } from "@clash/shared";
+import { doorIsOpen, doorWord, DOOR_WORD_COUNT, DOORS_PER_WORD, withDoorOpen, type DoorState } from "@clash/shared";
 
 let ready: Promise<void> | undefined;
 const groundFloors = BUILDINGS.map((building) => toWorld(building, groundFloorBox(building)));
@@ -23,8 +24,8 @@ export const initializePhysics = () => (ready ??= RAPIER.init());
 interface Actor {
   combatYaw?: number;
   guardingUntil?: number;
-  doors: number; // bitmask of doors this player has open
-  checkedDoors: number;
+  doors: DoorState;
+  checkedDoors: DoorState;
   checkedConstruction: number;
   groundedRestTicks: number;
   body: RAPIER.RigidBody;
@@ -137,26 +138,37 @@ export class WorldPhysics {
     actor.body.setTranslation(position, false);
     actor.body.setNextKinematicTranslation(position);
   }
-  move(id: string, input: GameInput): boolean {
+  move(id: string, input: GameInput, shieldEquipped = false): boolean {
     const actor = this.actors.get(id);
     if (!actor) return false;
     if (input !== NEUTRAL_INPUT) {
       actor.combatYaw = input.yaw;
       actor.guardingUntil = input.block ? Date.now() + 500 : 0;
+    } else if (shieldEquipped && (actor.guardingUntil ?? 0) > Date.now()) {
+      input = {
+        ...input, yaw: actor.combatYaw ?? actor.motion.facing, block: true,
+        jump: actor.motion.jumpHeld, dodge: actor.motion.dodgeHeld,
+      };
     }
     // accept door toggles only for doors the player is actually standing near
     if (!this.jail && input.doors !== undefined && input.doors !== actor.doors) {
-      let next = actor.doors;
+      const desired = input.doors;
       const p = actor.motion;
-      for (const d of DOORS)
-        if (
-          ((input.doors ^ actor.doors) >> d.index) & 1 &&
-          canReachDoor(d, p.x, p.y, p.z, input.yaw, 2)
-        )
-          next ^= 1 << d.index;
-      actor.doors = next;
+      for (let word = 0; word < DOOR_WORD_COUNT; word++) {
+        const requested = doorWord(desired, word);
+        let changed = requested ^ doorWord(actor.doors, word);
+        while (changed) {
+          const bit = changed & -changed;
+          changed &= changed - 1;
+          const d = DOORS[word * DOORS_PER_WORD + 31 - Math.clz32(bit)];
+          if (d && canReachDoor(d, p.x, p.y, p.z, input.yaw, 2) &&
+            ((requested & bit) !== 0 || Math.hypot(p.x - d.x, p.z - d.z) >= 0.9))
+            actor.doors = withDoorOpen(actor.doors, d.index, (requested & bit) !== 0);
+        }
+      }
     }
     const m = actor.motion;
+    const braced = shieldEquipped && input.block;
     // Fast-path: stationary grounded players with full stamina and no input skip Rapier queries.
     if (
       m.grounded &&
@@ -169,14 +181,13 @@ export class WorldPhysics {
       actor.groundedRestTicks >= 3 &&
       m.dodgeUntil <= m.tick &&
       m.dodgeReady <= m.tick &&
-      input.forward === 0 &&
-      input.right === 0 &&
-      !input.jump &&
-      !input.dodge
+      (braced || (input.forward === 0 && input.right === 0 && !input.jump && !input.dodge))
     ) {
       m.tick += 1;
-      m.animation = "Idle";
-      m.jumpHeld = m.dodgeHeld = false;
+      m.animation = braced ? "Block" : "Idle";
+      m.jumpHeld = input.jump;
+      m.dodgeHeld = input.dodge;
+      if (braced) m.facing = input.yaw;
       if (input.block) m.spentTick = m.tick;
       return false;
     }
@@ -193,7 +204,7 @@ export class WorldPhysics {
         undefined,
         (c) => {
           const di = this.doorByHandle.get(c.handle);
-          return di === undefined || !((actor.doors >> di) & 1);
+          return di === undefined || !doorIsOpen(actor.doors, di);
         },
       );
       const delta = actor.controller.computedMovement();
@@ -203,10 +214,14 @@ export class WorldPhysics {
         z: delta.z,
         grounded: actor.controller.computedGrounded(),
       };
-    });
+    }, shieldEquipped);
     actor.body.setNextKinematicTranslation(actor.motion);
-    const stable = m.grounded && actor.motion.grounded && Math.abs(actor.motion.y - prevY) < 0.001 &&
-      actor.motion.x === prevX && actor.motion.z === prevZ;
+    const stable =
+      m.grounded &&
+      actor.motion.grounded &&
+      Math.abs(actor.motion.y - prevY) < 0.001 &&
+      Math.abs(actor.motion.x - prevX) < 0.001 &&
+      Math.abs(actor.motion.z - prevZ) < 0.001;
     actor.groundedRestTicks = stable ? actor.groundedRestTicks + 1 : 0;
     actor.checkedDoors = actor.doors;
     actor.checkedConstruction = this.constructionRevision;
@@ -227,7 +242,10 @@ export class WorldPhysics {
       this.actors.delete(id);
     }
   }
+  private closed = false;
   close() {
+    if (this.closed) return;
+    this.closed = true;
     this.world.free();
     this.actors.clear();
   }

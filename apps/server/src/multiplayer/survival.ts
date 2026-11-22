@@ -12,11 +12,16 @@ import {
   PROTOCOL_VERSION,
   RETURN_IMMUNITY_MS,
   SPAWN,
+  SURVIVAL_ZONE_INITIAL_RADIUS,
   canGatherNode,
+  computeSurvivalZoneState,
+  isPointInsideSafeZone,
+  isShield,
   type Appearance,
   type EquipmentSlotName,
   type InventorySnapshot,
   type ItemId,
+  type SurvivalZoneSnapshot,
   type WorldNodeState,
 } from "@clash/shared";
 import { initialMotion, NEUTRAL_INPUT, WORLD_HZ } from "@clash/shared/motion";
@@ -132,6 +137,19 @@ export class SurvivalMatchController {
   finalDuelWarningMs = FINAL_DUEL_WARNING_MS;
   spectatorDelayMs = SPECTATOR_DELAY_MS;
   worldDisconnectSeconds = RECONNECT_SECONDS;
+  zoneInitialRadius = SURVIVAL_ZONE_INITIAL_RADIUS;
+  zoneTimeScale = 1;
+  zoneActivatedAt = 0;
+
+  currentZone(now = Date.now()): SurvivalZoneSnapshot | null {
+    if (!this.frozenConfig?.zoneEnabled) return null;
+    const baseTime = this.zoneActivatedAt || this.startedAt || now;
+    return computeSurvivalZoneState(
+      Math.max(0, now - baseTime),
+      this.zoneInitialRadius,
+      this.zoneTimeScale,
+    );
+  }
 
   physics!: WorldPhysics;
   duels!: DuelCoordinator;
@@ -436,6 +454,7 @@ export class SurvivalMatchController {
       });
       this.status = "ACTIVE";
       this.countdownEndsAt = null;
+      this.zoneActivatedAt = Date.now();
       this.recordSpectatorFrame();
       this.room.sendSnapshots();
     } finally {
@@ -723,16 +742,18 @@ export class SurvivalMatchController {
       const lease = this.room.members.get(p.userId);
       if (!lease || lease.locationState !== "WORLD") continue;
       const actorPhysics = this.room.civic?.physics(lease.userId) ?? this.physics;
+      const equipment = this.room.civic?.visibleEquipment(lease) ?? lease.inventory.publicEquipment;
+      const shieldEquipped = isShield(equipment.offhand);
       if (lease.connected && !lease.revoked && lease.inputs.length > 0) {
         const drain = lease.inputs.length > 8 ? 3 : lease.inputs.length > 3 ? 2 : 1;
         for (let step = 0; step < drain; step++) {
           const command = lease.inputs.shift();
           if (!command) break;
-          actorPhysics.move(lease.userId, command.input);
+          actorPhysics.move(lease.userId, command.input, shieldEquipped);
           lease.lastInputSeq = command.inputSeq;
         }
       } else {
-        actorPhysics.move(lease.userId, NEUTRAL_INPUT);
+        actorPhysics.move(lease.userId, NEUTRAL_INPUT, shieldEquipped);
       }
       const actor = (this.room.civic?.physics(lease.userId) ?? this.physics).actors.get(lease.userId);
       if (actor) {
@@ -754,6 +775,62 @@ export class SurvivalMatchController {
     }
     this.physics.step();
     this.room.civic?.jail.step();
+
+    // D15: Optional shrinking safe zone damage (5 HP/s outside current radius for WORLD players; arena fighters are exempt while isolated)
+    if (
+      this.status === "ACTIVE" &&
+      this.frozenConfig?.zoneEnabled &&
+      this.serverTick % WORLD_HZ === 0
+    ) {
+      const zone = this.currentZone(now);
+      if (zone) {
+        const zoneEliminations: {
+          userId: string;
+          reason: string;
+          eliminatedById: string | null;
+        }[] = [];
+        for (const p of this.aliveParticipants()) {
+          const lease = this.room.members.get(p.userId);
+          // Duel entrants in RESERVED, TRANSFERRING, ARENA, or RESULT_PENDING are exempt while isolated (D15)
+          if (
+            !lease ||
+            lease.locationState !== "WORLD" ||
+            lease.duelId !== null ||
+            lease.unsettledDuelId !== null
+          ) {
+            continue;
+          }
+          // D16: Post-duel 3s return immunity protects against environmental damage until it expires
+          if (
+            lease.returnImmuneUntil !== null &&
+            lease.returnImmuneUntil > now
+          ) {
+            continue;
+          }
+          const actor = (
+            this.room.civic?.physics(lease.userId) ?? this.physics
+          ).actors.get(lease.userId);
+          if (!actor) continue;
+          if (!isPointInsideSafeZone(actor.motion, zone)) {
+            const nextHp = Math.max(
+              0,
+              Math.round(lease.vitals.hp - zone.damagePerSecond),
+            );
+            lease.vitals.hp = nextHp;
+            if (nextHp <= 0) {
+              zoneEliminations.push({
+                userId: p.userId,
+                reason: "zone_damage",
+                eliminatedById: null,
+              });
+            }
+          }
+        }
+        if (zoneEliminations.length > 0) {
+          void this.eliminateInBatch(zoneEliminations);
+        }
+      }
+    }
 
     // Check 15-minute match deadline (D18)
     if (this.status === "ACTIVE" && now >= this.deadlineAt) {
@@ -888,7 +965,7 @@ export class SurvivalMatchController {
     await this.flushBatch();
   }
 
-  private eliminateInBatch(
+  eliminateInBatch(
     eliminations: {
       userId: string;
       reason: string;
@@ -984,13 +1061,15 @@ export class SurvivalMatchController {
             outcomeId: resultEvent.outcomeId,
           });
 
-          // Winner restores pre-duel world vitals and returns to safe world point (D09)
+          // Winner restores pre-duel world vitals and returns to safe world point inside active zone (D09, D16)
           const winnerLease = this.room.members.get(winnerId);
           const preVitals = duel.returnVitals[winnerId] ?? INITIAL_VITALS;
+          const activeZone = this.currentZone(now);
           const destination = selectSafeWorldDestination(
             duel.returnPositions[winnerId] ?? null,
             occupied,
             0,
+            activeZone,
           );
           occupied.push({ x: destination.x, z: destination.z });
 
@@ -1298,6 +1377,11 @@ export class SurvivalMatchController {
 
       this.status = status === "aborted" ? "ABORTED" : "FINISHED";
       this.matchResult = resultEvent;
+      if (winner) {
+        await this.service.expansion
+          .grantAchievement(winner.userId, "first_survival_win", matchId)
+          .catch(() => {});
+      }
       for (const member of this.room.members.values()) {
         member.inventory = { ...EMPTY_SPECTATOR_INVENTORY };
         member.client?.send("match.result", resultEvent);
@@ -1418,6 +1502,7 @@ export class SurvivalMatchController {
       spectatorDelayMs: this.spectatorDelayMs,
       participants,
       matchResult: this.matchResult,
+      zone: this.currentZone(),
     };
   }
 
@@ -1777,6 +1862,44 @@ export class SurvivalMatchController {
         requestId: payload.requestId,
         cells: payload.cells,
         expectedRevision: payload.expectedRevision,
+      });
+      lease.inventory = result.snapshot;
+      client.send("command.ack", {
+        requestId: payload.requestId,
+        ok: true,
+        resultingRevision: result.resultingRevision,
+        serverTick: this.serverTick,
+      });
+      this.room.sendSnapshots();
+    });
+  }
+
+  handleCraftRequest(
+    lease: Lease,
+    client: Client,
+    payload: {
+      requestId: string;
+      recipeId: string;
+      count: number;
+      expectedRevision: number;
+      targetItemInstanceId?: string;
+      sourceItemInstanceId?: string;
+    },
+  ) {
+    this.enqueueMutation(lease, client, payload.requestId, async () => {
+      this.ensureActiveContestant(lease);
+      if (!this.matchId)
+        throw new HttpError(409, "MATCH_NOT_ACTIVE", "No active match.");
+      const result = await this.service.inventory.craftByRecipeId({
+        userId: lease.userId,
+        scope: "MATCH",
+        scopeId: this.matchId,
+        requestId: payload.requestId,
+        recipeId: payload.recipeId,
+        count: payload.count,
+        expectedRevision: payload.expectedRevision,
+        targetItemInstanceId: payload.targetItemInstanceId,
+        sourceItemInstanceId: payload.sourceItemInstanceId,
       });
       lease.inventory = result.snapshot;
       client.send("command.ack", {

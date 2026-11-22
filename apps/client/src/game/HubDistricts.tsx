@@ -1,7 +1,7 @@
 import { memo, useMemo } from "react";
 import { BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute, type MeshStandardMaterial } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { ARENA_RING_RADIUS, DISTRICTS, PORTAL, landmarkBoxes, type District } from "@clash/shared";
+import { ARENA_RING_RADIUS, BLACKGLASS_PIT, DISTRICTS, PORTAL, landmarkBoxes, type District } from "@clash/shared";
 import { FountainWater } from "./Water";
 import { DistrictSign } from "./DistrictSign";
 import { CampProps } from "./CampProps";
@@ -47,13 +47,15 @@ function getLandmarkGeo(kind: District["kind"]) {
 
 const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, reducedMotion = false }: { district: District; detailed?: boolean; reducedMotion?: boolean }) {
   const { x, z, kind, color } = district;
+  const pit = district.id === BLACKGLASS_PIT.id;
+  const ringRadius = pit ? BLACKGLASS_PIT.radius : ARENA_RING_RADIUS;
   const materials = useMemo(() => getLandmarkMats(), []);
   const geometry = useMemo(() => getLandmarkGeo(kind), [kind]);
   return (
     <>
       <group position={[x, 0, z]} dispose={null}>
         {geometry.map((g, i) => g && <mesh key={i} geometry={g} material={materials[i]} castShadow={detailed} receiveShadow userData={{ cameraObstacle: true }} />)}
-        <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared(kind === "camp" ? "pavers" : "stone", kind === "camp" ? 3.6 : 2, kind === "arena" ? "#b6a17b" : kind === "camp" ? "#e0dcd1" : "#b3ad96", kind === "camp" ? 0.07 : 0.3)} receiveShadow>
+        <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared(pit ? "dirt" : kind === "camp" ? "pavers" : "stone", kind === "camp" ? 3.6 : 2, pit ? "#856249" : kind === "arena" ? "#b6a17b" : kind === "camp" ? "#e0dcd1" : "#b3ad96", kind === "camp" ? 0.07 : 0.3)} receiveShadow>
           <circleGeometry args={[kind === "arena" ? 23 : 12, 48]} />
         </mesh>
         {(kind === "fountain" || kind === "spring") && <>
@@ -77,8 +79,8 @@ const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, r
           <mesh position={[1.2, 8, 0]}><boxGeometry args={[2.4, 3, 0.08]} /><meshStandardMaterial color="#9d4239" side={DoubleSide} /></mesh>
         </group>)}
         {kind === "arena" && <mesh position={[0, 0.023, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[ARENA_RING_RADIUS - 0.12, ARENA_RING_RADIUS + 0.02, 80]} />
-          <meshStandardMaterial color="#8a4d38" roughness={0.92} />
+          <ringGeometry args={[ringRadius - 0.2, ringRadius + 0.02, 80]} />
+          <meshStandardMaterial color={pit ? "#d8aa78" : "#8a4d38"} roughness={0.92} />
         </mesh>}
         {kind === "outlaw" && <>
           <mesh position={[0, 0.024, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared("dirt", 2.7, "#725448", 1.1)} receiveShadow>

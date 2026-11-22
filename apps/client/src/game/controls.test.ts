@@ -9,22 +9,35 @@ class Canvas extends EventTarget {
   focus() { this.focused++; }
 }
 class Pointer extends EventTarget { pointerLockElement: EventTarget | null = null; }
-test("exploration attacks share one callback in captured and canvas fallback modes; UI clicks never attack", () => {
+test("unlocked combat accepts a left click or right click on the canvas and leaves dragging for camera look", () => {
   const pointer = new Pointer(), canvas = new Canvas();
-  let attacks = 0, guarded = false, blocked = false;
-  const dispose = bindExplorationCombat({ pointer, canvas, blocked: () => blocked, onAttack: () => attacks++, onGuard: (active) => { guarded = active; } });
-  send(pointer, "mousedown", { button: 0, target: canvas });
-  assert.equal(attacks, 0); assert.equal(guarded, false);
-  send(pointer, "mousedown", { button: 2, target: new EventTarget() });
+  let attacks = 0, offhand = 0, blocked = false;
+  const dispose = bindExplorationCombat({ pointer, canvas, blocked: () => blocked,
+    onMainAttack: () => attacks++, onOffhandUse: () => offhand++, onOffhandRelease: () => {} });
+  const click = { button: 0, target: canvas, clientX: 50, clientY: 85 };
+  send(pointer, "mousedown", click);
   assert.equal(attacks, 0);
+  send(pointer, "mouseup", click);
+  assert.equal(attacks, 1);
+  send(pointer, "mousedown", click);
+  send(pointer, "mousemove", { clientX: 80, clientY: 85 });
+  send(pointer, "mouseup", click);
+  assert.equal(attacks, 1, "a drag that returns to its start still turns the camera");
+  send(pointer, "mousedown", click);
+  send(pointer, "mouseup", { ...click, target: new EventTarget() });
+  assert.equal(attacks, 1);
+  send(pointer, "mousedown", { button: 2, target: new EventTarget() });
+  assert.equal(offhand, 0);
   assert.ok(send(pointer, "mousedown", { button: 2, target: canvas }).defaultPrevented);
-  assert.equal(attacks, 1, "canvas right-click works when pointer lock was rejected");
-  pointer.pointerLockElement = canvas;
-  send(pointer, "mousedown", { button: 2 }); assert.equal(attacks, 2);
-  send(pointer, "mousedown", { button: 0 }); assert.equal(guarded, true);
-  send(pointer, "mouseup", { button: 0 }); assert.equal(guarded, false);
-  blocked = true; send(pointer, "mousedown", { button: 2 }); assert.equal(attacks, 2);
-  dispose(); blocked = false; send(pointer, "mousedown", { button: 2 }); assert.equal(attacks, 2);
+  assert.equal(offhand, 1);
+  blocked = true;
+  send(pointer, "mousedown", click);
+  send(pointer, "mouseup", click);
+  assert.equal(attacks, 1);
+  dispose();
+  blocked = false;
+  send(pointer, "mousedown", { button: 2, target: canvas });
+  assert.equal(offhand, 1);
 });
 function send(target: EventTarget, type: string, data: Record<string, unknown> = {}) {
   const event = new Event(type, { cancelable: true });
@@ -32,16 +45,18 @@ function send(target: EventTarget, type: string, data: Record<string, unknown> =
   target.dispatchEvent(event);
   return event;
 }
-test("left hand actions are separate from the right attack and release clears blocking", () => {
+test("captured left click attacks with the right hand and right click controls the left hand", () => {
   const pointer = new Pointer(), canvas = new Canvas(); pointer.pointerLockElement = canvas;
   let left = 0, right = 0, guarding = false;
   const dispose = bindExplorationCombat({ pointer, canvas, blocked: () => false,
-    onAttack: () => right++, onGuard: (active) => { guarding = active; },
-    onLeftAction: () => { left++; guarding = true; } });
+    onMainAttack: () => right++, onOffhandRelease: () => { guarding = false; },
+    onOffhandUse: () => { left++; guarding = true; } });
   send(pointer, "mousedown", { button: 0 });
-  assert.equal(left, 1); assert.equal(right, 0); assert.equal(guarding, true);
-  send(pointer, "mouseup", { button: 0 }); assert.equal(guarding, false);
-  send(pointer, "mousedown", { button: 2 }); assert.equal(right, 1); assert.equal(left, 1);
+  assert.equal(right, 1); assert.equal(left, 0); assert.equal(guarding, false);
+  send(pointer, "mousedown", { button: 2 });
+  assert.equal(left, 1); assert.equal(guarding, true);
+  send(pointer, "mouseup", { button: 0 }); assert.equal(guarding, true);
+  send(pointer, "mouseup", { button: 2 }); assert.equal(guarding, false);
   dispose();
 });
 function fixture() {
@@ -106,9 +121,12 @@ test("drag-to-look works without pointer lock and stops on mouse release", () =>
     send(f.pointer, "mousemove", { clientX: 150, clientY: 125 });
     assert.equal(f.look.yaw, -0.1);
     assert.equal(f.look.pitch, 0.05);
-    send(f.pointer, "mouseup");
+    send(f.pointer, "mouseup", { button: 2 });
+    send(f.pointer, "mousemove", { clientX: 155, clientY: 125 });
+    assert.equal(f.look.yaw, -0.11);
+    send(f.pointer, "mouseup", { button: 0 });
     send(f.pointer, "mousemove", { clientX: 250, clientY: 225 });
-    assert.equal(f.look.yaw, -0.1);
+    assert.equal(f.look.yaw, -0.11);
   } finally { f.stop(); }
 });
 test("canvas activation focuses keyboard input with promise, legacy, rejected, or unsupported pointer lock", async () => {

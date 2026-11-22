@@ -1,5 +1,11 @@
 import type { Appearance } from "./index.ts";
+import {
+  ABILITY_DEFINITIONS,
+  type AbilityId,
+  type ArenaStatusKind,
+} from "./expansion.ts";
 import { loadoutVitalLimits, type LoadoutStats, type PublicEquippedItems } from "./inventory.ts";
+import { isShield } from "./elements.ts";
 
 export const ARENA_HZ = 60;
 export const ARENA_DT = 1 / ARENA_HZ;
@@ -169,6 +175,7 @@ export interface ArenaControlInput {
   kick: boolean;
   block: boolean;
   dodge: boolean;
+  abilityId?: AbilityId | null;
 }
 
 export const NEUTRAL_ARENA_INPUT: ArenaControlInput = {
@@ -178,7 +185,14 @@ export const NEUTRAL_ARENA_INPUT: ArenaControlInput = {
   kick: false,
   block: false,
   dodge: false,
+  abilityId: null,
 };
+
+export interface ArenaActiveStatus {
+  kind: ArenaStatusKind;
+  stacks: number;
+  expiresFrame: number;
+}
 
 export interface ArenaFighterState {
   userId: string;
@@ -220,13 +234,21 @@ export interface ArenaFighterState {
   dodgeHeld: boolean;
   phase: FighterActionPhase;
   lastProcessedInputSeq: number;
+  allowedAbilities?: AbilityId[];
+  slotQ?: AbilityId | null;
+  slotR?: AbilityId | null;
+  cooldowns?: Partial<Record<AbilityId, number>>;
+  statuses?: ArenaActiveStatus[];
+  lastCastAbilityId?: AbilityId | null;
+  lastCastFrame?: number;
+  stunImmunityUntilFrame?: number;
 }
 
 export interface ArenaHitEvent {
   frame: number;
   attackerId: string;
   targetId: string;
-  moveId: Exclude<CombatMoveId, "none" | "dodge">;
+  moveId: Exclude<CombatMoveId, "none" | "dodge"> | AbilityId;
   damage: number;
   blocked: boolean;
   guardBroken: boolean;
@@ -254,6 +276,9 @@ export function createInitialFighter(params: {
   equipment: PublicEquippedItems;
   stats: LoadoutStats;
   side: "left" | "right";
+  allowedAbilities?: AbilityId[];
+  slotQ?: AbilityId | null;
+  slotR?: AbilityId | null;
 }): ArenaFighterState {
   return {
     userId: params.userId,
@@ -295,6 +320,14 @@ export function createInitialFighter(params: {
     dodgeHeld: false,
     phase: "idle",
     lastProcessedInputSeq: 0,
+    allowedAbilities: params.allowedAbilities ?? [],
+    slotQ: params.slotQ ?? null,
+    slotR: params.slotR ?? null,
+    cooldowns: {},
+    statuses: [],
+    lastCastAbilityId: null,
+    lastCastFrame: -1000,
+    stunImmunityUntilFrame: 0,
   };
 }
 
@@ -384,7 +417,11 @@ function advanceFighterPreHit(
   f.dodgeHeld = input.dodge;
 
   // Buffer punch/kick inputs for COMBO_BUFFER_FRAMES (6 frames)
-  if (punchEdge) {
+  const shieldHeld = input.block && f.grounded && f.stamina > 0 && isShield(f.equipment.offhand);
+  if (shieldHeld) {
+    f.bufferedAction = null;
+    f.bufferedFramesLeft = 0;
+  } else if (punchEdge) {
     f.bufferedAction = "punch";
     f.bufferedFramesLeft = COMBO_BUFFER_FRAMES;
   } else if (kickEdge) {
@@ -441,7 +478,7 @@ function advanceFighterPreHit(
 
     // Start a new move from neutral
     if (f.moveId === "none") {
-      if (dodgeEdge && f.grounded && f.stamina >= MOVE_FRAME_DATA.dodge.staminaCost) {
+      if (dodgeEdge && !shieldHeld && f.grounded && f.stamina >= MOVE_FRAME_DATA.dodge.staminaCost) {
         f.moveId = "dodge";
         f.moveFrame = 0;
         f.moveInstanceId = nextInstanceBase;
@@ -497,7 +534,11 @@ function advanceFighterPreHit(
           f.grounded = false;
         }
         if (axis !== 0) {
-          f.x += axis * ARENA_MOVE_SPEED * ARENA_DT;
+          const slowStacks =
+            f.statuses?.find((s) => s.kind === "slow" && s.expiresFrame > frame)
+              ?.stacks ?? 0;
+          const speedMult = Math.max(0.6, 1 - slowStacks * 0.2);
+          f.x += axis * ARENA_MOVE_SPEED * speedMult * ARENA_DT;
         }
       }
     }
@@ -606,6 +647,130 @@ export function stepArenaState(
 
   const fighters: [ArenaFighterState, ArenaFighterState] = [a, b];
   const lastHits: ArenaHitEvent[] = [];
+
+  // Tick statuses & process elemental ability casts (Phase 6 Task 1)
+  for (let idx = 0; idx < 2; idx++) {
+    const self = fighters[idx as 0 | 1];
+    const opp = fighters[(1 - idx) as 0 | 1];
+    const activeStatuses = (self.statuses ?? []).filter(
+      (s) => s.expiresFrame > frame,
+    );
+    self.statuses = activeStatuses;
+    const burnStatus = activeStatuses.find((s) => s.kind === "burn");
+    if (burnStatus && frame % ARENA_HZ === 0) {
+      const burnDmg = Math.min(4, burnStatus.stacks * 2);
+      self.hp = Math.max(1, self.hp - burnDmg);
+      opp.damageDealt += burnDmg;
+    }
+  }
+
+  const processAbilityCast = (
+    casterIdx: 0 | 1,
+    targetIdx: 0 | 1,
+    requestedAbility: AbilityId | null | undefined,
+  ) => {
+    if (!requestedAbility) return;
+    const caster = fighters[casterIdx];
+    const target = fighters[targetIdx];
+    const def = ABILITY_DEFINITIONS[requestedAbility];
+    if (!def) return;
+    // Cannot cast while stunned, mid-move, without ownership, without energy, or before cooldown
+    if (caster.stunFrames > 0 || caster.moveId !== "none" || caster.hp <= 0)
+      return;
+    const allowed = caster.allowedAbilities ?? [];
+    const inSlots =
+      caster.slotQ === requestedAbility || caster.slotR === requestedAbility;
+    if (!allowed.includes(requestedAbility) && !inSlots) return;
+    if (allowed.length > 0 && !allowed.includes(requestedAbility)) return;
+    const readyFrame = caster.cooldowns?.[requestedAbility] ?? 0;
+    if (frame < readyFrame) return;
+    if (caster.energy < def.energyCost) return;
+
+    caster.energy = Math.max(0, caster.energy - def.energyCost);
+    caster.cooldowns = {
+      ...(caster.cooldowns ?? {}),
+      [requestedAbility]: frame + def.cooldownFrames,
+    };
+    caster.lastCastAbilityId = requestedAbility;
+    caster.lastCastFrame = frame;
+    caster.blocking = false;
+
+    if (target.invulnerable) return;
+    const deltaX = target.x - caster.x;
+    const inFront = deltaX * caster.facing >= -0.25;
+    const withinReach = Math.abs(deltaX) <= def.reach;
+    const verticalOverlap = Math.abs(target.y - caster.y) <= 1.6;
+    if (!inFront || !withinReach || !verticalOverlap) return;
+
+    const attackerRelativeDir = caster.x >= target.x ? 1 : -1;
+    const facingAttacker = target.facing === attackerRelativeDir;
+    const blocked =
+      target.blocking && target.stunFrames === 0 && facingAttacker;
+    const rawDamage = computeCombatDamage(
+      def.damage,
+      caster.stats.attack,
+      target.stats.defense,
+    );
+    const finalDamage = blocked ? Math.max(1, Math.floor(rawDamage * 0.25)) : rawDamage;
+
+    target.hp = Math.max(0, target.hp - finalDamage);
+    caster.damageDealt += finalDamage;
+
+    if (!blocked) {
+      if (def.statusEffect === "knockback") {
+        target.x = Math.max(
+          -ARENA_BOUNDS,
+          Math.min(ARENA_BOUNDS, target.x + caster.facing * 1.4),
+        );
+      } else if (def.statusEffect === "stun") {
+        // Stun has a strict cap and post-stun immunity window so opponents can never be permanently locked
+        if (frame >= (target.stunImmunityUntilFrame ?? 0)) {
+          target.stunFrames = Math.max(
+            target.stunFrames,
+            Math.min(24, def.statusDurationFrames),
+          );
+          target.stunImmunityUntilFrame =
+            frame + def.statusDurationFrames + 90;
+          target.moveId = "none";
+          target.moveFrame = 0;
+          target.blocking = false;
+        }
+      } else {
+        const list = [...(target.statuses ?? [])];
+        const existing = list.find((s) => s.kind === def.statusEffect);
+        if (existing) {
+          existing.stacks = Math.min(
+            def.statusMaxStacks,
+            existing.stacks + 1,
+          );
+          existing.expiresFrame = Math.max(
+            existing.expiresFrame,
+            frame + def.statusDurationFrames,
+          );
+        } else {
+          list.push({
+            kind: def.statusEffect,
+            stacks: 1,
+            expiresFrame: frame + def.statusDurationFrames,
+          });
+        }
+        target.statuses = list;
+      }
+    }
+
+    lastHits.push({
+      frame,
+      attackerId: caster.userId,
+      targetId: target.userId,
+      moveId: requestedAbility,
+      damage: finalDamage,
+      blocked,
+      guardBroken: false,
+    });
+  };
+
+  processAbilityCast(0, 1, inputA.abilityId);
+  processAbilityCast(1, 0, inputB.abilityId);
 
   // Apply simultaneous hit batch
   for (const hit of batch) {

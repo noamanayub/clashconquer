@@ -21,12 +21,23 @@ import {
 import { G, PI, merged } from "./avatar-geo";
 import type { GearMats } from "./avatar-gear";
 
+export interface OutfitPalette {
+  jerkin: string;
+  shirt: string;
+  trousers: string;
+  boot: string;
+  mantle: string;
+  strap?: string;
+  metal?: string;
+}
+
 export interface RoleGear {
   hat?: "straw_hat" | "wizard_hat" | "miner_helmet";
   tool?:
     | "hoe"
     | "hammer"
     | "pickaxe"
+    | "axe"
     | "staff"
     | "healing_staff"
     | "spear"
@@ -35,6 +46,8 @@ export interface RoleGear {
   apron?: "smith_apron" | "convict_rags";
   shackle?: boolean;
   skeleton?: boolean;
+  skinHex?: string;
+  outfit?: OutfitPalette;
   showScabbard?: boolean;
   showCape?: boolean;
   showTabard?: boolean;
@@ -75,7 +88,7 @@ type CachedNpcGeos = {
   hats: Record<"straw_hat" | "wizard_hat" | "miner_helmet", GearPartSpec[]>;
   aprons: Record<"smith_apron" | "convict_rags", GearPartSpec[]>;
   shackle: GearPartSpec[];
-  tools: Record<"hoe" | "hammer" | "pickaxe" | "staff" | "healing_staff" | "spear" | "club" | "dagger", GearPartSpec[]>;
+  tools: Record<"hoe" | "hammer" | "pickaxe" | "axe" | "staff" | "healing_staff" | "spear" | "club" | "dagger", GearPartSpec[]>;
 };
 let NPC_GEAR_GEOS: CachedNpcGeos | null = null;
 function getNpcGearGeos(gm: GearMats): CachedNpcGeos {
@@ -175,6 +188,15 @@ function getNpcGearGeos(gm: GearMats): CachedNpcGeos {
           G(new ConeGeometry(0.035, 0.1, 4), [0, 0.67, -0.3], [-PI / 2 + 0.15, 0, 0]),
         ],
       ]),
+      axe: pack([
+        [nm.rusticWood, G(new CylinderGeometry(0.021, 0.024, 0.96, 8), [0, 0.28, 0])],
+        [
+          nm.ironTool,
+          G(new CylinderGeometry(0.028, 0.028, 0.09, 8), [0, 0.7, 0]),
+          G(new BoxGeometry(0.025, 0.14, 0.19), [0, 0.72, 0.08]),
+          G(new BoxGeometry(0.012, 0.17, 0.05), [0, 0.72, 0.175]),
+        ],
+      ]),
       staff: pack([
         [nm.arcaneStaffWood, G(new CylinderGeometry(0.022, 0.025, 1.85, 8), [0, 0.6, 0])],
         [
@@ -254,6 +276,7 @@ export function buildNpcGear(gm: GearMats) {
       hoe: instantiate(cached.tools.hoe),
       hammer: instantiate(cached.tools.hammer),
       pickaxe: instantiate(cached.tools.pickaxe),
+      axe: instantiate(cached.tools.axe),
       staff: instantiate(cached.tools.staff),
       healing_staff: instantiate(cached.tools.healing_staff),
       spear: instantiate(cached.tools.spear),
@@ -267,6 +290,31 @@ const equip = (items: Partial<PublicEquippedItems>): PublicEquippedItems => ({
   ...EMPTY_PUBLIC_EQUIPMENT,
   ...items,
 });
+
+// Diverse human skin tones across white, olive/tan, brown, and black/ebony complexions
+const DIVERSE_SKINS: { hex: string; bucket: Appearance["skin"]; hair: Appearance["hair"] }[] = [
+  { hex: "#f2d3bd", bucket: "porcelain", hair: "ember" }, // fair / white
+  { hex: "#e6be9e", bucket: "porcelain", hair: "ember" }, // warm fair
+  { hex: "#d7a279", bucket: "sunlit", hair: "ember" },    // sunlit olive
+  { hex: "#c68b59", bucket: "sunlit", hair: "onyx" },     // golden tan
+  { hex: "#a96f44", bucket: "umber", hair: "onyx" },      // amber brown
+  { hex: "#8c5433", bucket: "umber", hair: "onyx" },      // warm chestnut
+  { hex: "#6b3e26", bucket: "umber", hair: "onyx" },      // mahogany / black
+  { hex: "#4f2c1c", bucket: "umber", hair: "onyx" },      // deep ebony / black
+];
+
+function npcHash(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function pickSkin(id: string) {
+  return DIVERSE_SKINS[npcHash(id) % DIVERSE_SKINS.length]!;
+}
 
 /** Convert any NPC in Clash & Conquer into a rich role-accurate appearance profile */
 export function getNpcProfile(npc: NpcState): {
@@ -292,6 +340,16 @@ export function getNpcProfile(npc: NpcState): {
       }),
       roleGear: {
         skeleton: true,
+        skinHex: "#dcd2b4",
+        outfit: {
+          jerkin: "#2c2a29",
+          shirt: "#1f1d1c",
+          trousers: "#262423",
+          boot: "#1e1b18",
+          mantle: "#4a1c1c",
+          strap: "#3a332d",
+          metal: "#6f747a",
+        },
         showCape: true,
         showTabard: true,
         showScabbard: true,
@@ -300,13 +358,14 @@ export function getNpcProfile(npc: NpcState): {
   }
 
   const guardTier = npc.tier ?? 1;
+  const race = pickSkin(npc.id);
 
   switch (npc.job) {
     case "farmer":
       return {
         appearance: {
-          skin: npc.id.includes("tomas") ? "umber" : "sunlit",
-          hair: "ember",
+          skin: race.bucket,
+          hair: race.hair,
           cape: "forest",
         },
         equipment: equip({
@@ -314,8 +373,98 @@ export function getNpcProfile(npc: NpcState): {
           pants: "leather_pants",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#5a6b35",
+            shirt: "#dfd4b8",
+            trousers: "#5c4936",
+            boot: "#3d2b1d",
+            mantle: "#7a6642",
+          },
           hat: "straw_hat",
           tool: "hoe",
+          showCape: false,
+          showTabard: false,
+          showScabbard: false,
+        },
+      };
+
+    case "woodcutter":
+      return {
+        appearance: {
+          skin: race.bucket,
+          hair: race.hair,
+          cape: "forest",
+        },
+        equipment: equip({
+          chest: "leather_tunic",
+          pants: "leather_pants",
+          back: "leather_satchel",
+        }),
+        roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#7c3225",
+            shirt: "#d1be9c",
+            trousers: "#3f4f3c",
+            boot: "#362519",
+            mantle: "#4f3a27",
+          },
+          tool: "axe",
+          showCape: false,
+          showTabard: false,
+          showScabbard: false,
+        },
+      };
+
+    case "stonebreaker":
+      return {
+        appearance: {
+          skin: race.bucket,
+          hair: race.hair,
+          cape: "azure",
+        },
+        equipment: equip({
+          chest: "leather_tunic",
+          pants: "leather_pants",
+        }),
+        roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#68625c",
+            shirt: "#bdb6ac",
+            trousers: "#484542",
+            boot: "#35312e",
+            mantle: "#7d746b",
+          },
+          tool: "pickaxe",
+          showCape: false,
+          showTabard: false,
+          showScabbard: false,
+        },
+      };
+
+    case "builder":
+      return {
+        appearance: {
+          skin: race.bucket,
+          hair: race.hair,
+          cape: "azure",
+        },
+        equipment: equip({
+          pants: "leather_pants",
+        }),
+        roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#8c6239",
+            shirt: "#e3d6be",
+            trousers: "#47515e",
+            boot: "#3b2c20",
+            mantle: "#9e7348",
+          },
+          apron: "smith_apron",
+          tool: "hammer",
           showCape: false,
           showTabard: false,
           showScabbard: false,
@@ -325,14 +474,22 @@ export function getNpcProfile(npc: NpcState): {
     case "smith":
       return {
         appearance: {
-          skin: "umber",
-          hair: "onyx",
+          skin: race.bucket,
+          hair: race.hair,
           cape: "crimson",
         },
         equipment: equip({
           pants: "leather_pants",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#3b2c25",
+            shirt: "#8f8378",
+            trousers: "#2d2926",
+            boot: "#241d19",
+            mantle: "#4a3326",
+          },
           apron: "smith_apron",
           tool: "hammer",
           showCape: false,
@@ -344,7 +501,7 @@ export function getNpcProfile(npc: NpcState): {
     case "teacher":
       return {
         appearance: {
-          skin: "porcelain",
+          skin: race.bucket,
           hair: "silver",
           cape: "azure",
         },
@@ -353,6 +510,15 @@ export function getNpcProfile(npc: NpcState): {
           back: "leather_satchel",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#342c5c",
+            shirt: "#b9b0d9",
+            trousers: "#231e42",
+            boot: "#261f38",
+            mantle: "#473b7d",
+            metal: "#d4af5a",
+          },
           hat: "wizard_hat",
           tool: "staff",
           showCape: true,
@@ -364,8 +530,8 @@ export function getNpcProfile(npc: NpcState): {
     case "magician":
       return {
         appearance: {
-          skin: npc.id.includes("sol") ? "sunlit" : "porcelain",
-          hair: "onyx",
+          skin: race.bucket,
+          hair: race.hair,
           cape: "azure",
         },
         equipment: equip({
@@ -373,6 +539,15 @@ export function getNpcProfile(npc: NpcState): {
           back: "royal_pack",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#2d2459",
+            shirt: "#a89dd4",
+            trousers: "#1f193d",
+            boot: "#221b33",
+            mantle: "#42337d",
+            metal: "#d4af5a",
+          },
           hat: "wizard_hat",
           tool: "staff",
           showCape: true,
@@ -384,8 +559,8 @@ export function getNpcProfile(npc: NpcState): {
     case "warrior":
       return {
         appearance: {
-          skin: npc.id.includes("voss") ? "umber" : "sunlit",
-          hair: "ember",
+          skin: race.bucket,
+          hair: race.hair,
           cape: npc.id.includes("alden") ? "crimson" : "azure",
         },
         equipment: equip({
@@ -396,6 +571,15 @@ export function getNpcProfile(npc: NpcState): {
           offhand: "iron_shield",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#2e4866",
+            shirt: "#cfd4dc",
+            trousers: "#2b323d",
+            boot: "#21242b",
+            mantle: npc.id.includes("alden") ? "#9f3029" : "#35567d",
+            metal: "#c9d0d8",
+          },
           showCape: true,
           showTabard: true,
           showScabbard: true,
@@ -405,8 +589,8 @@ export function getNpcProfile(npc: NpcState): {
     case "merchant":
       return {
         appearance: {
-          skin: "sunlit",
-          hair: npc.id.includes("finn") ? "onyx" : "ember",
+          skin: race.bucket,
+          hair: race.hair,
           cape: "crimson",
         },
         equipment: equip({
@@ -415,6 +599,14 @@ export function getNpcProfile(npc: NpcState): {
           back: "explorer_pack",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#8a5a24",
+            shirt: "#ede0c8",
+            trousers: "#47352b",
+            boot: "#3b2618",
+            mantle: "#a6702e",
+          },
           showCape: true,
           showTabard: false,
           showScabbard: false,
@@ -424,8 +616,8 @@ export function getNpcProfile(npc: NpcState): {
     case "miner":
       return {
         appearance: {
-          skin: "umber",
-          hair: "ember",
+          skin: race.bucket,
+          hair: race.hair,
           cape: "azure",
         },
         equipment: equip({
@@ -433,6 +625,14 @@ export function getNpcProfile(npc: NpcState): {
           pants: "iron_pants",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#474d54",
+            shirt: "#9ea3a8",
+            trousers: "#31353b",
+            boot: "#26282b",
+            mantle: "#596068",
+          },
           hat: "miner_helmet",
           tool: "pickaxe",
           showCape: false,
@@ -444,7 +644,7 @@ export function getNpcProfile(npc: NpcState): {
     case "healer":
       return {
         appearance: {
-          skin: "porcelain",
+          skin: race.bucket,
           hair: "silver",
           cape: "forest",
         },
@@ -453,6 +653,14 @@ export function getNpcProfile(npc: NpcState): {
           back: "leather_satchel",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#2f6b58",
+            shirt: "#e6ebe6",
+            trousers: "#284d41",
+            boot: "#3a2e25",
+            mantle: "#3e826c",
+          },
           tool: "healing_staff",
           showCape: true,
           showTabard: true,
@@ -463,7 +671,7 @@ export function getNpcProfile(npc: NpcState): {
     case "criminal":
       return {
         appearance: {
-          skin: "umber",
+          skin: race.bucket,
           hair: "onyx",
           cape: "crimson",
         },
@@ -472,6 +680,14 @@ export function getNpcProfile(npc: NpcState): {
           pants: "leather_pants",
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#786c5e",
+            shirt: "#9b8f80",
+            trousers: "#5b5248",
+            boot: "#383029",
+            mantle: "#63584c",
+          },
           apron: "convict_rags",
           shackle: true,
           tool: npc.id.includes("brawler") ? undefined : "dagger",
@@ -484,8 +700,8 @@ export function getNpcProfile(npc: NpcState): {
     case "jail_guard":
       return {
         appearance: {
-          skin: "umber",
-          hair: "onyx",
+          skin: race.bucket,
+          hair: race.hair,
           cape: "crimson",
         },
         equipment: equip({
@@ -496,6 +712,15 @@ export function getNpcProfile(npc: NpcState): {
           offhand: guardTier === 2 ? "iron_shield" : null,
         }),
         roleGear: {
+          skinHex: race.hex,
+          outfit: {
+            jerkin: "#7a1f24",
+            shirt: "#c7bdb3",
+            trousers: "#2b2c33",
+            boot: "#1e1d22",
+            mantle: "#96242b",
+            metal: "#b9c0c8",
+          },
           tool: guardTier >= 3 ? "spear" : guardTier === 1 ? "club" : undefined,
           showCape: guardTier >= 2,
           showTabard: true,
@@ -505,9 +730,9 @@ export function getNpcProfile(npc: NpcState): {
 
     default:
       return {
-        appearance: { skin: "sunlit", hair: "ember", cape: "azure" },
+        appearance: { skin: race.bucket, hair: race.hair, cape: "azure" },
         equipment: equip({ chest: "leather_tunic" }),
-        roleGear: {},
+        roleGear: { skinHex: race.hex },
       };
   }
 }

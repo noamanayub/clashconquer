@@ -2,6 +2,7 @@ import { Client, type SeatReservation, type Room } from "@colyseus/sdk";
 import {
   BASE_INVENTORY_SLOTS,
   CONTENT_VERSION,
+  DOOR_WORD_COUNT,
   EMPTY_EQUIPPED_ITEMS,
   EMPTY_PUBLIC_EQUIPMENT,
   INITIAL_VITALS,
@@ -21,19 +22,23 @@ import type {
   ArenaInputCommand,
   ArenaResultEvent,
   ArenaSnapshot,
+  ChatMessageEvent,
   CommandAck,
   CommandError,
   CurrentSession,
   DuelOfferedEvent,
   DuelPrepareEvent,
+  EmotePlayEvent,
   LobbySnapshot,
   LocationChangedEvent,
   MatchResultEvent,
+  PlayerChallengeView,
   PublicPlayer,
   PublicWorldMotion,
   RoomSnapshot,
   SpectatorProjection,
   SurvivalState,
+  TDMState,
   WorldInput,
   WorldSnapshot,
 } from "@clash/shared/multiplayer";
@@ -42,13 +47,13 @@ import { api, errorMessage } from "../api";
 export interface Admission {
   reservation: SeatReservation;
   roomId: string;
-  mode: "public" | "lobby";
+  mode: "public" | "lobby" | "tdm";
   locationRevision: string;
 }
 interface ResumeRecord {
   userId: string;
   roomId: string;
-  mode: "public" | "lobby";
+  mode: "public" | "lobby" | "tdm";
   token: string;
 }
 export interface InventoryNotice {
@@ -67,7 +72,12 @@ export interface ConnectionView {
   players: PublicPlayer[];
   vitals: PlayerVitals;
   inventory: InventorySnapshot;
+  storage: InventorySnapshot | null;
   progression: PlayerProgression;
+  challenges: PlayerChallengeView[];
+  chatHistory: ChatMessageEvent[];
+  recentEmotes: EmotePlayEvent[];
+  dayTimeRatio: number;
   locationState: DuelLocationState;
   penaltyUntil: number | null;
   activeChallenge: DuelOfferedEvent | null;
@@ -76,6 +86,7 @@ export interface ConnectionView {
   arenaResult: ArenaResultEvent | null;
   returnImmuneUntil: number | null;
   survival: SurvivalState | null;
+  tdm: TDMState | null;
   spectatorProjection: SpectatorProjection | null;
   matchResult: MatchResultEvent | null;
   nodes: WorldNodeState[];
@@ -141,7 +152,12 @@ export class RealmConnection {
     players: [],
     vitals: { ...INITIAL_VITALS },
     inventory: EMPTY_INVENTORY,
+    storage: null,
     progression: { xp: 0, level: 1, skillPoints: 0, revision: 0 },
+    challenges: [],
+    chatHistory: [],
+    recentEmotes: [],
+    dayTimeRatio: 0.35,
     locationState: "WORLD",
     activeChallenge: null,
     prepare: null,
@@ -150,6 +166,7 @@ export class RealmConnection {
     returnImmuneUntil: null,
     penaltyUntil: null,
     survival: null,
+    tdm: null,
     spectatorProjection: null,
     matchResult: null,
     nodes: [],
@@ -204,9 +221,11 @@ export class RealmConnection {
       }
       let room: Room<unknown, unknown> | null = null;
       const cached = pendingAdmission;
+      const matchesMode = (m: "public" | "lobby" | "tdm") =>
+        m === this.mode || (this.mode === "lobby" && m === "tdm");
       if (
         cached &&
-        cached.mode === this.mode &&
+        matchesMode(cached.mode) &&
         (!this.roomId || cached.roomId === this.roomId)
       ) {
         pendingAdmission = null;
@@ -215,7 +234,7 @@ export class RealmConnection {
         );
       } else if (
         current &&
-        current.mode === this.mode &&
+        matchesMode(current.mode) &&
         (!this.roomId || current.roomId === this.roomId) &&
         stored?.userId === this.userId &&
         stored.roomId === current.roomId
@@ -375,6 +394,14 @@ export class RealmConnection {
           prepare: null,
         });
       });
+      room.onMessage("chat.message", (value: ChatMessageEvent) => {
+        const next = [...this.view.chatHistory, value].slice(-25);
+        this.update({ chatHistory: next });
+      });
+      room.onMessage("emote.played", (value: EmotePlayEvent) => {
+        const next = [...this.view.recentEmotes, value].slice(-15);
+        this.update({ recentEmotes: next });
+      });
       room.onMessage("session.revoked", (value: { reason?: string }) => {
         sessionStorage.removeItem(storageKey);
         this.update({
@@ -500,7 +527,7 @@ export class RealmConnection {
       const playerSig = snapshot.players
         .map(
           (p) =>
-            `${p.id}:${p.connected}:${p.appearance.cape}:${p.appearance.hair}:${p.appearance.skin}:${p.hp}:${p.wantedStars ?? 0}:${p.equipment?.weapon ?? ""}:${p.equipment?.offhand ?? ""}:${p.equipment?.chest ?? ""}`,
+            `${p.id}:${p.connected}:${p.appearance.cape}:${p.appearance.hair}:${p.appearance.skin}:${p.hp}:${p.wantedStars ?? 0}:${p.equipment?.weapon ?? ""}:${p.equipment?.offhand ?? ""}:${p.equipment?.chest ?? ""}:${p.restingBedId ?? ""}`,
         )
         .join("|");
       const nodeSig = JSON.stringify(snapshot.nodes);
@@ -514,6 +541,9 @@ export class RealmConnection {
       const survivalSig = snapshot.survival
         ? `${snapshot.survival.status}:${snapshot.survival.aliveCount}:${snapshot.survival.activeArenaCount}:${snapshot.survival.role}:${snapshot.survival.spectatingTargetId ?? ""}:${snapshot.survival.matchResult?.matchId ?? ""}`
         : "";
+      const tdmSig = snapshot.tdm
+        ? `${snapshot.tdm.status}:${snapshot.tdm.scores.alpha}:${snapshot.tdm.scores.bravo}:${snapshot.tdm.selfTeam}:${snapshot.tdm.selfRespawnAt ?? ""}:${snapshot.tdm.selfSpawnProtectedUntil ?? ""}:${snapshot.tdm.matchResult?.matchId ?? ""}`
+        : "";
       const specSig = snapshot.spectatorProjection
         ? `${snapshot.spectatorProjection.mode}:${snapshot.spectatorProjection.targetId ?? ""}:${snapshot.spectatorProjection.arenaState?.frame ?? 0}`
         : "";
@@ -526,7 +556,7 @@ export class RealmConnection {
       }
       // Fast lightweight civic signature instead of full JSON.stringify of 70 NPC objects every 200ms
       const civicSig = civic
-        ? `${civic.zone}|${civic.stars}|${civic.kills}|${civic.outlawWard}|${civic.jailAlert}|${civic.settlement?.minute ?? ""}|${civic.settlement?.stage ?? ""}|${civic.arena?.player ?? ""}|${civic.arena?.opponentId ?? ""}|${civic.hold?.targetId ?? ""}|${civic.pendingFight?.initiatorId ?? ""}:${civic.pendingFight?.targetId ?? ""}:${civic.pendingFight?.expiresAt ?? 0}|${civic.effects?.length ?? 0}|${civic.projectiles?.length ?? 0}|${civic.performances?.length ?? 0}|${civic.npcs.length}|${civic.npcs.map((n) => `${n.id}:${n.health}:${n.pose ?? ""}:${n.activity ?? ""}:${n.fightingPlayer ? 1 : 0}:${n.attack?.startedAt ?? 0}`).join(",")}`
+        ? `${civic.zone}|${civic.stars}|${civic.kills}|${civic.outlawWard}|${civic.jailAlert}|${civic.settlement?.minute ?? ""}|${civic.settlement?.stage ?? ""}|${civic.arena?.player ?? ""}|${civic.arena?.opponentId ?? ""}|${civic.hold?.targetId ?? ""}|${civic.pendingFight?.initiatorId ?? ""}:${civic.pendingFight?.targetId ?? ""}:${civic.pendingFight?.expiresAt ?? 0}|${civic.effects?.length ?? 0}|${civic.projectiles?.length ?? 0}|${civic.performances?.length ?? 0}|${civic.npcs.length}|${civic.npcs.map((n) => `${n.id}:${n.health}:${n.pose ?? ""}:${n.activity ?? ""}:${n.fightingPlayer ? 1 : 0}:${n.attack?.startedAt ?? 0}`).join(",")}|${JSON.stringify(civic.blackglass)}|${JSON.stringify(civic.shops)}`
         : "";
       const invObj = snapshot.inventory ?? EMPTY_INVENTORY;
       const eqKey = `${invObj.publicEquipment.weapon ?? ""}|${invObj.publicEquipment.offhand ?? ""}|${invObj.publicEquipment.back ?? ""}|${invObj.publicEquipment.helmet ?? ""}|${invObj.publicEquipment.chest ?? ""}|${invObj.publicEquipment.pants ?? ""}`;
@@ -544,7 +574,7 @@ export class RealmConnection {
       const dropsSig = snapshot.groundDrops?.length
         ? snapshot.groundDrops.map((d) => `${d.id}:${d.quantity}`).join("|")
         : "";
-      const signature = `${playerSig}#${nodeSig}#${invRevision}#${eqKey}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${specSig}#${vitalsSig}#${civicSig}#${dropsSig}`;
+      const signature = `${playerSig}#${nodeSig}#${invRevision}#${eqKey}#${progRevision}#${challengeSig}#${prepSig}#${locState}#${survivalSig}#${tdmSig}#${specSig}#${vitalsSig}#${civicSig}#${dropsSig}`;
       if (snapshot.prepare && this.readySentForDuelId !== snapshot.prepare.duelId) {
         this.confirmArenaReady(snapshot.prepare.duelId);
       }
@@ -562,7 +592,12 @@ export class RealmConnection {
           players: snapshot.players,
           vitals: snapshot.vitals ?? { ...INITIAL_VITALS },
           inventory: stableInventory,
+          storage: snapshot.storage ?? this.view.storage,
           progression: snapshot.progression ?? this.view.progression,
+          challenges: snapshot.challenges ?? this.view.challenges,
+          chatHistory: snapshot.chatHistory ?? this.view.chatHistory,
+          recentEmotes: snapshot.recentEmotes ?? this.view.recentEmotes,
+          dayTimeRatio: snapshot.dayTimeRatio ?? this.view.dayTimeRatio,
           locationState: locState,
           activeChallenge: snapshot.activeChallenge ?? null,
           prepare: snapshot.prepare ?? null,
@@ -570,8 +605,12 @@ export class RealmConnection {
           returnImmuneUntil: snapshot.returnImmuneUntil ?? null,
           penaltyUntil: snapshot.penaltyUntil ?? null,
           survival: snapshot.survival ?? null,
+          tdm: snapshot.tdm ?? null,
           spectatorProjection: snapshot.spectatorProjection ?? null,
-          matchResult: snapshot.survival?.matchResult ?? this.view.matchResult,
+          matchResult:
+            snapshot.survival?.matchResult ??
+            snapshot.tdm?.matchResult ??
+            this.view.matchResult,
           nodes,
           groundDrops: snapshot.groundDrops ?? [],
           civic: stableCivic,
@@ -600,6 +639,7 @@ export class RealmConnection {
         status: "connected",
         population: snapshot.members.length,
         lobby: snapshot,
+        tdm: snapshot.tdm ?? null,
         matchResult: snapshot.matchResult ?? null,
         ...(snapshot.matchStatus === "LOBBY"
           ? {
@@ -638,9 +678,9 @@ export class RealmConnection {
     const sanitizedYaw = Number.isFinite(input.yaw) ? input.yaw : 0;
     const sanitizedForward = Math.max(-1, Math.min(1, Math.round(Number(input.forward) || 0)));
     const sanitizedRight = Math.max(-1, Math.min(1, Math.round(Number(input.right) || 0)));
-    const sanitizedDoors = typeof input.doors === "number" && Number.isFinite(input.doors)
-      ? Math.max(0, Math.min(2147483647, Math.trunc(input.doors) >>> 0))
-      : 0;
+    const cleanWord = (word: number) => Number.isFinite(word) ? Math.max(0, Math.min(2147483647, Math.trunc(word))) : 0;
+    const sanitizedDoors = typeof input.doors === "number" ? cleanWord(input.doors)
+      : input.doors?.length ? input.doors.slice(0, DOOR_WORD_COUNT).map(cleanWord) : 0;
 
     const command: WorldInput = {
       protocolVersion: PROTOCOL_VERSION,
@@ -660,6 +700,32 @@ export class RealmConnection {
     };
     this.room.send("world.input", command);
     return command;
+  }
+  sendTdmAction(action: { punch?: boolean; kick?: boolean; block?: boolean }) {
+    if (
+      this.view.status !== "connected" ||
+      !this.latest ||
+      !this.room ||
+      !this.room.connection.isOpen
+    ) {
+      return;
+    }
+    this.room.send("tdm.input", {
+      protocolVersion: PROTOCOL_VERSION,
+      locationRevision: this.latest.locationRevision,
+      inputSeq: Math.max(
+        1,
+        Math.min(2147483647, Math.round(this.nextInputSeq++) || 1),
+      ),
+      input: {
+        forward: 0,
+        right: 0,
+        yaw: this.latest.self.facing,
+        punch: Boolean(action.punch),
+        kick: Boolean(action.kick),
+        block: Boolean(action.block),
+      },
+    });
   }
   civicCommand(action: import("@clash/shared").CivicCommand["action"], targetId: string, phase: import("@clash/shared").CivicCommand["phase"] = "complete", requestId = crypto.randomUUID(), offerId?: import("@clash/shared").CivicCommand["offerId"], hand?: "weapon" | "offhand", shopItem?: import("@clash/shared").ItemId) {
     if (!this.room || this.view.status !== "connected" || !this.latest) return;
@@ -932,8 +998,100 @@ export class RealmConnection {
     });
     return requestId;
   }
+  unlockSkill(skillId: import("@clash/shared").SkillId): string | null {
+    const rev = this.epoch || this.latest?.locationRevision;
+    if (
+      this.view.status !== "connected" ||
+      !rev ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.room.send("skill.unlock", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: rev,
+      skillId,
+      expectedProgressionRevision: this.view.progression.revision,
+    });
+    return requestId;
+  }
+  equipAbility(
+    slot: "Q" | "R",
+    abilityId: import("@clash/shared").AbilityId | null,
+  ): string | null {
+    const rev = this.epoch || this.latest?.locationRevision;
+    if (
+      this.view.status !== "connected" ||
+      !rev ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.room.send("ability.equip", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: rev,
+      slot,
+      abilityId,
+      expectedProgressionRevision: this.view.progression.revision,
+    });
+    return requestId;
+  }
+  sendChat(text: string, channel: "room" | "spectator" = "room"): string | null {
+    const rev =
+      this.epoch ||
+      this.view.lobby?.locationRevision ||
+      this.latest?.locationRevision;
+    if (
+      this.view.status !== "connected" ||
+      !rev ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.room.send("chat.send", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: rev,
+      text,
+      channel,
+    });
+    return requestId;
+  }
+  playEmote(emoteId: import("@clash/shared").EmoteId): string | null {
+    const rev =
+      this.epoch ||
+      this.view.lobby?.locationRevision ||
+      this.latest?.locationRevision;
+    if (
+      this.view.status !== "connected" ||
+      !rev ||
+      !this.room ||
+      !this.room.connection.isOpen
+    )
+      return null;
+    const requestId = crypto.randomUUID();
+    this.room.send("emote.play", {
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      locationRevision: rev,
+      emoteId,
+    });
+    return requestId;
+  }
   command(
-    type: "lobby.ready" | "lobby.configure" | "lobby.start" | "lobby.reset",
+    type:
+      | "lobby.ready"
+      | "lobby.configure"
+      | "lobby.start"
+      | "lobby.reset"
+      | "tdm.ready"
+      | "tdm.team"
+      | "tdm.start",
     payload: Record<string, unknown> = {},
   ) {
     const rev =

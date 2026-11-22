@@ -1,8 +1,8 @@
-import { WORLD_HALF, HUB_ROADS, HUB_STALLS, HUB_TREES, DISTRICTS, landmarkColliders } from "./hub.ts";
+import { WORLD_HALF, HUB_ROADS, HUB_TREES, DISTRICTS, landmarkColliders } from "./hub.ts";
 export * from "./hub.ts";
 export * from "./biomes.ts";
 import { BIOME_OBSTACLES } from "./biomes.ts";
-import { WORLD_SHOPS, shopBoxes } from "./settlement-trade.ts";
+import { FARM, STREET_STALLS, WORLD_SHOPS, shopBoxes } from "./settlement-trade.ts";
 export * from "./settlement-trade.ts";
 export * from "./inventory.ts";
 export * from "./gear.ts";
@@ -14,10 +14,11 @@ export * from "./free-will.ts";
 import { ITEM_DEFINITIONS, RESOURCE_NODES } from "./inventory.ts";
 import { MOVE_FRAME_DATA } from "./combat.ts";
 import { z } from "zod";
-import { BUILDINGS, buildingObstacles, toWorld } from "./buildings.ts";
+import { BUILDINGS, buildingObstacles, toWorld, type DoorState } from "./buildings.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
+export { PROTOCOL_VERSION } from "./protocol.ts";
 
 export const CONTENT_VERSION = "greenvalley-2.0.0";
-export const PROTOCOL_VERSION = 2;
 export const appearanceSchema = z
   .object({
     cape: z.enum(["crimson", "forest", "azure"]),
@@ -131,6 +132,9 @@ export interface PlayerProgression {
   level: number;
   skillPoints: number;
   revision: number;
+  unlockedSkills?: string[];
+  slotQ?: import("./expansion.ts").AbilityId | null;
+  slotR?: import("./expansion.ts").AbilityId | null;
 }
 export interface PlayerProfile {
   id: string;
@@ -149,10 +153,11 @@ export interface ApiEnvelope<T> {
 }
 export * from "./world-combat.ts";
 export * from "./elements.ts";
+export * from "./expansion.ts";
 export interface GameInput {
   block?: boolean;
   walk?: boolean;
-  doors?: number; // bitmask of doors the player has open
+  doors?: DoorState;
   forward: number;
   right: number;
   sprint: boolean;
@@ -243,11 +248,7 @@ export const DECOR = {
     [11, 6.4],
     [-5.6, -12],
   ],
-  stalls: [
-    ...HUB_STALLS,
-    [18, 1, -Math.PI / 2],
-    [-8, -10, Math.PI / 2],
-  ],
+  stalls: STREET_STALLS,
   lanternX: [-3, 3],
   lanternZ: [28, 18, 8, -2, -12, -20],
   crystals: [
@@ -309,32 +310,6 @@ export const WATERFALL_BOXES = [
   [9, 3.5, 1, 6, 7, 5],
   [-4, 10.4, -1, 9, 2.4, 4],
 ];
-// ---- farm east of the village: crop fields, fences, hay, well, silo (barn is a Building) ----
-export const FARM = {
-  fields: [
-    { id: "golden-wheat", crop: "wheat", x0: 76, x1: 100, z0: 86, z1: 108 },
-    { id: "golden-corn", crop: "corn", x0: 124, x1: 148, z0: 86, z1: 108 },
-    { id: "golden-cabbage", crop: "cabbage", x0: 76, x1: 100, z0: 114, z1: 134 },
-    { id: "golden-pumpkin", crop: "pumpkin", x0: 124, x1: 148, z0: 114, z1: 134 },
-    { id: "wheat", crop: "wheat", x0: 34, x1: 48, z0: -10, z1: 4 },
-    { id: "corn", crop: "corn", x0: 34, x1: 48, z0: 8, z1: 22 },
-    { id: "cabbage", crop: "cabbage", x0: 34, x1: 48, z0: 26, z1: 40 },
-    { id: "pumpkin", crop: "pumpkin", x0: 51, x1: 65, z0: 18, z1: 32 },
-  ],
-  hay: [
-    [53, -3],
-    [55.2, -3.4],
-    [54, -5.2],
-  ],
-  scarecrows: [
-    [41, -3],
-    [41, 15],
-    [41, 33],
-    [58, 25],
-  ],
-  well: [49.5, 14],
-  silo: [60, -3.5],
-} as const;
 /** fence runs (axis aligned); each field has gaps in its north and south sides so you can walk in */
 export const FENCES = FARM.fields.flatMap((f) => {
   const xm = (f.x0 + f.x1) / 2,

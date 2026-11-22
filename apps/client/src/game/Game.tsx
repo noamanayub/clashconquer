@@ -8,7 +8,6 @@ import {
   Compass,
   Footprints,
   Heart,
-  MapPin,
   Maximize,
   Settings,
   Shield,
@@ -21,10 +20,10 @@ import {
 } from "lucide-react";
 import {
   CHALLENGE_RANGE,
-  BUILD_PROJECTS, OUTLAW_WARD, WORLD_SHOPS, nearbyCrop,
+  cropInteraction, nearbyCrop,
+  districtAt,
   ARENA_KNOCKDOWN_HP, ARENA_STEWARD_ID, CHAMPIONS_ARENA, nearArenaSteward,
   CONTENT_VERSION,
-  HOUSES,
   ITEM_DEFINITIONS,
   LEGENDARY_CHESTS, LEGENDARY_LOOT,
   JAIL_BEDS,
@@ -33,14 +32,7 @@ import {
   JAIL_CHESTS,
   JAIL_DOORS,
   MANIFEST,
-  WORLD_HALF,
   weekdayTime,
-  HUB_HALF,
-  HUB_ROADS,
-  HUB_CROSSROADS,
-  DISTRICTS,
-  FARM,
-  districtAt,
   effectiveItemStats,
   isCastleGuardian,
   nearestResourceNode,
@@ -63,6 +55,8 @@ import Residents from "./Residents";
 import CivicEffects from "./CivicEffects";
 import Jail from "./Jail";
 import PrisonMap from "./PrisonMap";
+import { WorldMap, WorldMinimap } from "./WorldMap";
+import { routeConstructionKey, routeGridPosition, type RouteRequest, type RouteResponse, type Waypoint } from "./world-route";
 import CivicHud from "./CivicHud";
 import { useAmbience } from "./audio";
 import { focusGameCanvas, requestGamePointer } from "./controls";
@@ -96,41 +90,6 @@ function SceneFrameBudget({ quality, onSlow }: { quality: SceneQuality; onSlow: 
   return null;
 }
 const EMPTY_NPCS: NonNullable<ConnectionView["civic"]>["npcs"] = [];
-
-// Memoized static minimap SVG backdrop so 5x/sec player movement updates never re-diff 80 SVG shapes.
-const MinimapStatic = memo(function MinimapStatic({ mapOpen, construction }: { mapOpen: boolean; construction?: NonNullable<ConnectionView["civic"]>["construction"] }) {
-  return (
-    <>
-      {([["#dfe6ea", -1, 0], ["#d7c08d", 1, 0], ["#4f6b3a", 0, -1], ["#8d9468", 0, 1]] as const).map(([fill, nz, nx]) => {
-        const W = WORLD_HALF, H = HUB_HALF, pts = nz
-          ? [[-W, nz * W], [W, nz * W], [H, nz * H], [-H, nz * H]]
-          : [[nx * W, -W], [nx * W, W], [nx * H, H], [nx * H, -H]];
-        return <polygon key={fill} points={pts.map((p) => p.join(",")).join(" ")} fill={fill} />;
-      })}
-      <rect x={-HUB_HALF} y={-HUB_HALF} width={HUB_HALF * 2} height={HUB_HALF * 2} fill="#71825c" />
-      <path d={`M${-WORLD_HALF} -29 H${WORLD_HALF}`} stroke="#79aaa3" strokeWidth="10" />
-      {HUB_ROADS.map((x) => <path key={x} d={`M${x} ${-WORLD_HALF} V${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
-      {HUB_CROSSROADS.map((z) => <path key={z} d={`M${-WORLD_HALF} ${z} H${WORLD_HALF}`} stroke="#b6a17c" strokeWidth="5" />)}
-      {FARM.fields.map((f) => <rect key={f.id} x={f.x0} y={f.z0} width={f.x1 - f.x0} height={f.z1 - f.z0} fill="#c5b164" />)}
-      {DISTRICTS.map((d) => <circle key={d.id} cx={d.x} cy={d.z} r="8" fill={d.color} stroke="#3d4937" strokeWidth="2"><title>{d.name}</title></circle>)}
-      {mapOpen && <rect x={OUTLAW_WARD.x - OUTLAW_WARD.radius} y={OUTLAW_WARD.z - OUTLAW_WARD.radius} width={2 * OUTLAW_WARD.radius} height={2 * OUTLAW_WARD.radius} fill="#a85a4544" stroke="#d88c71" strokeWidth="2" strokeDasharray="3 3"><title>Blackglass Ward · open combat</title></rect>}
-      {mapOpen && WORLD_SHOPS.map((shop) => <circle key={shop.id} cx={shop.x} cy={shop.z} r="3.2" fill="#e6c785"><title>{shop.name}</title></circle>)}
-      {mapOpen && BUILD_PROJECTS.map((project) => <rect key={project.id} x={project.x - 3} y={project.z - 3} width="6" height="6" fill="#b9aa8c"><title>{project.name} · {construction?.[project.id] ?? 0}/3 built</title></rect>)}
-      {mapOpen && DISTRICTS.map((d) => <text key={d.id} x={d.x} y={d.z - 12} fontSize="11" textAnchor="middle" fill="#fff9d9" stroke="#2b3326" strokeWidth="2.5" paintOrder="stroke">{d.name}</text>)}
-      {HOUSES.map((h) => (
-        <rect
-          key={h.id}
-          x={h.x - h.width / 2}
-          y={h.z - h.depth / 2}
-          width={h.width}
-          height={h.depth}
-          fill="#534f3b"
-        />
-      ))}
-      <circle cx="0" cy="-44" r="2.4" fill="#a1e2d8" />
-    </>
-  );
-});
 
 // Memoized 3D Canvas subtree so frequent HUD updates (player position, stamina, pending inputs) never reconcile 3D components.
 const WorldCanvas = memo(function WorldCanvas({
@@ -303,6 +262,9 @@ export function ConnectedGame({
     [focusLost, setFocusLost] = useState(false),
     [mapOpen, setMapOpen] = useState(false),
     [contextLost, setContextLost] = useState(false);
+  const [waypoint, setWaypoint] = useState<Waypoint | null>(null);
+  const [routeResult, setRouteResult] = useState<RouteResponse | null>(null);
+  const routeWorker = useRef<Worker | null>(null);
   const [player, setPlayer] = useState<PlayerState>({
     y: 1.1,
     x: 0,
@@ -346,7 +308,7 @@ export function ConnectedGame({
   useEffect(load, [load]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.code === "Escape" && mapOpen) { setMapOpen(false); return; }
+      if (mapOpen) return;
       if (
         event.code === "Escape" &&
         !settings &&
@@ -364,6 +326,7 @@ export function ConnectedGame({
       if (
         event.code !== "KeyI" ||
         event.repeat ||
+        mapOpen ||
         settings ||
         contextLost ||
         event.target instanceof HTMLInputElement ||
@@ -377,7 +340,11 @@ export function ConnectedGame({
     };
     window.addEventListener("keydown", toggleInventory);
     return () => window.removeEventListener("keydown", toggleInventory);
-  }, [settings, contextLost, connection]);
+  }, [settings, contextLost, connection, mapOpen]);
+  const toggleMap = useCallback(() => {
+    if (document.pointerLockElement) document.exitPointerLock();
+    setMapOpen((open) => !open);
+  }, []);
   // M: open / close the full world map
   useEffect(() => {
     const toggle = (event: KeyboardEvent) => {
@@ -386,16 +353,19 @@ export function ConnectedGame({
         event.repeat ||
         settings ||
         inventoryOpen ||
+        contextLost ||
+        view.tradeTarget ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement
       )
         return;
-      setMapOpen((open) => !open);
+      event.preventDefault();
+      toggleMap();
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, [settings, inventoryOpen]);
+  }, [settings, inventoryOpen, contextLost, view.tradeTarget, toggleMap]);
   // F: challenge nearest nearby player to a 1v1 duel; Y/N: respond to incoming challenge
   useEffect(() => {
     const onDuelHotkey = (event: KeyboardEvent) => {
@@ -459,6 +429,26 @@ export function ConnectedGame({
   const reduceSceneQuality = useCallback(() => setQualityLimit(Math.max(0, sceneQualities.indexOf(quality) - 1)), [quality]);
   const legendaryChests = view.civic?.legendaryChests;
   const inJailZone = view.civic?.zone === "jail";
+  const routeX = routeGridPosition(player.x), routeZ = routeGridPosition(player.z);
+  const constructionKey = routeConstructionKey(view.civic?.construction);
+  const routing = waypoint !== null && !inJailZone;
+  const routeKey = routing ? `${waypoint.x},${waypoint.z}:${constructionKey}` : "";
+  const route = routeResult?.key === routeKey ? routeResult.route : null;
+  const routePending = routing && routeResult?.key !== routeKey;
+  useEffect(() => {
+    if (!routing) return;
+    const worker = new Worker(new URL("./world-route.worker.ts", import.meta.url), { type: "module" });
+    routeWorker.current = worker;
+    worker.onmessage = ({ data }: MessageEvent<RouteResponse>) => setRouteResult(data);
+    return () => { worker.terminate(); routeWorker.current = null; };
+  }, [routing]);
+  useEffect(() => {
+    const worker = routeWorker.current;
+    if (!worker || !waypoint || !routeKey) return;
+    const request: RouteRequest = { key: routeKey, from: { x: routeX, z: routeZ }, destination: waypoint, constructionKey };
+    worker.onerror = () => setRouteResult({ key: routeKey, route: null });
+    worker.postMessage(request);
+  }, [waypoint, routeKey, routeX, routeZ, constructionKey]);
   const zoneNodes = useMemo(() => [
     ...LEGENDARY_CHESTS.filter((c) => c.zone === (inJailZone ? "jail" : "village")).map((c) => {
       const opened = legendaryChests?.find((state) => state.id === c.id)?.opened !== false;
@@ -625,7 +615,7 @@ export function ConnectedGame({
       <div
         className="game-canvas"
         onClick={(event) => {
-          if (!settings && !inventoryOpen && !contextLost) {
+          if (!settings && !inventoryOpen && !contextLost && !mapOpen) {
             setSound(true);
             setFocusLost(false);
             const canvas = event.currentTarget.querySelector("canvas");
@@ -651,14 +641,14 @@ export function ConnectedGame({
           players={view.players}
           appearance={profile!.appearance}
           equipment={inventory.publicEquipment}
-          blocked={settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || (inJailZone && mapOpen)}
+          blocked={settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || mapOpen}
           onState={onState}
           onCapture={onCapture}
           onReady={onReady}
           onContextLost={onContextLost}
         />
       </div>
-      <CivicHud connection={connection} view={view} blocked={settings || inventoryOpen || contextLost || isSpectator || (inJailZone && mapOpen)} />
+      <CivicHud connection={connection} view={view} blocked={settings || inventoryOpen || contextLost || isSpectator || mapOpen} />
       <div className="player-labels" aria-label="Village residents">
         {(view.civic?.npcs ?? [])
           .filter((npc) => {
@@ -942,7 +932,7 @@ export function ConnectedGame({
             <small>{fighter.hp} / {fighter.maxHp} HP</small>
           </div>)}
         </div>
-        <small>{championsArena.player === "queued" ? "You’re next. Stay by the steward." : championsArena.player === "fighting" ? "Right click to punch · Hold left click to guard · 20 HP ends the bout" : "Hand-to-hand sparring · 20 HP ends the bout"}</small>
+        <small>{championsArena.player === "queued" ? "You’re next. Stay by the steward." : championsArena.player === "fighting" ? "Left-click to punch · Hold right click to guard · 20 HP ends the bout" : "Hand-to-hand sparring · 20 HP ends the bout"}</small>
       </section>}
       <div className="game-tools">
         <button
@@ -980,39 +970,15 @@ export function ConnectedGame({
         </button>
       </div>
       {view.civic?.zone === "jail" ? (
-        <PrisonMap civic={view.civic} player={player} inventory={inventory} expanded={mapOpen} onToggle={() => setMapOpen((open) => !open)} />
+        <PrisonMap civic={view.civic} player={player} inventory={inventory} expanded={mapOpen} onToggle={toggleMap} />
       ) : (
-        <aside
-          className={`minimap hud-panel${mapOpen ? " map-open" : ""}`}
-          aria-label={mapOpen ? "Greenvalley world map" : "Greenvalley minimap"}
-        >
-        <svg
-          viewBox={`${-WORLD_HALF} ${-WORLD_HALF} ${WORLD_HALF * 2} ${WORLD_HALF * 2}`}
-          role="img"
-          aria-label={`Your position: ${Math.round(player.x)}, ${Math.round(player.z)}`}
-        >
-          <MinimapStatic mapOpen={mapOpen} construction={view.civic?.construction} />
-          <g
-            transform={`translate(${player.x},${player.z}) rotate(${(-player.yaw * 180) / Math.PI}) scale(3)`}
-          >
-            <path
-              d="M0 4 L-3 -3 L0 -1 L3 -3 Z"
-              fill="#ffe2a3"
-              stroke="#503d20"
-              strokeWidth=".7"
-            />
-          </g>
-        </svg>
-        <span>N</span>
-        <p>
-          <MapPin size={12} />
-          {districtAt(player.x, player.z)?.name ?? (player.z < -24 && player.z > -34
-            ? "River crossing" : Math.abs(player.x) < 72 && Math.abs(player.z) < 72
-              ? "Greenvalley village" : "Kingdom roads")}
-        </p>
-      </aside>
+        <>
+          <WorldMinimap player={player} onOpen={toggleMap} waypoint={waypoint} route={route} routePending={routePending} onClear={() => setWaypoint(null)} />
+          {mapOpen && <WorldMap player={player} construction={view.civic?.construction} onClose={toggleMap}
+            waypoint={waypoint} route={route} routePending={routePending} onWaypoint={setWaypoint} />}
+        </>
       )}
-      {!locked && !player.seated && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && (
+      {!locked && !mapOpen && !player.seated && !view.civic?.blackglass?.resting && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && (
         <div className="capture-hint">
           <span className="mouse-symbol" />
           <strong>Click or drag to look around</strong>
@@ -1065,6 +1031,43 @@ export function ConnectedGame({
                 : "ACCEPTED CHALLENGES"}
             </span>
           </div>
+          {survival.zone && survival.zone.enabled && (
+            <div
+              role="status"
+              data-survival-zone-phase={survival.zone.phase}
+              data-survival-zone-radius={survival.zone.currentRadius}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 12,
+                fontSize: 12,
+                color:
+                  Math.hypot(
+                    player.x - survival.zone.centerX,
+                    player.z - survival.zone.centerZ,
+                  ) > survival.zone.currentRadius
+                    ? "#ff453a"
+                    : "#a7f3d0",
+                fontWeight: 700,
+              }}
+            >
+              <span>
+                ZONE STAGE {survival.zone.stageIndex} (
+                {survival.zone.phase.toUpperCase()}) · RADIUS{" "}
+                {survival.zone.currentRadius}M → {survival.zone.targetRadius}M (
+                {Math.ceil(survival.zone.stageRemainingMs / 1000)}S)
+              </span>
+              {Math.hypot(
+                player.x - survival.zone.centerX,
+                player.z - survival.zone.centerZ,
+              ) > survival.zone.currentRadius && (
+                <span style={{ color: "#ff453a" }}>
+                  WARNING: OUTSIDE SAFE ZONE · -{survival.zone.damagePerSecond}{" "}
+                  HP/S
+                </span>
+              )}
+            </div>
+          )}
           {survival.finalDuelWarningEndsAt && (
             <div style={{ fontSize: 12, color: "#ffb703", fontWeight: 700 }}>
               FINAL 2 SURVIVORS — AUTOMATIC FINAL DUEL STARTING…
@@ -1194,7 +1197,7 @@ export function ConnectedGame({
       {(() => {
         const inJail = view.civic?.zone === "jail";
         const crop = inJail ? undefined : nearbyCrop(player, view.civic?.crops ?? []);
-        const cropAction = crop ? crop.stage === 3 ? `Harvest ${ITEM_DEFINITIONS[crop.crop].name}` : `${ITEM_DEFINITIONS[crop.crop].name} is growing` : null;
+        const cropAction = crop ? cropInteraction(crop) : null;
         const sparAction = championsArena?.player === "fighting" ? "Leave bout" : championsArena?.player === "queued" ? "Leave the queue" : championsArena && !player.seated && nearArenaSteward(player)
           ? vitals.hp <= ARENA_KNOCKDOWN_HP ? "Recover above 20 HP to fight" : "Ask Steward Talin to fight" : null;
         const door =
@@ -1300,7 +1303,12 @@ export function ConnectedGame({
               : player.grounded && findSeat(player.x, player.y, player.z)
                 ? "Sit"
                 : null;
-        const prompt = player.seated ? "Stand up" : sparAction ?? cropAction ?? action;
+        if (crop && !player.seated && !sparAction && !mapOpen && !settings && !inventoryOpen && !view.tradeTarget) {
+          return cropAction ? <button type="button" data-interact-prompt={crop.id} className="crop-prompt"
+            onClick={() => connection.civicCommand(cropAction.action, crop.id)}><kbd>E</kbd> {cropAction.label}</button>
+            : <div role="status" data-interact-prompt={crop.id} className="crop-prompt">{ITEM_DEFINITIONS[crop.crop].name} is growing</div>;
+        }
+        const prompt = player.seated ? "Stand up" : sparAction ?? action;
         return prompt ? (
           <div
             role="status"
@@ -1321,10 +1329,95 @@ export function ConnectedGame({
               pointerEvents: "none",
             }}
           >
-            {(!crop || crop.stage === 3 || player.seated || sparAction) && <kbd>E</kbd>} {prompt}
+            <kbd>E</kbd> {prompt}
           </div>
         ) : null;
       })()}
+      {view.tdm && (
+        <div
+          className="hud-panel"
+          data-tdm-hud={view.tdm.status}
+          style={{
+            position: "fixed",
+            top: 16,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 35,
+            display: "flex",
+            alignItems: "center",
+            gap: 16,
+            padding: "10px 18px",
+            borderRadius: 12,
+            background: "rgba(10, 10, 10, 0.9)",
+            border: "1px solid rgba(255, 106, 0, 0.45)",
+          }}
+        >
+          <div style={{ color: "#ff8a80", fontWeight: 700 }}>
+            ALPHA: {view.tdm.scores.alpha} / {view.tdm.scoreLimit}
+          </div>
+          <div style={{ fontSize: 13, opacity: 0.9 }}>
+            <strong>TEAM DEATHMATCH</strong> ·{" "}
+            {view.tdm.endsAt
+              ? `${Math.max(0, Math.ceil((view.tdm.endsAt - Date.now()) / 1000))}s`
+              : "5:00"}{" "}
+            · YOUR TEAM: <strong>{view.tdm.selfTeam.toUpperCase()}</strong>
+          </div>
+          <div style={{ color: "#90caf9", fontWeight: 700 }}>
+            BRAVO: {view.tdm.scores.bravo} / {view.tdm.scoreLimit}
+          </div>
+          {view.tdm.selfSpawnProtectedUntil &&
+            view.tdm.selfSpawnProtectedUntil > Date.now() && (
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: "2px 8px",
+                  borderRadius: 6,
+                  background: "rgba(76, 175, 80, 0.25)",
+                  color: "#a5d6a7",
+                }}
+              >
+                SPAWN PROTECTED
+              </span>
+            )}
+          {view.tdm.selfRespawnAt && view.tdm.selfRespawnAt > Date.now() ? (
+            <span
+              style={{
+                fontSize: 12,
+                padding: "4px 10px",
+                borderRadius: 6,
+                background: "rgba(229, 57, 53, 0.3)",
+                color: "#ffcdd2",
+              }}
+            >
+              Respawning in{" "}
+              {Math.max(
+                1,
+                Math.ceil((view.tdm.selfRespawnAt - Date.now()) / 1000),
+              )}
+              s…
+            </span>
+          ) : (
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="button button-primary"
+                style={{ padding: "4px 10px", fontSize: 12 }}
+                onClick={() => connection.sendTdmAction({ punch: true })}
+              >
+                Punch
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ padding: "4px 10px", fontSize: 12 }}
+                onClick={() => connection.sendTdmAction({ kick: true })}
+              >
+                Kick
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <div className="game-bottom">
         <div className="world-note">
           <i className="status-dot" />A living frontier
@@ -1370,9 +1463,13 @@ export function ConnectedGame({
       {view.matchResult && (
         <Modal
           title={
-            view.matchResult.status === "winner"
-              ? `Survival Champion: ${view.matchResult.winnerUsername}!`
-              : "Survival Match — No Winner"
+            view.matchResult.mode === "tdm"
+              ? view.matchResult.status === "draw"
+                ? "Team Deathmatch — Tie Draw!"
+                : `Team Deathmatch Victory: ${view.matchResult.winnerUsername}!`
+              : view.matchResult.status === "winner"
+                ? `Survival Champion: ${view.matchResult.winnerUsername}!`
+                : "Survival Match — No Winner"
           }
           onClose={() => {}}
         >
@@ -1381,7 +1478,28 @@ export function ConnectedGame({
             style={{ display: "flex", flexDirection: "column", gap: 14 }}
           >
             <p style={{ margin: 0 }}>
-              {view.matchResult.status === "winner" ? (
+              {view.matchResult.mode === "tdm" ? (
+                view.matchResult.status === "draw" ? (
+                  <>
+                    Both teams finished tied at{" "}
+                    <strong>
+                      Alpha {view.matchResult.scores?.alpha ?? 0} –{" "}
+                      {view.matchResult.scores?.bravo ?? 0} Bravo
+                    </strong>{" "}
+                    ({view.matchResult.reason.replace(/_/g, " ")}).
+                  </>
+                ) : (
+                  <>
+                    <strong>{view.matchResult.winnerUsername}</strong> won{" "}
+                    <strong>
+                      Alpha {view.matchResult.scores?.alpha ?? 0} –{" "}
+                      {view.matchResult.scores?.bravo ?? 0} Bravo
+                    </strong>{" "}
+                    ({view.matchResult.reason.replace(/_/g, " ")}) in{" "}
+                    {view.matchResult.durationSeconds}s.
+                  </>
+                )
+              ) : view.matchResult.status === "winner" ? (
                 <>
                   <strong>{view.matchResult.winnerUsername}</strong> triumphed as
                   the last surviving adventurer ({view.matchResult.reason.replace("_", " ")}) in{" "}

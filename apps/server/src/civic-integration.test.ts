@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { CIVIC_HOLD_MS, INITIAL_VITALS, JAIL_CHESTS, NPC_TRADE_COOLDOWN_MS, freshCivicSave } from "@clash/shared";
+import { CIVIC_HOLD_MS, INITIAL_VITALS, JAIL_CHESTS, JAIL_ESCAPE, NPC_TRADE_COOLDOWN_MS, PRISON_KEY_IDS, freshCivicSave } from "@clash/shared";
 import { buildApp } from "./app.js";
 import { readConfig } from "./config.js";
 import { CivicController, civicState } from "./multiplayer/civic.js";
@@ -116,6 +116,23 @@ test("NPC jobs atomically consume the right supplies, grant rewards once, reduce
     await assert.rejects(multiplayer.inventory.civicExchange(dailyOffer), /24 hours/);
     const nextDay = await multiplayer.inventory.civicExchange({ ...dailyOffer, requestId: randomUUID(), now: Date.now() + NPC_TRADE_COOLDOWN_MS + 5000 });
     assert.equal(nextDay.replayed, false);
+
+    await multiplayer.inventory.grantItem(id, "PUBLIC", "public", "key_armory", 1);
+    await multiplayer.inventory.grantItem(id, "PUBLIC", "public", "key_chest_coffer", 1);
+    lease.inventory = await multiplayer.inventory.grantItem(id, "PUBLIC", "public", "treasure_key", 1);
+    const beforeEscape = lease.inventory.revision;
+    civicState(lease).unlockedDoors.push("door-exit");
+    civic.jail.teleport(id, JAIL_ESCAPE);
+    await civic.command(lease, { action: "escape", phase: "complete", targetId: "escape", requestId: randomUUID(), locationRevision: lease.generation });
+    assert.equal(civic.zone(lease), "village");
+    assert.equal(lease.inventory.revision, beforeEscape + 1);
+    assert.ok(!lease.inventory.items.some((item) => PRISON_KEY_IDS.includes(item.definitionId)));
+    assert.ok(lease.inventory.items.some((item) => item.definitionId === "treasure_key"));
+    assert.ok(world.actors.has(id));
+    await multiplayer.inventory.grantItem(id, "PUBLIC", "public", "key_exit", 1);
+    await multiplayer.loadPosition(lease, 0);
+    assert.equal(civic.zone(lease), "village");
+    assert.ok(!lease.inventory.items.some((item) => PRISON_KEY_IDS.includes(item.definitionId)));
   } finally {
     civic?.close(); physics?.close();
     if (id) await prisma.user.delete({ where: { id } });

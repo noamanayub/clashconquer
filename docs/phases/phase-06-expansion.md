@@ -1,6 +1,6 @@
 # Phase 06: Expansion
 
-Status: planned, not started. MVP closes at phase 5; this phase does not imply later features are complete.
+Status: **implemented and locally validated** (2026-11-21). See [Phase 6 report](../implementation/phase-06.md). MVP closed at phase 5; this phase does not imply later phases (7–8) are complete.
 
 ## Outcome and prerequisites
 
@@ -32,17 +32,17 @@ Shared baseline: [API/events](../architecture/api-and-event-contracts.md), [data
 
 ## Tests and scenarios
 
-- [ ] Unlock/craft/upgrade atomicity and no private-to-public power import.
-- [ ] Cooldown/energy/status caps and weapon hitbox balance under latency.
-- [ ] Zone shrink during arena, unsafe return and final radius behavior.
-- [ ] Chat XSS/rates/mute/spectator channels; ranked result replay/double-rating.
-- [ ] Environment persistence and content mismatch admission.
+- [x] Unlock/craft/upgrade atomicity and no private-to-public power import.
+- [x] Cooldown/energy/status caps and weapon hitbox balance under latency.
+- [x] Zone shrink during arena, unsafe return and final radius behavior.
+- [x] Chat XSS/rates/mute/spectator channels; ranked result replay/double-rating.
+- [x] Environment persistence and content mismatch admission.
 
 ## Exit gate
 
 Each added feature has its own acceptance evidence and does not regress MVP; mode-scoped rankings and persistent data migration reconcile cleanly. Content count and performance are measured, not presumed.
 
-- [ ] All phase-specific tests above have recorded results, environment and build/content version.
-- [ ] Client and server integration succeeds; mocked UI alone does not pass the phase.
-- [ ] Required assets, schema changes and failure/recovery behavior are included.
-- [ ] Update feature coverage status with evidence; preserve subsequent phases as planned.
+- [x] All phase-specific tests above have recorded results, environment and build/content version.
+- [x] Client and server integration succeeds; mocked UI alone does not pass the phase.
+- [x] Required assets, schema changes and failure/recovery behavior are included.
+- [x] Update feature coverage status with evidence; preserve subsequent phases as planned.

@@ -5,9 +5,9 @@ import {
   CIVIC_HOLD_MS, DEFAULT_APPEARANCE, EMPTY_EQUIPPED_ITEMS,
   EMPTY_PUBLIC_EQUIPMENT, INITIAL_VITALS, JAIL_ESCAPE, JAIL_SPAWN, JAIL_TUNNEL_ROUTE,
   MAP_COLLIDERS, JAIL_DOORS, NPC_RESPAWN_MS, NPC_ROSTER, WANTED_CONCEAL_MS, civicLineOfSight,
-  freshCivicSave, type CivicCommand,
+  freshCivicSave, doorIsOpen, type CivicCommand,
   ARENA_ENTRY, ARENA_KNOCKDOWN_HP, ARENA_STEWARD_ID, CHAMPIONS_ARENA, WORLD_MINUTE_MS, worldDaylight,
-  OUTLAW_WARD, inOutlawWard,
+  BLACKGLASS_BEDS, BLACKGLASS_PIT, BLACKGLASS_RESPAWN, OUTLAW_CROSSING, OUTLAW_WARD, inOutlawWard,
 } from "@clash/shared";
 import { CivicController, civicState } from "./multiplayer/civic.js";
 import { ARENA_MATCH_GAP, ChampionsArena, arenaLevel, arenaXpToNext } from "./multiplayer/champions-arena.js";
@@ -69,7 +69,7 @@ function fixture(livingWorld = false, worldShard?: number) {
     },
   } as unknown as MultiplayerService;
   const civic = new CivicController({ members, physics: () => physics, eligible: () => true, challenge: async () => {}, livingWorld, worldShard }, service);
-  function player(id = randomUUID()): Lease {
+  function player(id: string = randomUUID()): Lease {
     const lease = {
       userId: id, generation: randomUUID(), mode: "public", connected: true, revoked: false,
       username: id, appearance: DEFAULT_APPEARANCE, locationState: "WORLD", inputs: [],
@@ -110,8 +110,8 @@ test("Blackglass allows direct strikes, nearby friends retaliate and the watch j
     assert.equal(civicState(player).stars, 0);
 
     // A watchman already at the crossing can knock down an outlaw who leaves the ward.
-    assign(guard, 1.4, -49);
-    assign(rook, 0, -49);
+    assign(guard, 1.4, OUTLAW_CROSSING.z - z);
+    assign(rook, 0, OUTLAW_CROSSING.z - z);
     rook.health = 9;
     rook.enemy = null;
     let now = 18100;
@@ -119,6 +119,111 @@ test("Blackglass allows direct strikes, nearby friends retaliate and the watch j
     assert.equal(rook.def.zone, "jail");
     assert.ok(!inOutlawWard(rook));
     assert.ok((f.civic.saveProgress().economy?.custody[rook.def.id] ?? 0) > now);
+  } finally { f.close(); }
+});
+
+test("Blackglass honors watch defeats, recruits at four stars, and rallies against attackers", async () => {
+  const f = fixture(true, 1);
+  try {
+    const leader = f.player("leader"), attacker = f.player("attacker");
+    const guard = f.civic.residents.get("watch-crossing-east")!;
+    const rook = f.civic.residents.get("outlaw-rook")!;
+    f.physics.teleport(leader.userId, { ...OUTLAW_CROSSING, y: 1.1 });
+    Object.assign(guard, { x: OUTLAW_CROSSING.x, z: OUTLAW_CROSSING.z + 1.2, health: 1 });
+    civicState(leader).stars = 1;
+    await f.command(leader, "strike", guard.def.id, "complete", 10_000);
+    assert.equal(civicState(leader).blackglassRespect, 1);
+    const { x, z } = OUTLAW_WARD;
+    f.physics.teleport(leader.userId, { x, y: 1.1, z });
+    f.physics.teleport(attacker.userId, { x, y: 1.1, z: z - 0.7 });
+    Object.assign(rook, { x: x + 1.2, z: z + 0.4 });
+    f.civic.tick(10_100);
+    assert.equal(f.civic.snapshot(leader, 10_100).npcs.find((npc) => npc.id === rook.def.id)?.blackglassCheering, true);
+    assert.deepEqual(f.civic.snapshot(leader, 10_100).blackglass?.followers, []);
+    civicState(leader).stars = 4;
+    f.civic.tick(10_200);
+    assert.ok(f.civic.snapshot(leader, 10_200).blackglass?.followers.includes(rook.def.name));
+    await f.command(attacker, "strike", leader.userId, "complete", 10_300);
+    f.civic.tick(10_400);
+    assert.equal(rook.attackState?.targetId, attacker.userId);
+  } finally { f.close(); }
+});
+
+test("Blackglass lodgings heal players and residents and movement interrupts player rest", async () => {
+  const f = fixture(true, 1);
+  try {
+    const player = f.player();
+    const bed = BLACKGLASS_BEDS[0];
+    f.physics.teleport(player.userId, { ...bed.approach, y: 1.1 });
+    player.vitals.hp = 40;
+    const visitor = f.player();
+    f.physics.teleport(visitor.userId, { ...bed.approach, y: 1.1 });
+    visitor.vitals.hp = 50;
+    const baker = f.civic.residents.get("outlaw-bakery")!;
+    const other = BLACKGLASS_BEDS[1];
+    Object.assign(baker, { x: other.x, z: other.z, health: 40 });
+    await f.command(player, "sleep", bed.id, "complete", 10_000);
+    await assert.rejects(f.command(visitor, "sleep", bed.id, "complete", 10_010), /bed is occupied/);
+    f.civic.tick(10_000);
+    f.civic.tick(11_000);
+    assert.equal(player.vitals.hp, 48);
+    const resting = f.civic.snapshot(player, 11_000);
+    assert.equal(resting.blackglass?.restingBedId, bed.id);
+    assert.equal(resting.npcs.find((npc) => npc.id === baker.def.id)?.sleepingBedId, other.id);
+    assert.equal(baker.pose, "sleeping");
+    assert.ok(baker.health > 40);
+    f.physics.teleport(player.userId, { ...bed.door, y: 1.1 });
+    f.civic.tick(12_000);
+    assert.equal(player.vitals.hp, 48);
+    assert.equal(f.civic.snapshot(player, 12_000).blackglass?.restingBedId, undefined);
+    f.physics.teleport(player.userId, { ...bed.approach, y: 1.1 });
+    await f.command(player, "sleep", bed.id, "complete", 12_100);
+    await f.command(player, "sleep", bed.id, "complete", 12_200);
+    assert.equal(f.civic.snapshot(player, 12_200).blackglass?.restingBedId, undefined);
+  } finally { f.close(); }
+});
+
+test("Blackglass pit accepts injured NPC challengers and allows lethal equipped strikes", async () => {
+  const f = fixture(true, 1);
+  try {
+    const player = f.player(), bystander = f.player();
+    const fighter = f.civic.residents.get("outlaw-rook")!;
+    const { x, z } = OUTLAW_WARD;
+    f.physics.teleport(player.userId, { x, y: 1.1, z });
+    Object.assign(fighter, { x, z: z + 1.2, health: 18 });
+    player.vitals.hp = 4;
+    await f.command(player, "challenge", fighter.def.id, "complete", 10_000);
+    assert.equal(f.civic.snapshot(player, 10_000).blackglass?.pit?.status, "fighting");
+    assert.equal(player.vitals.hp, 4);
+    assert.equal(f.civic.visibleEquipment(player).weapon, "gem_sword");
+    const { x: pitX, z: pitZ } = BLACKGLASS_PIT;
+    f.physics.teleport(bystander.userId, { x: pitX + 3, y: 1.1, z: pitZ - 1.2 });
+    await assert.rejects(f.command(bystander, "strike", fighter.def.id, "complete", 10_100), /Only the two challengers/);
+    f.physics.teleport(player.userId, { x: pitX + 3, y: 1.1, z: pitZ - 1.2 });
+    await f.command(player, "strike", fighter.def.id, "complete", 10_200);
+    assert.equal(fighter.health, 0);
+    assert.ok(fighter.respawnAt);
+    assert.equal(f.civic.snapshot(player, 10_200).blackglass?.pit, undefined);
+    assert.equal(civicState(player).stars, 0);
+  } finally { f.close(); }
+});
+
+test("Blackglass player challenges need acceptance and defeated fighters respawn in the ward", async () => {
+  const f = fixture(true, 1);
+  try {
+    const player = f.player("challenger"), opponent = f.player("opponent");
+    const { x, z } = OUTLAW_WARD;
+    f.physics.teleport(player.userId, { x, y: 1.1, z });
+    f.physics.teleport(opponent.userId, { x, y: 1.1, z: z + 1.2 });
+    opponent.vitals.hp = 5;
+    await f.command(player, "challenge", opponent.userId, "complete", 10_000);
+    assert.equal(f.civic.snapshot(opponent, 10_000).blackglass?.pit?.status, "invited");
+    await f.command(opponent, "pit_accept", player.userId, "complete", 10_100);
+    assert.equal(f.civic.snapshot(opponent, 10_100).blackglass?.pit?.status, "fighting");
+    f.physics.teleport(player.userId, { x: BLACKGLASS_PIT.x + 3, y: 1.1, z: BLACKGLASS_PIT.z - 1.2 });
+    await f.command(player, "strike", opponent.userId, "complete", 10_200);
+    assert.equal(f.physics.actors.get(opponent.userId)?.motion.z, BLACKGLASS_RESPAWN.z);
+    assert.equal(f.civic.snapshot(opponent, 10_200).blackglass?.pit, undefined);
   } finally { f.close(); }
 });
 
@@ -596,7 +701,7 @@ test("keyed doors share only with direct mutual G friends and borrowed access en
     f.civic.tick(14000);
     assert.deepEqual(f.civic.snapshot(teammate).unlockedJailDoors, []);
     assert.deepEqual(f.civic.snapshot(owner).unlockedJailDoors, ["door-cell"]);
-    assert.equal(f.civic.jail.actors.get(teammate.userId)!.doors & 1, 0);
+    assert.equal(doorIsOpen(f.civic.jail.actors.get(teammate.userId)!.doors, 0), false);
     teammate.inventory.items = [{ id: "own-key", slot: 0, definitionId: "key_cell", quantity: 1 }];
     await f.command(teammate, "unlock_door", "door-cell", "complete", 14500);
     assert.deepEqual(civicState(teammate).unlockedDoors, ["door-cell"]);

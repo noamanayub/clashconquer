@@ -13,6 +13,7 @@ const nonnegative = z.number().int().nonnegative();
 const cargoSchema = z.object({ item: z.enum(ITEM_IDS), quantity: nonnegative, shopId: z.string() });
 export const economySaveSchema = z.object({
   fields: z.record(z.string(), nonnegative).default({}),
+  fieldCare: z.record(z.string(), z.enum(["seed", "water"])).default({}),
   stages: z.record(z.string(), nonnegative.max(3)).default({}),
   purses: z.record(z.string(), nonnegative).default({}),
   payHours: z.record(z.string(), nonnegative).default({}),
@@ -23,11 +24,15 @@ export const economySaveSchema = z.object({
 type EconomySave = z.infer<typeof economySaveSchema>;
 type Cargo = z.infer<typeof cargoSchema>;
 
-const fieldSuppliers: Record<string, string> = { "farm-tomas": "farm-tomas", "farm-adela": "farm-tomas" };
-const extraction: Record<string, { item: keyof typeof WORK_SOURCES; activity: string }> = {
-  "wood-iona": { item: "wood", activity: "Chopping timber" },
-  "quarry-nell": { item: "stone", activity: "Breaking slate" },
-  "mine-flint": { item: "iron", activity: "Mining iron ore" },
+const farmers: Record<string, { area: CropPlot["area"]; shopId: string }> = {
+  "farm-adela": { area: "west", shopId: "farm-tomas" },
+  "farm-leif": { area: "east", shopId: "farm-tomas" },
+  "farm-wren": { area: "village", shopId: "farmer-ada" },
+};
+const extraction: Record<string, { item: keyof typeof WORK_SOURCES; shopId: string; activity: string }> = {
+  "timber-hale": { item: "wood", shopId: "wood-iona", activity: "Chopping timber" },
+  "quarry-gwen": { item: "stone", shopId: "quarry-nell", activity: "Breaking slate" },
+  "mine-marek": { item: "iron", shopId: "mine-flint", activity: "Mining iron ore" },
 };
 const builders = ["builder-mara", "builder-gareth", "builder-elsa"];
 const produceImports = (["wheat", "corn", "cabbage", "pumpkin"] as const).map((item) => ({ from: "farm-tomas", item }));
@@ -37,7 +42,15 @@ const supplyRoutes: Record<string, readonly { from: string; item: ItemId }[]> = 
   "outlaw-stone": [{ from: "quarry-nell", item: "stone" }, { from: "mine-flint", item: "iron" }, { from: "mine-flint", item: "rare_gem" }, { from: "wood-iona", item: "wood" }],
   "market-mira": [{ from: "wood-iona", item: "wood" }, { from: "outlaw-healer", item: "healing_potion" }],
   "outlaw-trader": [{ from: "outlaw-stone", item: "rare_gem" }],
+  "outlaw-bakery": [{ from: "outlaw-produce", item: "wheat" }, { from: "outlaw-produce", item: "corn" }],
+  "outlaw-stew": [{ from: "outlaw-produce", item: "cabbage" }, { from: "outlaw-produce", item: "pumpkin" }],
+  "outlaw-armourer": [{ from: "outlaw-forge", item: "iron_shield" }, { from: "outlaw-forge", item: "leather_tunic" }, { from: "outlaw-forge", item: "chest_armor" }],
+  "outlaw-inn": [{ from: "outlaw-stew", item: "blackglass_stew" }, { from: "outlaw-bakery", item: "blackglass_bread" }, { from: "outlaw-healer", item: "healing_potion" }],
 };
+const meals = {
+  "outlaw-bakery": { ingredient: "wheat", product: "blackglass_bread", activity: "Baking flatbread" },
+  "outlaw-stew": { ingredient: "cabbage", product: "blackglass_stew", activity: "Cooking stew" },
+} as const;
 
 export class SettlementEconomy {
   private state: EconomySave = economySaveSchema.parse({});
@@ -79,29 +92,47 @@ export class SettlementEconomy {
   crops(point: Point, now: number): CropView[] {
     return CROP_PLOTS.filter((plot) => distance(plot, point) < 90).map((plot) => {
       const readyAt = this.readyAt(plot), fraction = 1 - (readyAt - now) / CROP_GROW_MS;
-      const stage = now >= readyAt ? 3 : fraction < 0.17 ? 0 : fraction < 0.56 ? 1 : 2;
-      return { id: plot.id, crop: plot.crop, x: plot.x, z: plot.z, readyAt, stage };
+      const care = this.state.fieldCare[plot.id];
+      const stage = care === "seed" ? 0 : now >= readyAt ? 3 : fraction < 0.12 ? 0 : fraction < 0.56 ? 1 : 2;
+      return { id: plot.id, crop: plot.crop, x: plot.x, z: plot.z, readyAt, stage, care: care === "water" && stage === 3 ? undefined : care };
     });
   }
 
   plant(now: number) {
     // Existing saves start with a staggered first planting so there is always something to harvest.
-    if (Object.keys(this.state.fields).length) return;
-    for (const [index, plot] of CROP_PLOTS.entries()) this.state.fields[plot.id] = now + (index % 3) * 28_000;
-    this.dirty = true;
+    for (const [index, plot] of CROP_PLOTS.entries()) {
+      if (this.state.fields[plot.id] !== undefined) continue;
+      this.state.fields[plot.id] = now + (index % 3) * 28_000;
+      this.dirty = true;
+    }
   }
 
   reserveCrop(plot: CropPlot, now: number) {
     const cycle = this.readyAt(plot);
-    if (now < cycle || this.reservedFields.has(plot.id)) return null;
+    if (this.state.fieldCare[plot.id] === "seed" || now < cycle || this.reservedFields.has(plot.id)) return null;
     this.reservedFields.add(plot.id);
     return cycle;
   }
   releaseCrop(plot: CropPlot, harvestedAt?: number) {
     this.reservedFields.delete(plot.id);
     if (harvestedAt === undefined) return;
-    this.state.fields[plot.id] = harvestedAt + CROP_GROW_MS;
+    this.state.fields[plot.id] = harvestedAt;
+    this.state.fieldCare[plot.id] = "seed";
     this.dirty = true;
+  }
+
+  careForCrop(plot: CropPlot, care: "seed" | "water", now: number) {
+    if (this.state.fieldCare[plot.id] !== care || this.reservedFields.has(plot.id)) return false;
+    if (care === "seed") {
+      this.state.fieldCare[plot.id] = "water";
+      this.state.fields[plot.id] = now + CROP_GROW_MS;
+    } else {
+      if (this.readyAt(plot) <= now) return false;
+      delete this.state.fieldCare[plot.id];
+      this.state.fields[plot.id] = Math.max(now + 35_000, this.readyAt(plot) - 38_000);
+    }
+    this.dirty = true;
+    return true;
   }
 
   private purse(id: string) { return this.state.purses[id] ?? (id.startsWith("builder-") ? 230 : id.startsWith("craft-") || id.startsWith("smith-") ? 70 : 18); }
@@ -195,28 +226,46 @@ export class SettlementEconomy {
   private task(def: NpcDefinition, pos: Point, now: number, level: number, canBuild: (project: BuildProject, stage: number) => boolean): Task | null {
     const { id } = def, load = this.state.cargo[id];
     if (load) return this.delivery(id, load);
-    const supplier = fieldSuppliers[id];
-    if (supplier) {
-      const plot = CROP_PLOTS.filter((field) => now >= this.readyAt(field) && !this.reservedFields.has(field.id) && this.quantity(supplier, field.crop) < 35)
+    const farmer = farmers[id];
+    if (farmer) {
+      const plot = CROP_PLOTS.filter((field) => {
+        if (field.area !== farmer.area || this.reservedFields.has(field.id)) return false;
+        if (this.state.fieldCare[field.id] === "seed" || (this.state.fieldCare[field.id] === "water" && now < this.readyAt(field))) return true;
+        return now >= this.readyAt(field) && this.quantity(farmer.shopId, field.crop) < 35;
+      })
         .sort((a, b) => distance(pos, a) - distance(pos, b))[0];
       if (!plot) return null;
-      return { key: plot.id, goal: plot, activity: `Cutting ${plot.crop}`, duration: 2100, complete: () => {
+      const care = this.state.fieldCare[plot.id];
+      if (care === "seed" || (care === "water" && now < this.readyAt(plot))) {
+        return { key: `${care}-${plot.id}`, goal: plot, activity: `${care === "seed" ? "Sowing" : "Watering"} ${plot.crop}`,
+          duration: 2100, complete: () => { this.careForCrop(plot, care, now); } };
+      }
+      return { key: `harvest-${plot.id}`, goal: plot, activity: `Cutting ${plot.crop}`, duration: 2100, complete: () => {
         if (this.reserveCrop(plot, now) === null) return;
         this.releaseCrop(plot, now);
-        this.state.cargo[id] = { item: plot.crop, quantity: plot.quantity + Math.min(2, Math.floor(level / 3)), shopId: supplier };
+        this.state.cargo[id] = { item: plot.crop, quantity: plot.quantity + Math.min(2, Math.floor(level / 3)), shopId: farmer.shopId };
       } };
     }
     const source = extraction[id];
-    if (source && now >= (this.gatheringUntil.get(id) ?? 0) && this.quantity(id, source.item) < 42) {
+    if (source && now >= (this.gatheringUntil.get(id) ?? 0) && this.quantity(source.shopId, source.item) < 42) {
       return { key: source.item, goal: WORK_SOURCES[source.item], activity: source.activity, duration: 2500, complete: () => {
         this.gatheringUntil.set(id, now + 7000);
-        const item = source.item === "iron" && Math.floor(now / 20_000) % 5 === 0 && this.quantity(id, "rare_gem") < 6 ? "rare_gem" : source.item;
-        this.state.cargo[id] = { item, quantity: item === "rare_gem" ? 1 : 3 + Math.min(2, Math.floor(level / 4)), shopId: id };
+        const item = source.item === "iron" && Math.floor(now / 20_000) % 5 === 0 && this.quantity(source.shopId, "rare_gem") < 6 ? "rare_gem" : source.item;
+        this.state.cargo[id] = { item, quantity: item === "rare_gem" ? 1 : 3 + Math.min(2, Math.floor(level / 4)), shopId: source.shopId };
         this.dirty = true;
       } };
     }
     if (def.job === "smith" || id === "outlaw-forge") return this.forge(id, now);
     if (id === "outlaw-healer") return this.brew(now);
+    const meal = meals[id as keyof typeof meals];
+    if (meal && this.quantity(id, meal.product) < 12 && this.quantity(id, meal.ingredient) >= 2) {
+      const shop = WORLD_SHOP_BY_ID.get(id)!;
+      return { key: meal.product, goal: { x: shop.x + 1.1, z: shop.z + 0.5 }, activity: meal.activity, duration: 3_000,
+        complete: async () => {
+          if (await this.trade([{ shopId: id, itemId: meal.ingredient, delta: -2 }, { shopId: id, itemId: meal.product, delta: 3 }]))
+            this.restUntil.set(id, now + 12_000);
+        } };
+    }
     const project = BUILD_PROJECTS[builders.indexOf(id)];
     if (project) return this.constructionTask(id, project, canBuild);
     const restock = this.restock(id, now);

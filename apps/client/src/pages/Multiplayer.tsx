@@ -62,6 +62,21 @@ function RoomFields({
         />
       </label>
       <label>
+        Match mode
+        <select
+          value={value.mode ?? "survival"}
+          onChange={(e) =>
+            onChange({
+              ...value,
+              mode: e.target.value as "survival" | "tdm",
+            })
+          }
+        >
+          <option value="survival">Survival (1v1 Elimination)</option>
+          <option value="tdm">Team Deathmatch (2v2–5v5 Direct Combat)</option>
+        </select>
+      </label>
+      <label>
         Player limit
         <select
           value={value.capacity}
@@ -91,9 +106,24 @@ function RoomFields({
           <option value="automatic">Automatic encounters</option>
         </select>
       </label>
+      <label className="setting-row" style={{ marginTop: 8 }}>
+        <span>
+          <strong>Shrinking safe zone</strong>
+          <small style={{ display: "block", opacity: 0.78 }}>
+            Optional server-timed shrinking perimeter (5 HP/s outside; arena duels exempt).
+          </small>
+        </span>
+        <input
+          className="switch"
+          type="checkbox"
+          checked={value.zoneEnabled}
+          onChange={(e) =>
+            onChange({ ...value, zoneEnabled: e.target.checked })
+          }
+        />
+      </label>
       <p className="muted">
-        Shrinking zone is off for initial MVP. Private survival matches use
-        fresh isolated match loadouts.
+        Private survival matches use fresh isolated match loadouts.
       </p>
     </fieldset>
   );
@@ -312,10 +342,12 @@ export function Lobby() {
   const host = lobby?.ownerId === profile!.id,
     me = lobby?.members.find((m) => m.id === profile!.id);
   if (
-    view.survival &&
-    (view.survival.status === "ACTIVE" ||
-      view.survival.status === "SETTLING" ||
-      view.survival.status === "FINISHED")
+    (view.survival &&
+      (view.survival.status === "ACTIVE" ||
+        view.survival.status === "SETTLING" ||
+        view.survival.status === "FINISHED")) ||
+    (view.tdm &&
+      (view.tdm.status === "ACTIVE" || view.tdm.status === "FINISHED"))
   ) {
     return <ConnectedGame realm={{ connection, view }} isOwner={!!host} />;
   }
@@ -379,6 +411,20 @@ export function Lobby() {
                             : "In the lobby"}
                       </small>
                     </div>
+                    {m.team && (
+                      <span
+                        className="member-badge"
+                        style={{
+                          background:
+                            m.team === "alpha"
+                              ? "rgba(229, 57, 53, 0.2)"
+                              : "rgba(51, 92, 145, 0.25)",
+                          color: m.team === "alpha" ? "#ff8a80" : "#90caf9",
+                        }}
+                      >
+                        Team {m.team.toUpperCase()}
+                      </span>
+                    )}
                     {m.id === lobby.ownerId && (
                       <span className="member-badge">
                         <Crown size={14} />
@@ -389,11 +435,38 @@ export function Lobby() {
                   </li>
                 ))}
               </ul>
+              {lobby.config.mode === "tdm" && (
+                <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={view.status !== "connected" || me?.team === "alpha"}
+                    onClick={() =>
+                      connection.command("tdm.team", { team: "alpha" })
+                    }
+                  >
+                    Join Team Alpha
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={view.status !== "connected" || me?.team === "bravo"}
+                    onClick={() =>
+                      connection.command("tdm.team", { team: "bravo" })
+                    }
+                  >
+                    Join Team Bravo
+                  </button>
+                </div>
+              )}
               <button
                 className="button button-primary"
                 disabled={view.status !== "connected"}
                 onClick={() =>
-                  connection.command("lobby.ready", { ready: !me?.ready })
+                  connection.command(
+                    lobby.config.mode === "tdm" ? "tdm.ready" : "lobby.ready",
+                    { ready: !me?.ready },
+                  )
                 }
               >
                 {me?.ready ? "Not ready" : "Ready up"}

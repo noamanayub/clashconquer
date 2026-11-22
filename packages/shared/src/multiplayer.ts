@@ -1,10 +1,36 @@
 import { z } from "zod";
 import {
   appearanceSchema,
-  PROTOCOL_VERSION,
   type Appearance,
+  type ChatMessageEvent,
+  type EmotePlayEvent,
+  type PlayerChallengeView,
   type PlayerProgression,
+  type SurvivalZoneSnapshot,
 } from "./index.ts";
+import { ABILITY_IDS } from "./expansion.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
+import { DOOR_WORD_COUNT } from "./buildings.ts";
+export {
+  abilityEquipSchema,
+  chatSendSchema,
+  craftRequestSchema,
+  emotePlaySchema,
+  leaderboardQuerySchema,
+  matchmakingTicketSchema,
+  moderationReportSchema,
+  skillUnlockSchema,
+  socialBlockSchema,
+  type AbilityEquipCommand,
+  type ChatMessageEvent,
+  type ChatSendCommand,
+  type CraftRequestCommand,
+  type EmotePlayCommand,
+  type EmotePlayEvent,
+  type PlayerChallengeView,
+  type SkillUnlockCommand,
+  type SurvivalZoneSnapshot,
+} from "./expansion.ts";
 import {
   CRAFTING_CELL_COUNT,
   EQUIPMENT_SLOT_NAMES,
@@ -35,18 +61,47 @@ export const AUTO_ENCOUNTER_RANGE = 3.0;
 export const AUTO_ENCOUNTER_DWELL_MS = 1000;
 export const FINAL_DUEL_WARNING_MS = 3000;
 export const SPECTATOR_DELAY_MS = 3000;
+export const TDM_ROUND_DURATION_MS = 5 * 60 * 1000;
+export const TDM_SCORE_LIMIT = 20;
+export const TDM_RESPAWN_MS = 3000;
+export const TDM_SPAWN_PROTECTION_MS = 2000;
+export const TDM_MIN_TEAM_SIZE = 2;
+export const TDM_MAX_TEAM_SIZE = 5;
+export const TDM_MELEE_RANGE = 2.6;
+export const TDM_MAP_HALF = 24;
+export type TdmTeamId = "alpha" | "bravo";
+export const TDM_TEAM_SPAWNS: Record<
+  TdmTeamId,
+  readonly { x: number; y: number; z: number; facing: number }[]
+> = {
+  alpha: [
+    { x: -16, y: 1.1, z: -6, facing: Math.PI / 2 },
+    { x: -16, y: 1.1, z: -3, facing: Math.PI / 2 },
+    { x: -16, y: 1.1, z: 0, facing: Math.PI / 2 },
+    { x: -16, y: 1.1, z: 3, facing: Math.PI / 2 },
+    { x: -16, y: 1.1, z: 6, facing: Math.PI / 2 },
+  ],
+  bravo: [
+    { x: 16, y: 1.1, z: -6, facing: -Math.PI / 2 },
+    { x: 16, y: 1.1, z: -3, facing: -Math.PI / 2 },
+    { x: 16, y: 1.1, z: 0, facing: -Math.PI / 2 },
+    { x: 16, y: 1.1, z: 3, facing: -Math.PI / 2 },
+    { x: 16, y: 1.1, z: 6, facing: -Math.PI / 2 },
+  ],
+};
 export const roomConfigSchema = z
   .object({
     name: z.string().trim().min(3).max(40),
     capacity: z.number().int().min(2).max(MAX_PLAYERS),
     encounter: z.enum(["automatic", "accepted"]),
-    zoneEnabled: z.literal(false).default(false),
+    zoneEnabled: z.boolean().default(false),
+    mode: z.enum(["survival", "tdm"]).optional(),
   })
   .strict();
 export type PrivateRoomConfig = z.infer<typeof roomConfigSchema>;
 export const admitSchema = z
   .object({
-    mode: z.enum(["public", "lobby"]),
+    mode: z.enum(["public", "lobby", "tdm"]),
     roomId: z.string().max(64).optional(),
     contentVersion: z.string().max(64),
     region: z.literal("local").default("local"),
@@ -61,6 +116,7 @@ export const roomJoinSchema = z
       .regex(/^[A-Z2-9]{8}$/),
   })
   .strict();
+const doorWordSchema = z.number().int().min(0).max(2147483647);
 export const worldInputSchema = z
   .object({
     protocolVersion: z.literal(PROTOCOL_VERSION),
@@ -76,7 +132,7 @@ export const worldInputSchema = z
         dodge: z.boolean(),
         walk: z.boolean(),
         block: z.boolean().optional(),
-        doors: z.number().int().min(0).max(2147483647).optional(),
+        doors: z.union([doorWordSchema, z.array(doorWordSchema).min(1).max(DOOR_WORD_COUNT)]).optional(),
       })
       .strict(),
   })
@@ -134,6 +190,9 @@ export const inventoryMoveSchema = z
     toSlot: z.number().int().min(0).max(INVENTORY_SLOTS - 1),
     quantity: z.number().int().min(1).max(99),
     expectedRevision: z.number().int().nonnegative(),
+    fromContainerId: z.uuid().optional(),
+    toContainerId: z.uuid().optional(),
+    expectedToRevision: z.number().int().nonnegative().optional(),
   })
   .strict();
 export type InventoryMoveCommand = z.infer<typeof inventoryMoveSchema>;
@@ -252,6 +311,7 @@ export const arenaInputSchema = z
         kick: z.boolean(),
         block: z.boolean(),
         dodge: z.boolean(),
+        abilityId: z.enum(ABILITY_IDS).nullable().optional(),
       })
       .strict(),
   })
@@ -342,8 +402,53 @@ export const friendRequestSchema = z
   })
   .strict();
 export const friendRespondSchema = z.object({ accept: z.boolean() }).strict();
+export const tdmReadySchema = z
+  .object({
+    protocolVersion: z.literal(PROTOCOL_VERSION).optional(),
+    requestId: z.uuid(),
+    locationRevision: z.uuid(),
+    ready: z.boolean(),
+    team: z.enum(["alpha", "bravo"]).optional(),
+  })
+  .strict();
+export type TdmReadyCommand = z.infer<typeof tdmReadySchema>;
+
+export const tdmTeamSchema = z
+  .object({
+    protocolVersion: z.literal(PROTOCOL_VERSION).optional(),
+    requestId: z.uuid(),
+    locationRevision: z.uuid(),
+    team: z.enum(["alpha", "bravo"]),
+  })
+  .strict();
+export type TdmTeamCommand = z.infer<typeof tdmTeamSchema>;
+
+export const tdmInputSchema = z
+  .object({
+    protocolVersion: z.literal(PROTOCOL_VERSION),
+    locationRevision: z.uuid(),
+    inputSeq: z.number().int().min(1).max(2147483647),
+    input: z
+      .object({
+        forward: z.number().int().min(-1).max(1),
+        right: z.number().int().min(-1).max(1),
+        yaw: z.number().min(-100000).max(100000),
+        sprint: z.boolean().optional(),
+        jump: z.boolean().optional(),
+        dodge: z.boolean().optional(),
+        walk: z.boolean().optional(),
+        punch: z.boolean().optional(),
+        kick: z.boolean().optional(),
+        block: z.boolean().optional(),
+      })
+      .strict(),
+  })
+  .strict();
+export type TdmInputCommand = z.infer<typeof tdmInputSchema>;
+
 export interface PublicPlayer {
   wantedStars?: number;
+  restingBedId?: string;
   id: string;
   username: string;
   appearance: z.infer<typeof appearanceSchema>;
@@ -357,6 +462,10 @@ export interface PublicPlayer {
   maxHp: number;
   equipment: PublicEquippedItems;
   inDuel?: boolean;
+  team?: TdmTeamId;
+  alive?: boolean;
+  respawnAt?: number | null;
+  spawnProtectedUntil?: number | null;
 }
 export type SurvivalMatchStatus =
   | "LOBBY"
@@ -388,28 +497,77 @@ export interface MatchStandingEntry {
   userId: string;
   username: string;
   placement: number;
-  role: "WINNER" | "ELIMINATED" | "SPECTATOR";
+  role: "WINNER" | "ELIMINATED" | "SPECTATOR" | "DRAW";
   duelWins: number;
   damageDealt: number;
   eliminationReason: string | null;
   sourceOutcomeIds: string[];
+  team?: TdmTeamId;
+  kills?: number;
+  deaths?: number;
 }
 
 export interface MatchResultEvent {
   matchId: string;
   roomId: string;
-  status: "winner" | "no_winner" | "aborted";
+  mode?: "survival" | "tdm";
+  status: "winner" | "no_winner" | "aborted" | "draw";
   winnerId: string | null;
   winnerUsername: string | null;
+  winnerTeam?: TdmTeamId | null;
+  scores?: {
+    alpha: number;
+    bravo: number;
+  };
   reason:
     | "last_survivor"
     | "all_eliminated"
     | "deadline_settlement"
-    | "aborted";
+    | "aborted"
+    | "score_limit"
+    | "time_limit"
+    | "time_limit_draw"
+    | "simultaneous_score_draw";
   durationSeconds: number;
   seedCommitment: string;
   seedReveal: string;
   standings: MatchStandingEntry[];
+}
+
+export interface TDMParticipantSummary {
+  userId: string;
+  username: string;
+  appearance: Appearance;
+  team: TdmTeamId;
+  connected: boolean;
+  ready: boolean;
+  alive: boolean;
+  hp: number;
+  maxHp: number;
+  kills: number;
+  deaths: number;
+  damageDealt: number;
+  respawnAt: number | null;
+  spawnProtectedUntil: number | null;
+}
+
+export interface TDMState {
+  matchId: string;
+  status: "LOBBY" | "COUNTDOWN" | "ACTIVE" | "FINISHED" | "ABORTED";
+  scoreLimit: number;
+  roundDurationMs: number;
+  startedAt: number | null;
+  endsAt: number | null;
+  scores: {
+    alpha: number;
+    bravo: number;
+  };
+  winnerTeam: TdmTeamId | "draw" | null;
+  selfTeam: TdmTeamId;
+  selfRespawnAt: number | null;
+  selfSpawnProtectedUntil: number | null;
+  participants: TDMParticipantSummary[];
+  matchResult: MatchResultEvent | null;
 }
 
 export interface SpectatorProjection {
@@ -434,6 +592,7 @@ export interface SurvivalState {
   spectatorDelayMs: number;
   participants: SurvivalParticipantSummary[];
   matchResult: MatchResultEvent | null;
+  zone?: SurvivalZoneSnapshot | null;
 }
 
 export interface WorldSnapshot {
@@ -449,7 +608,12 @@ export interface WorldSnapshot {
   self: MotionState;
   vitals: PlayerVitals;
   inventory: InventorySnapshot;
+  storage?: InventorySnapshot | null;
   progression?: PlayerProgression;
+  challenges?: PlayerChallengeView[];
+  chatHistory?: ChatMessageEvent[];
+  recentEmotes?: EmotePlayEvent[];
+  dayTimeRatio?: number;
   groundDrops?: GroundDropView[];
   activeChallenge?: DuelOfferedEvent | null;
   prepare?: DuelPrepareEvent | null;
@@ -457,6 +621,7 @@ export interface WorldSnapshot {
   returnImmuneUntil?: number | null;
   penaltyUntil?: number | null;
   survival?: SurvivalState | null;
+  tdm?: TDMState | null;
   spectatorProjection?: SpectatorProjection | null;
   nodes: WorldNodeState[];
   lastProcessedInputSeq: number;
@@ -488,6 +653,7 @@ export interface LobbyMember {
   ready: boolean;
   joinedAt: number;
   role?: SurvivalParticipantRole;
+  team?: TdmTeamId;
 }
 export interface LobbySnapshot {
   kind: "lobby";
@@ -505,11 +671,12 @@ export interface LobbySnapshot {
   matchId?: string | null;
   countdownEndsAt?: number | null;
   matchResult?: MatchResultEvent | null;
+  tdm?: TDMState | null;
 }
 export type RoomSnapshot = WorldSnapshot | ArenaSnapshot | LobbySnapshot;
 export interface CurrentSession {
   roomId: string;
-  mode: "public" | "lobby";
+  mode: "public" | "lobby" | "tdm";
   connected: boolean;
   reconnectUntil: number | null;
   locationRevision: string;
@@ -518,7 +685,7 @@ export interface CurrentSession {
 }
 export interface RoomSummary {
   roomId: string;
-  mode: "public" | "lobby";
+  mode: "public" | "lobby" | "tdm";
   name: string;
   population: number;
   capacity: number;

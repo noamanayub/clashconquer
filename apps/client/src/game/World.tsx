@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useRapier } from "@react-three/rapier";
 import {
@@ -585,35 +585,65 @@ function Windmill() {
   );
 }
 function Stall({ x, z, rotation }: { x: number; z: number; rotation: number }) {
+  const postMat = useMemo(() => shared("timber", 1.4, "#6e4e35", 0.4), []);
+  const counterMat = useMemo(() => shared("wood", 1.3, "#c49c6e", 0.3), []);
+  const trimMat = useMemo(() => shared("timber", 1.2, "#4f3622", 0.45), []);
+  const creamCloth = useMemo(() => shared("canvas", 2.2, "#f0e4cd", 0.38), []);
+  const crimsonCloth = useMemo(() => shared("canvas", 2.2, "#b5362c", 0.42), []);
   return (
     <group position={[x, 0, z]} rotation={[0, rotation, 0]}>
       {[-1, 1].flatMap((a) =>
         [-1, 1].map((b) => (
-          <mesh key={`${a}${b}`} position={[a * 1.7, 1.2, b * 1]} castShadow>
-            <cylinderGeometry args={[0.07, 0.08, 2.4, 6]} />
-            <meshStandardMaterial color="#5a4230" />
+          <mesh key={`${a}${b}`} position={[a * 1.7, 1.2, b * 1]} castShadow material={postMat}>
+            <cylinderGeometry args={[0.075, 0.088, 2.4, 8]} />
           </mesh>
         )),
       )}
+      {/* Timber roof crossbeams */}
+      {[-1, 1].map((b) => (
+        <mesh key={`beam-${b}`} position={[0, 2.38, b * 1]} material={trimMat} castShadow>
+          <boxGeometry args={[3.6, 0.1, 0.12]} />
+        </mesh>
+      ))}
+      {/* Woven striped canvas canopy */}
       {Array.from({ length: 8 }, (_, i) => (
-        <mesh key={i} position={[-1.75 + i * 0.5, 2.55 - 0.06 * Math.abs(i - 3.5), 0]} rotation={[0.35, 0, 0]} castShadow>
-          <boxGeometry args={[0.5, 0.07, 2.5]} />
-          <meshStandardMaterial color={i % 2 ? "#f1e6d2" : "#c2362e"} roughness={0.9} />
+        <mesh
+          key={i}
+          position={[-1.75 + i * 0.5, 2.55 - 0.06 * Math.abs(i - 3.5), 0]}
+          rotation={[0.35, 0, 0]}
+          castShadow
+          material={i % 2 ? creamCloth : crimsonCloth}
+        >
+          <boxGeometry args={[0.5, 0.07, 2.55]} />
         </mesh>
       ))}
-      <mesh position={[0, 0.55, 0.7]} castShadow>
-        <boxGeometry args={[3.2, 1.1, 0.9]} />
-        <primitive object={shared("wood", 1, "#d8b890")} attach="material" />
+      {/* Front scalloped valance */}
+      {Array.from({ length: 8 }, (_, i) => (
+        <mesh
+          key={`val-${i}`}
+          position={[-1.75 + i * 0.5, 2.12, 1.2]}
+          material={i % 2 ? creamCloth : crimsonCloth}
+        >
+          <boxGeometry args={[0.48, 0.18, 0.04]} />
+        </mesh>
+      ))}
+      {/* Planked counter & trim rail */}
+      <mesh position={[0, 0.52, 0.7]} castShadow receiveShadow material={counterMat}>
+        <boxGeometry args={[3.2, 1.04, 0.92]} />
       </mesh>
+      <mesh position={[0, 1.06, 0.7]} castShadow material={trimMat}>
+        <boxGeometry args={[3.34, 0.07, 1.04]} />
+      </mesh>
+      {/* Market goods & crate */}
       {["#d9a441", "#b8442e", "#6c9a4a"].map((c, i) => (
-        <mesh key={c} position={[-1 + i, 1.2, 0.7]}>
-          <sphereGeometry args={[0.22, 10, 8]} />
-          <meshStandardMaterial color={c} />
+        <mesh key={c} position={[-1 + i, 1.22, 0.7]} castShadow>
+          <sphereGeometry args={[0.2, 12, 10]} />
+          <meshStandardMaterial color={c} roughness={0.72} />
         </mesh>
       ))}
-      <mesh position={[0, 2.3, 1.15]}>
-        <boxGeometry args={[0.22, 0.28, 0.22]} />
-        <meshStandardMaterial color="#ffd27a" emissive="#ff9a3a" emissiveIntensity={1.2} />
+      <mesh position={[0, 2.26, 1.18]}>
+        <boxGeometry args={[0.2, 0.26, 0.2]} />
+        <meshStandardMaterial color="#ffd27a" emissive="#ff9a3a" emissiveIntensity={1.25} />
       </mesh>
     </group>
   );
@@ -667,42 +697,92 @@ function Crystals({ x, z, color, glow }: { x: number; z: number; color: string; 
 }
 function Waterfall({ x, z }: { x: number; z: number }) {
   const tex = useMemo(() => {
-    const t = waterTexture("#8fd6e4", "#ffffff", 220, 0.9);
-    t.repeat.set(1, 4);
+    const t = waterTexture("#6cc8da", "#f2fbff", 240, 0.9);
+    t.repeat.set(1.4, 3.8);
     return t;
   }, []);
+  const foamTex = useMemo(() => {
+    const t = waterTexture("#c4eef7", "#ffffff", 180, 0.75);
+    t.repeat.set(2, 2.5);
+    return t;
+  }, []);
+  const rockLight = useMemo(() => shared("rock", 2.4, "#b8b9be", 0.35), []);
+  const rockDark = useMemo(() => shared("rock", 2.4, "#92949c", 0.45), []);
+  const mossMat = useMemo(() => shared("grass", 2.2, "#4f692b", 0.55), []);
   useFrame((_, d) => {
-    tex.offset.y -= d * 0.9;
+    tex.offset.y -= d * 1.15;
+    foamTex.offset.y -= d * 1.55;
   });
   return (
     <group position={[x, 0, z]}>
+      {/* Natural tiered cliff boulders instead of plain boxes */}
       {[
-        [0, 5, 0, 16, 10, 6],
-        [-9, 3, 1, 6, 6, 5],
-        [9, 3.5, 1, 6, 7, 5],
-        [-4, 10.4, -1, 9, 2.4, 4],
+        [0, 4.8, -0.4, 7.6, 5.2, 3.4, 0.1],
+        [-5.6, 4.1, 0.6, 4.6, 4.4, 3.0, -0.25],
+        [5.8, 4.3, 0.4, 4.8, 4.6, 3.2, 0.28],
+        [-9.2, 2.6, 1.5, 3.4, 3.0, 2.6, 0.4],
+        [9.4, 2.8, 1.4, 3.6, 3.2, 2.7, -0.35],
+        [-3.4, 9.6, -1.2, 4.5, 2.4, 2.8, 0.15],
+        [3.6, 9.4, -1.4, 4.2, 2.2, 2.6, -0.2],
       ].map((b, i) => (
-        <mesh key={i} position={[b[0], b[1], b[2]]} rotation={[0, (i - 1.5) * 0.04, 0]} castShadow receiveShadow>
-          <boxGeometry args={[b[3], b[4], b[5]]} />
-          <primitive object={shared("rock", 3, i % 2 ? "#c8c7d2" : "#b8b8c4")} attach="material" />
+        <mesh
+          key={`cliff-${i}`}
+          position={[b[0], b[1], b[2]]}
+          rotation={[0.08 * (i % 3), b[6], 0.05 * (i % 2)]}
+          scale={[b[3], b[4], b[5]]}
+          castShadow
+          receiveShadow
+          material={i % 2 ? rockLight : rockDark}
+        >
+          <dodecahedronGeometry args={[1, 1]} />
         </mesh>
       ))}
-      <mesh position={[0, 10.15, 0]}>
-        <boxGeometry args={[16, 0.35, 6]} />
-        <meshStandardMaterial color="#5a7030" roughness={1} />
+      {/* Mossy upper ledges & stream bed */}
+      <mesh position={[0, 10.1, -0.6]} scale={[6.8, 0.55, 3.2]} receiveShadow material={mossMat}>
+        <dodecahedronGeometry args={[1, 1]} />
       </mesh>
-      <mesh position={[0, 5, 3.06]}>
-        <planeGeometry args={[3.4, 10]} />
-        <meshBasicMaterial map={tex} transparent opacity={0.85} fog={false} />
+      {/* Upper stream lip curving over the cliff */}
+      <mesh position={[0, 10.22, 1.1]} rotation={[-Math.PI / 2 + 0.28, 0, 0]}>
+        <planeGeometry args={[3.6, 3.0]} />
+        <meshStandardMaterial map={tex} transparent opacity={0.86} roughness={0.18} metalness={0.15} />
       </mesh>
-      <mesh position={[0, 0.04, 6.5]} rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[4.6, 24]} />
-        <meshStandardMaterial color="#5fb2c4" metalness={0.4} roughness={0.15} transparent opacity={0.88} />
+      {/* Primary cascading waterfall curtain + frothy inner sheet */}
+      <mesh position={[0, 5.1, 2.9]} rotation={[-0.08, 0, 0]}>
+        <planeGeometry args={[3.8, 10.1]} />
+        <meshStandardMaterial map={tex} transparent opacity={0.84} roughness={0.14} metalness={0.1} depthWrite={false} />
       </mesh>
-      {[0, 1, 2].map((i) => (
-        <mesh key={i} position={[(i - 1) * 1.3, 0.8 + i * 0.2, 4]}>
-          <sphereGeometry args={[1.2, 10, 8]} />
-          <meshBasicMaterial color="#ffffff" transparent opacity={0.14} depthWrite={false} />
+      <mesh position={[0, 4.8, 3.05]} rotation={[-0.1, 0, 0]}>
+        <planeGeometry args={[2.6, 9.5]} />
+        <meshStandardMaterial map={foamTex} transparent opacity={0.48} roughness={0.22} depthWrite={false} />
+      </mesh>
+      {/* Real animated water pool at the base */}
+      <WaterSurface width={10.5} depth={7.4} position={[0, 0.07, 6.2]} river />
+      {/* Natural river rocks ringing the plunge pool */}
+      {[
+        [-4.8, 0.55, 4.6, 1.3], [-5.4, 0.45, 7.1, 1.0], [-3.1, 0.4, 9.4, 1.15],
+        [4.9, 0.55, 4.8, 1.35], [5.3, 0.45, 7.5, 1.05], [3.0, 0.38, 9.5, 1.1],
+      ].map(([rx, ry, rz, rs], i) => (
+        <mesh
+          key={`pool-rock-${i}`}
+          position={[rx, ry, rz]}
+          rotation={[i * 0.4, i * 0.9, 0]}
+          scale={[rs, rs * 0.65, rs * 0.9]}
+          castShadow
+          receiveShadow
+          material={i % 2 ? rockDark : rockLight}
+        >
+          <dodecahedronGeometry args={[1, 1]} />
+        </mesh>
+      ))}
+      {/* Soft plunge-pool mist */}
+      {[
+        [-1.3, 0.65, 3.6, 1.5],
+        [0, 0.85, 3.9, 1.85],
+        [1.3, 0.65, 3.6, 1.5],
+      ].map(([mx, my, mz, mr], i) => (
+        <mesh key={`mist-${i}`} position={[mx, my, mz]} scale={[1.3, 0.7, 1.1]}>
+          <sphereGeometry args={[mr, 12, 10]} />
+          <meshBasicMaterial color="#eaf9fc" transparent opacity={0.15} depthWrite={false} />
         </mesh>
       ))}
     </group>
@@ -795,16 +875,13 @@ function StaticWorldColliders() {
   const loadedChunks = useRef(new Map<string, ReturnType<typeof world.createCollider>[]>());
   const centerCell = useRef("");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const body = world.createRigidBody(rapier.RigidBodyDesc.fixed());
     bodyRef.current = body;
-    const coreHandles: ReturnType<typeof world.createCollider>[] = [];
     for (const o of CORE_COLLIDERS) {
-      coreHandles.push(
-        world.createCollider(
-          rapier.ColliderDesc.cuboid(o.size[0] / 2, o.size[1] / 2, o.size[2] / 2).setTranslation(o.position[0], o.position[1], o.position[2]),
-          body,
-        ),
+      world.createCollider(
+        rapier.ColliderDesc.cuboid(o.size[0] / 2, o.size[1] / 2, o.size[2] / 2).setTranslation(o.position[0], o.position[1], o.position[2]),
+        body,
       );
     }
     const doorColliders: ReturnType<typeof world.createCollider>[] = [];
@@ -819,15 +896,11 @@ function StaticWorldColliders() {
     const chunks = loadedChunks.current;
     centerCell.current = "";
     return () => {
-      for (const c of doorColliders) doorHandles.delete(c.handle);
-      for (const list of chunks.values()) {
-        for (const c of list) world.removeCollider(c, false);
-      }
-      chunks.clear();
-      for (const c of coreHandles) world.removeCollider(c, false);
-      for (const c of doorColliders) world.removeCollider(c, false);
-      world.removeRigidBody(body);
+      // Dispose while the enclosing Physics world is still alive.
       bodyRef.current = null;
+      for (const c of doorColliders) doorHandles.delete(c.handle);
+      chunks.clear();
+      world.removeRigidBody(body);
     };
   }, [world, rapier]);
 

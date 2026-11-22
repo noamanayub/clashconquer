@@ -1,5 +1,5 @@
 // Rigid pieces of the hero that ride on a single bone: hands (with a fist morph), boot feet, sword and scabbard.
-import { BoxGeometry, type BufferGeometry, SphereGeometry, Vector3 } from "three";
+import { BoxGeometry, type BufferGeometry, Matrix4, Quaternion, SphereGeometry, Vector3 } from "three";
 import { G, PI, TAU, clamp, grid, merged, mirrorX, mix, sm, smoothPath, tube, type RGB, type V3 } from "./avatar-geo";
 
 const v3 = (x: number, y: number, z: number) => new Vector3(x, y, z);
@@ -22,10 +22,10 @@ const keyed = (keys: [number, number][]) => (y: number) => {
   return mix(v0, v1, sm((y - y0) / (y1 - y0)));
 };
 
-function digit(points: Vector3[], radius: number, up: Vector3, joints: number[], base = 0) {
+function digit(points: Vector3[], radius: number, up: Vector3, joints: number[], detailed: boolean, base = 0) {
   const path = smoothPath(points, 3);
   return tube(path, {
-    seg: 8,
+    seg: detailed ? 12 : 8,
     up,
     uRep: 2,
     vRep: 4,
@@ -44,7 +44,7 @@ function digit(points: Vector3[], radius: number, up: Vector3, joints: number[],
   });
 }
 
-function handPose(curl: number) {
+function handPose(curl: number, detailed: boolean) {
   const parts: BufferGeometry[] = [];
   // wrist and palm in one piece (the wrist runs up inside the cuff): round at the wrist, narrowest at
   // its crease, then broad and flat out to the knuckles
@@ -78,27 +78,35 @@ function handPose(curl: number) {
       at = end;
     });
     const total = len + 0.014, j1 = 0.014 / total, j2 = (0.014 + len * 0.44) / total, j3 = (0.014 + len * 0.75) / total;
-    parts.push(digit(pts, radius, v3(1, 0, 0), [j1, j2, j3]));
+    parts.push(digit(pts, radius, v3(1, 0, 0), [j1, j2, j3], detailed));
   });
   // thumb: lies along the index finger at rest, wraps across the fingers in a fist
-  const dirs: V3[][] = [[[-0.2, -0.72, 0.66], [-0.2, -0.93, 0.3], [-0.24, -0.96, 0.1]], [[-0.55, -0.5, 0.67], [-0.92, -0.38, -0.05], [-0.55, -0.45, -0.7]]],
+  const dirs: V3[][] = [
+    [[-0.2, -0.72, 0.66], [-0.2, -0.93, 0.3], [-0.24, -0.96, 0.1]],
+    detailed
+      ? [[-0.52, -0.74, 0.42], [-0.62, -0.69, -0.39], [0.34, -0.76, -0.53]]
+      : [[-0.55, -0.5, 0.67], [-0.92, -0.38, -0.05], [-0.55, -0.45, -0.7]],
+  ],
     thumb = [v3(-0.006, -0.022, 0.02)];
   [0.037, 0.03, 0.025].forEach((len, k) => {
     const d = v3(...dirs[0][k]).normalize().lerp(v3(...dirs[1][k]).normalize(), curl).normalize(), from = thumb[thumb.length - 1], end = from.clone().addScaledVector(d, len);
     thumb.push(from.clone().lerp(end, 0.5), end);
   });
-  parts.push(digit(thumb, 0.0098, v3(0.5, 0, 1).normalize(), [0.41, 0.73], 0.4));
+  parts.push(digit(thumb, 0.0098, v3(0.5, 0, 1).normalize(), [0.41, 0.73], detailed, 0.4));
   return merged(parts);
 }
 
-let HANDS: [BufferGeometry, BufferGeometry] | null = null;
+const handModels = new Map<boolean, [BufferGeometry, BufferGeometry]>();
 /** [-x hand, +x hand]; morph target 0 closes each into a fist */
-export function hands() {
-  if (HANDS) return HANDS;
-  const open = handPose(0), fist = handPose(1);
+export function hands(detailed = false): [BufferGeometry, BufferGeometry] {
+  const cached = handModels.get(detailed);
+  if (cached) return cached;
+  const open = handPose(0, detailed), fist = handPose(1, detailed);
   open.morphAttributes.position = [fist.getAttribute("position")];
   open.morphAttributes.normal = [fist.getAttribute("normal")];
-  return (HANDS = [mirrorX(open), open]);
+  const models: [BufferGeometry, BufferGeometry] = [mirrorX(open), open];
+  handModels.set(detailed, models);
+  return models;
 }
 
 // =============================================================================================
@@ -221,3 +229,13 @@ export function sword(): SwordParts {
 
 /** where the sheathed sword sits, in root space: grip position and the direction the blade points */
 export const SHEATH = { at: [0.2, 1.56, -0.146] as V3, dir: new Vector3(-0.36, -0.56, 0.008).normalize() };
+
+const cant = 0.5;
+export const SWORD_GRIP = {
+  at: [-0.019, -0.068, 0.004] as V3,
+  rotation: new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(
+    v3(0, -Math.cos(cant), -Math.sin(cant)),
+    v3(0, -Math.sin(cant), Math.cos(cant)),
+    v3(-1, 0, 0),
+  )),
+};

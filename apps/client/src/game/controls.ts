@@ -4,28 +4,53 @@ type FocusCanvas = EventTarget & { tabIndex: number; focus: (options?: FocusOpti
 type PointerHost = EventTarget & { pointerLockElement: EventTarget | null };
 export function bindExplorationCombat(options: {
   pointer: PointerHost; canvas: EventTarget; blocked: () => boolean;
-  onAttack: () => void; onGuard: (active: boolean) => void;
-  onLeftAction?: () => void;
+  onMainAttack: () => void;
+  onOffhandUse: () => void;
+  onOffhandRelease: () => void;
 }) {
+  let clickStart: { x: number; y: number } | null = null;
+  const clearClick = () => { clickStart = null; };
+  const moved = (mouse: MouseEvent) => clickStart &&
+    Math.hypot(mouse.clientX - clickStart.x, mouse.clientY - clickStart.y) > 5;
   const press = (event: Event) => {
     const mouse = event as MouseEvent;
     if (options.blocked()) return;
     const captured = options.pointer.pointerLockElement === options.canvas;
-    // Explicit right-clicks on the canvas also work with drag-to-look / rejected pointer lock.
-    if (!captured && !(mouse.button === 2 && mouse.target === options.canvas)) return;
-    if (mouse.button === 0) { if (options.onLeftAction) options.onLeftAction(); else options.onGuard(true); }
-    if (mouse.button === 2) { mouse.preventDefault(); options.onAttack(); }
+    if (!captured && mouse.target !== options.canvas) return;
+    if (mouse.button === 0) {
+      if (captured) options.onMainAttack();
+      else clickStart = { x: mouse.clientX, y: mouse.clientY };
+    } else if (mouse.button === 2) {
+      mouse.preventDefault();
+      options.onOffhandUse();
+    }
   };
-  const release = (event: Event) => { if ((event as MouseEvent).button === 0) options.onGuard(false); };
+  const move = (event: Event) => { if (moved(event as MouseEvent)) clearClick(); };
+  const release = (event: Event) => {
+    const mouse = event as MouseEvent;
+    if (mouse.button === 2) options.onOffhandRelease();
+    if (mouse.button === 0) {
+      // A click can still attack without pointer lock. Dragging the canvas turns the camera.
+      const attack = clickStart && !moved(mouse) && mouse.target === options.canvas && !options.blocked();
+      clearClick();
+      if (attack) options.onMainAttack();
+    }
+  };
   const noMenu = (event: Event) => event.preventDefault();
   options.pointer.addEventListener("mousedown", press);
+  options.pointer.addEventListener("mousemove", move);
   options.pointer.addEventListener("mouseup", release);
+  options.pointer.addEventListener("pointerlockchange", clearClick);
+  options.pointer.addEventListener("visibilitychange", clearClick);
   options.canvas.addEventListener("contextmenu", noMenu);
   return () => {
     options.pointer.removeEventListener("mousedown", press);
+    options.pointer.removeEventListener("mousemove", move);
     options.pointer.removeEventListener("mouseup", release);
+    options.pointer.removeEventListener("pointerlockchange", clearClick);
+    options.pointer.removeEventListener("visibilitychange", clearClick);
     options.canvas.removeEventListener("contextmenu", noMenu);
-    options.onGuard(false);
+    options.onOffhandRelease();
   };
 }
 export function focusGameCanvas(canvas: FocusCanvas) {
@@ -78,7 +103,7 @@ export function bindExplorationControls(options: {
     dragging = true; lastX = mouse.clientX; lastY = mouse.clientY;
     mouse.preventDefault();
   };
-  const release = () => { dragging = false; };
+  const release = (event: Event) => { if ((event as MouseEvent).button === 0) dragging = false; };
   const move = (event: Event) => {
     if (options.blocked()) return;
     const mouse = event as MouseEvent, captured = pointer.pointerLockElement === canvas;

@@ -392,17 +392,17 @@ function Dashboard() {
             </div>
             <ArrowUpRight size={17} />
           </Link>
-          <article className="mode-card locked">
+          <Link to="/rankings" className="mode-card available">
             <div className="mode-symbol">
               <Swords />
             </div>
             <div>
-              <span className="mini-label">COMING SOON</span>
-              <h3>The arena</h3>
-              <p>Challenge a rival. Become a legend.</p>
+              <span className="mini-label">AVAILABLE NOW</span>
+              <h3>Ranked & Leaderboards</h3>
+              <p>Queue for normalized duels, track seasonal Elo & challenges.</p>
             </div>
-            <LockKeyhole size={17} />
-          </article>
+            <ArrowUpRight size={17} />
+          </Link>
         </section>
         <div className="dashboard-bottom">
           <div>
@@ -861,6 +861,225 @@ function SavedInventoryScreen() {
     </div>
   );
 }
+function RankingsScreen() {
+  const [mode, setMode] = useState<"ranked" | "public" | "survival">("ranked");
+  const [board, setBoard] = useState<{
+    mode: string;
+    season: string;
+    total: number;
+    entries: {
+      rank: number;
+      userId: string;
+      username: string;
+      rating?: number;
+      wins?: number;
+      losses?: number;
+      xp?: number;
+      level?: number;
+      survivalWins?: number;
+      duelWins?: number;
+    }[];
+  } | null>(null);
+  const [challenges, setChallenges] = useState<
+    {
+      challengeId: string;
+      title: string;
+      description: string;
+      progress: number;
+      targetCount: number;
+      completed: boolean;
+      xpReward: number;
+    }[]
+  >([]);
+  const [ticket, setTicket] = useState<{
+    ticketId: string;
+    status: string;
+    rating: number;
+    mode: string;
+  } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async (selectedMode = mode) => {
+    setError("");
+    try {
+      const [lb, ch, tk] = await Promise.all([
+        api<NonNullable<typeof board>>(`/leaderboards?mode=${selectedMode}`),
+        api<{ challenges: typeof challenges }>("/me/challenges"),
+        api<{ ticket: typeof ticket }>("/matchmaking/tickets/current"),
+      ]);
+      setBoard(lb);
+      setChallenges(ch.challenges);
+      setTicket(tk.ticket);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  useEffect(() => {
+    void load(mode);
+  }, [mode]);
+
+  const enqueueRanked = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api<{ ticket: NonNullable<typeof ticket> }>(
+        "/matchmaking/tickets",
+        {
+          method: "POST",
+          body: JSON.stringify({ mode: "ranked_arena", region: "local" }),
+        },
+      );
+      setTicket(res.ticket);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelTicket = async () => {
+    if (!ticket) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/matchmaking/tickets/${ticket.ticketId}`, {
+        method: "DELETE",
+      });
+      setTicket(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      <Header />
+      <main className="page-container">
+        <PageHeading
+          eyebrow="SEASON 1 · EMBER AWAKENING"
+          title="Leaderboards, Ranked Queue & Challenges."
+          back="/dashboard"
+          description="Normalized ranked arena matchmaking (1000 starting Elo, K=24), mode-isolated leaderboards, and public exploration objectives."
+        />
+        {error && <Notice>{error}</Notice>}
+        <div className="company-grid" style={{ marginBottom: 24 }}>
+          <section className="company-panel">
+            <span className="eyebrow">NORMALIZED 1V1 ARENA</span>
+            <h2>Ranked quick match</h2>
+            <p className="muted">
+              Queue for a fair, gear-normalized 1v1 arena fight in the local
+              realm. Public gear advantages are disabled in ranked duels.
+            </p>
+            {ticket && ticket.status === "queued" ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <span>
+                  Queued for Ranked Arena (Elo {ticket.rating}) · Region: Local
+                </span>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={busy}
+                  onClick={() => void cancelTicket()}
+                >
+                  Cancel queue
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="button button-primary"
+                disabled={busy}
+                onClick={() => void enqueueRanked()}
+              >
+                <Swords size={16} /> Find Ranked Match
+              </button>
+            )}
+          </section>
+          <section className="company-panel">
+            <span className="eyebrow">EXPLORATION JOURNAL</span>
+            <h2>Realm challenges</h2>
+            <ul className="company-list">
+              {challenges.map((c) => (
+                <li key={c.challengeId}>
+                  <div>
+                    <strong>{c.title}</strong>
+                    <small style={{ display: "block" }}>{c.description}</small>
+                  </div>
+                  <span>
+                    {c.progress}/{c.targetCount} ·{" "}
+                    {c.completed ? "COMPLETED" : `+${c.xpReward} XP`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+        <section className="company-panel">
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 12,
+              marginBottom: 16,
+            }}
+          >
+            <h2>Season Rankings</h2>
+            <div style={{ display: "flex", gap: 8 }}>
+              {(["ranked", "public", "survival"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={
+                    mode === m
+                      ? "button button-primary"
+                      : "button button-secondary"
+                  }
+                  onClick={() => setMode(m)}
+                >
+                  {m === "ranked"
+                    ? "Ranked Elo"
+                    : m === "public"
+                      ? "Public XP"
+                      : "Survival Wins"}
+                </button>
+              ))}
+            </div>
+          </div>
+          {!board ? (
+            <Spinner label="Loading standings…" />
+          ) : board.entries.length === 0 ? (
+            <p className="muted">No recorded standings for this mode yet.</p>
+          ) : (
+            <ul className="company-list">
+              {board.entries.map((e) => (
+                <li key={e.userId}>
+                  <strong>
+                    #{e.rank} {e.username}
+                  </strong>
+                  <span>
+                    {mode === "ranked"
+                      ? `${e.rating ?? 1000} Elo (${e.wins ?? 0}W / ${e.losses ?? 0}L)`
+                      : mode === "public"
+                        ? `Lv.${e.level ?? 1} · ${e.xp ?? 0} XP`
+                        : `${e.survivalWins ?? 0} Wins · ${e.duelWins ?? 0} Duels`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </main>
+      <Footer />
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <>
@@ -890,6 +1109,14 @@ export default function App() {
           element={
             <Protected>
               <SavedInventoryScreen />
+            </Protected>
+          }
+        />
+        <Route
+          path="/rankings"
+          element={
+            <Protected>
+              <RankingsScreen />
             </Protected>
           }
         />

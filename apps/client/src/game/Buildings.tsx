@@ -1,10 +1,12 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BoxGeometry, type BufferGeometry, DoubleSide, MeshStandardMaterial, PlaneGeometry, Shape, type Group } from "three";
+import { BoxGeometry, type BufferGeometry, Color, DoubleSide, MeshStandardMaterial, PlaneGeometry, Shape, type Group } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { StairStep, StairRailings } from "./Stairs";
+import { BuildingDoor } from "./BuildingDoors";
+import { furnitureGeometry, furnitureMaterial, type Facing, type Slot } from "./furniture";
 import { shared } from "./materials";
-import { isDoorOpen, view } from "./doors";
+import { view } from "./doors";
 import {
   DOORS,
   groundFloorBox,
@@ -16,8 +18,8 @@ import {
   wallBoxes,
   type Box,
   type BuildingDef,
-  type DoorDef,
   type BuildingStyle,
+  type FurnitureKind,
 } from "@clash/shared";
 
 const flat = (color: string, extra: Partial<ConstructorParameters<typeof MeshStandardMaterial>[0]> = {}) =>
@@ -108,11 +110,12 @@ function GableRoof({
           <primitive object={color} attach="material" />
         </mesh>
       ))}
-      {[-1, 1].map((s) => (
-        <mesh key={s} position={[0, 0, s * (d / 2 + 0.01)]} rotation={[0, s > 0 ? 0 : Math.PI, 0]} material={wall}>
+      {/* gable ends: an outward face plus an inward one so the triangle isn't see-through from inside */}
+      {[-1, 1].flatMap((s) => [1, -1].map((face) => (
+        <mesh key={`${s}${face}`} position={[0, 0, s * (d / 2 + 0.01 * face)]} rotation={[0, s * face > 0 ? 0 : Math.PI, 0]} material={wall}>
           <shapeGeometry args={[gable(w, (rh * (w / 2)) / half)]} />
         </mesh>
-      ))}
+      )))}
     </group>
   );
 }
@@ -206,7 +209,7 @@ function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme
             </mesh>
             <GableRoof w={3} d={1.6} y={1.6} rh={1} over={0.25} color={theme.roof} wall={flat("#b04a32")} />
             <mesh position={[0, 0.8, 0.82]}>
-              <boxGeometry args={[1.1, 0.9, 0.06]} />
+              <planeGeometry args={[1.1, 0.9]} />
               <WindowGlass color={theme.glass} />
             </mesh>
           </group>
@@ -268,6 +271,9 @@ function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme
         </>
       );
     }
+    case "blackglass-lodging":
+      // roof spans the whole 10x9 footprint; no chimney since the open interior would show it hanging
+      return <GableRoof w={f.x1 - f.x0} d={f.z1 - f.z0} y={top} rh={3} over={0.5} color={theme.roof} wall={theme.wall} />;
     default:
       return (
         <>
@@ -281,43 +287,51 @@ const propMats = new Map<string, MeshStandardMaterial>();
 const propMat = (color: string, glow?: boolean) => {
   const k = color + (glow ? "g" : "");
   let m = propMats.get(k);
-  if (!m) propMats.set(k, (m = flat(color, glow ? { emissive: color, emissiveIntensity: 1.4 } : {})));
+  if (m) return m;
+  if (glow) m = flat(color, { emissive: color, emissiveIntensity: 1.4 });
+  else {
+    // grey props (steps, daises, plinths) read as stone, everything else as stained timber
+    const hsl = { h: 0, s: 0, l: 0 };
+    new Color(color).getHSL(hsl);
+    m = hsl.s < 0.12 ? shared("stone", 1.2, color, 0.4) : shared("oak", 0.9, color, 0.35);
+  }
+  propMats.set(k, m);
   return m;
 };
 
-/** a hinged door leaf that swings open/closed smoothly with the door state */
-function DoorLeaf({ d, mat }: { d: DoorDef; mat: MeshStandardMaterial }) {
-  const hinge = useRef<Group>(null),
-    angle = useRef(0),
-    dir = d.local.alongX ? [d.local.sign, 0] : [0, d.local.sign],
-    lw = d.w - 0.18;
-  useFrame((_, dt) => {
-    const target = isDoorOpen(d.index) ? d.swing : 0;
-    angle.current += (target - angle.current) * (1 - Math.exp(-Math.min(dt, 0.05) * 7));
-    if (hinge.current) hinge.current.rotation.y = angle.current;
-  });
-  const args: [number, number, number] = d.local.alongX ? [lw, d.h - 0.05, 0.07] : [0.07, d.h - 0.05, lw];
-  return (
-    <group ref={hinge} position={[d.local.x - (dir[0] * d.w) / 2, d.local.base, d.local.z - (dir[1] * d.w) / 2]}>
-      <mesh position={[dir[0] * (lw / 2 + 0.09), d.h / 2, dir[1] * (lw / 2 + 0.09)]} material={mat} castShadow receiveShadow>
-        <boxGeometry args={args} />
-      </mesh>
-      <mesh position={[dir[0] * (lw + 0.0), d.h * 0.45, dir[1] * (lw + 0.0)]}>
-        <boxGeometry args={[0.16, 0.06, 0.16]} />
-        <meshStandardMaterial color="#c9a24a" metalness={0.7} roughness={0.35} />
-      </mesh>
-    </group>
-  );
-}
 type Item =
   | { t: "wall" | "slab" | "stair"; b: Box }
-  | { t: "prop"; b: Box; color: string; glow?: boolean };
+  | { t: "prop"; b: Box; color: string; glow?: boolean; kind?: FurnitureKind; face: Facing };
+
+/** furniture backs onto the nearest wall and faces into the room; beds and bunks lie along their long side */
+function autoFace(b: Box, kind: FurnitureKind | undefined, walls: Box[]): Facing {
+  const along = kind === "bed" || kind === "bunk";
+  const axes: ("x" | "z")[] = Math.abs(b.w - b.d) < 0.05 ? ["x", "z"] : [(b.w > b.d) === along ? "x" : "z"];
+  let best: { gap: number; face: Facing } = { gap: Infinity, face: "+z" };
+  for (const axis of axes)
+    for (const s of [1, -1]) {
+      for (const w of walls) {
+        if (Math.abs(w.y - b.y) >= (w.h + b.h) / 2) continue;
+        const across = axis === "x" ? Math.abs(w.z - b.z) < (w.d + b.d) / 2 : Math.abs(w.x - b.x) < (w.w + b.w) / 2;
+        if (!across) continue;
+        const gap = axis === "x" ? s * (w.x - b.x) - (w.w + b.w) / 2 : s * (w.z - b.z) - (w.d + b.d) / 2;
+        if (gap > -0.05 && gap < best.gap) best = { gap, face: `${s > 0 ? "-" : "+"}${axis}` };
+      }
+    }
+  return best.face;
+}
+function FurniturePiece({ it }: { it: Extract<Item, { t: "prop" }> & { kind: FurnitureKind } }) {
+  const geos = furnitureGeometry(it.kind, it.b.w, it.b.h, it.b.d, it.face);
+  return <group position={[it.b.x, it.b.y - it.b.h / 2, it.b.z]} dispose={null}>
+    {(Object.entries(geos) as [Slot, BufferGeometry][]).map(([slot, g]) =>
+      <mesh key={slot} geometry={g} material={furnitureMaterial(slot, it.color, it.kind)} castShadow={slot !== "glow"} receiveShadow />)}
+  </group>;
+}
 const CELL = 8;
 export const Building = memo(function Building({ def }: { def: BuildingDef }) {
   const bigRef = useRef<Group>(null),
     cellRefs = useRef<(Group | null)[]>([]),
-    tick = useRef(0),
-    doorMat = useMemo(() => shared("wood", 0.9, "#a87a52", 0.5), []);
+    tick = useRef(0);
   // Stream decoration by room; the building shell, floors, and roof stay intact.
   useFrame(({ camera }, dt) => {
     tick.current += dt;
@@ -349,7 +363,8 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
     f = def.foot,
     groundFloor = groundFloorBox(def),
     th = def.thick ?? THICK,
-    trimMat = useMemo(() => flat(theme.trim), [theme]);
+    trimMat = useMemo(() => flat(theme.trim), [theme]),
+    frameMat = useMemo(() => shared("oak", 0.78, "#967653", 0.34), []);
   const { cells, bigRest } = useMemo(() => {
     const map = new Map<string, { x: number; z: number; rest: Item[] }>(),
       bigRest: Item[] = [],
@@ -364,16 +379,18 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
         c.rest.push(item);
       };
     def.props.forEach((p) => {
-      if (!p.hidden) add({ t: "prop", b: propBox(def, p), color: p.color, glow: p.glow });
+      if (p.hidden) return;
+      const b = propBox(def, p);
+      add({ t: "prop", b, color: p.color, glow: p.glow, kind: p.kind, face: p.face ?? autoFace(b, p.kind, walls.map((w) => w.box)) });
     });
     return {
       cells: [...map.values()].map((c) => ({ ...c, w: toWorld(def, { x: c.x, z: c.z, y: 0, w: 0, h: 0, d: 0 }) })),
       bigRest,
     };
-  }, [def]);
+  }, [def, walls]);
   const cellsRef = useRef(cells);
   cellsRef.current = cells;
-  const { extWallGeo, innerWallGeo, slabGeo, trimGeo, glassGeo, stairs } = useMemo(() => {
+  const { extWallGeo, innerWallGeo, slabGeo, trimGeo, doorFrameGeo, glassGeo, stairs } = useMemo(() => {
     const extParts: BufferGeometry[] = [];
     const innerParts: BufferGeometry[] = [];
     for (const w of walls) {
@@ -389,6 +406,7 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
       slabParts.push(g);
     }
     const trimParts: BufferGeometry[] = [];
+    const doorFrames: BufferGeometry[] = [];
     const glassParts: BufferGeometry[] = [];
     const addBox = (arr: BufferGeometry[], bw: number, bh: number, bd: number, x: number, y: number, z: number) => {
       const g = new BoxGeometry(bw, bh, bd);
@@ -405,9 +423,10 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
           h = o.h ?? (o.door ? 2.4 : 1.2),
           y = base + (o.door ? h / 2 : (o.sill ?? 0.9) + h / 2);
         if (o.door) {
+          if (o.archRise) continue;
           for (const s of [-1, 1]) {
             addBox(
-              trimParts,
+              doorFrames,
               alongX ? 0.14 : th + 0.1,
               h,
               alongX ? th + 0.1 : 0.14,
@@ -416,28 +435,24 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
               alongX ? cz : cz + (s * o.w) / 2,
             );
           }
+          addBox(doorFrames, alongX ? o.w + 0.22 : th + 0.095, 0.13,
+            alongX ? th + 0.095 : o.w + 0.22, cx, base + h, cz);
           continue;
         }
         const gp = new PlaneGeometry(o.w, h);
         if (!alongX) gp.rotateY(Math.PI / 2);
         gp.translate(cx, y, cz);
         glassParts.push(gp);
-        for (const side of [-1, 1]) {
-          const sx = alongX ? cx : cx + side * (th / 2 + 0.02);
-          const sz = alongX ? cz + side * (th / 2 + 0.02) : cz;
-          // vertical mullion, horizontal transom, and sill
-          addBox(trimParts, alongX ? 0.07 : 0.09, h + 0.12, alongX ? 0.09 : 0.07, sx, y, sz);
-          addBox(trimParts, alongX ? o.w + 0.14 : 0.09, 0.07, alongX ? 0.09 : o.w + 0.14, sx, y, sz);
-          addBox(
-            trimParts,
-            alongX ? o.w + 0.3 : 0.22,
-            0.1,
-            alongX ? 0.22 : o.w + 0.3,
-            alongX ? sx : sx + side * 0.06,
-            y - h / 2 - 0.05,
-            alongX ? sz + side * 0.06 : sz,
-          );
-        }
+        // One sash holds the pane, with a sill spanning the wall reveal.
+        const sashDepth = Math.min(0.145, th);
+        const sash = (offset: number, height: number, w: number, bh: number, depth = sashDepth) =>
+          addBox(trimParts, alongX ? w : depth, bh, alongX ? depth : w,
+            alongX ? cx + offset : cx, height, alongX ? cz : cz + offset);
+        for (const side of [-1, 1]) sash(side * (o.w / 2 - 0.035), y, 0.073, h);
+        sash(0, y + h / 2 - 0.035, o.w, 0.073);
+        sash(0, y - h / 2, o.w + 0.14, 0.095, th + 0.15);
+        sash(0, y, 0.049, h);
+        sash(0, y, o.w, 0.049);
       }
     }
     const mergeAndFree = (arr: BufferGeometry[]) => {
@@ -451,6 +466,7 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
       innerWallGeo: mergeAndFree(innerParts),
       slabGeo: mergeAndFree(slabParts),
       trimGeo: mergeAndFree(trimParts),
+      doorFrameGeo: mergeAndFree(doorFrames),
       glassGeo: mergeAndFree(glassParts),
       stairs: stairBoxes(def),
     };
@@ -461,12 +477,15 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
       innerWallGeo?.dispose();
       slabGeo?.dispose();
       trimGeo?.dispose();
+      doorFrameGeo?.dispose();
       glassGeo?.dispose();
     },
-    [extWallGeo, innerWallGeo, slabGeo, trimGeo, glassGeo],
+    [extWallGeo, innerWallGeo, slabGeo, trimGeo, doorFrameGeo, glassGeo],
   );
   const mesh = (it: Item, i: number) => it.t === "stair" ? (
     <StairStep key={i} box={it.b} stone={def.style === "castle"} />
+  ) : it.t === "prop" && it.kind ? (
+    <FurniturePiece key={i} it={{ ...it, kind: it.kind }} />
   ) : (
     <mesh
       key={i}
@@ -512,10 +531,11 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
       ))}
       <StairRailings def={def} />
       {DOORS.filter((d) => d.building === def.id).map((d) => (
-        <DoorLeaf key={d.index} d={d} mat={doorMat} />
+        <BuildingDoor key={d.index} door={d} thick={th} />
       ))}
-      {/* merged windows (glass + frame on both faces) and door frames — 2 draw calls total */}
+      {/* Glass and trim are batched across the building. */}
       {trimGeo && <mesh geometry={trimGeo} material={trimMat} castShadow />}
+      {doorFrameGeo && <mesh geometry={doorFrameGeo} material={frameMat} castShadow receiveShadow />}
       {glassGeo && <mesh geometry={glassGeo} material={getGlassMat(theme.glass)} />}
       {def.style === "manor" && (
         <>
@@ -543,19 +563,8 @@ export const Building = memo(function Building({ def }: { def: BuildingDef }) {
           </mesh>
         </>
       )}
-      {def.style === "tudor" && (
-        <>
-          {/* bay window glass under the overhang */}
-          <mesh position={[-0.8, def.floorH + 1.4, 3.84]}>
-            <boxGeometry args={[2.4, 1.6, 0.06]} />
-            <WindowGlass color={theme.glass} />
-          </mesh>
-          <mesh position={[-0.8, def.floorH + 0.5, 3.4]} material={trimMat} castShadow>
-            <boxGeometry args={[2.9, 0.3, 0.9]} />
-          </mesh>
-        </>
-      )}
-      {def.style === "cottage" && (
+      {/* window planter under the hearth cottage's front window (other cottage layouts have no window there) */}
+      {(def.template ?? def.id) === "hearth" && (
         <mesh position={[1.8, 0.78, 3.25]} material={trimMat}>
           <boxGeometry args={[1.3, 0.26, 0.35]} />
         </mesh>
@@ -620,9 +629,7 @@ export const BuildingProxy = memo(function BuildingProxy({ def }: { def: Buildin
       <mesh key={`${sx}-${sz}`} position={[sx * 25.2, (2 * def.floorH + 5) / 2, sz * 11.2]} material={theme.wall} castShadow>
         <cylinderGeometry args={[2.4, 2.6, 2 * def.floorH + 5, 8]} />
       </mesh>))}
-    {DOORS.filter((d) => d.building === def.id).map((d) =>
-      <mesh key={d.index} position={[d.local.x, d.y0 + d.h / 2, d.local.z]} material={shared("wood", 0.9, "#a87a52")}>
-        <boxGeometry args={d.local.alongX ? [d.w, d.h, 0.08] : [0.08, d.h, d.w]} />
-      </mesh>)}
+    {DOORS.filter((d) => d.building === def.id && d.exterior).map((d) =>
+      <BuildingDoor key={d.index} door={d} thick={def.thick ?? THICK} animate={false} />)}
   </group>;
 });
