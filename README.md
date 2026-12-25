@@ -10,9 +10,13 @@ An open-source multiplayer 3D fantasy RPG and combat world built with React Thre
 
 ![Greenvalley World Montage](docs/screenshots/world-montage.jpg)
 
-| The Cliff | The Deo | First-Person Combat & HUD |
-|---|---|---|
-| ![The Cliff Scene](docs/screenshots/cliff-scene.jpg) | ![The Deo Giant Scene](docs/screenshots/deo-giant.jpg) | ![First-Person Combat and HUD](docs/screenshots/first-person-hud.jpg) |
+| The Cliff | The Deo |
+|---|---|
+| ![The Cliff Scene](docs/screenshots/cliff-scene.jpg) | ![The Deo Giant Scene](docs/screenshots/deo-giant.jpg) |
+
+| First-Person Combat & HUD | Inventory & Loadout |
+|---|---|
+| ![First-Person Combat and HUD](docs/screenshots/first-person-hud.jpg) | ![Inventory and Equipment UI](docs/screenshots/inventory-ui.jpg) |
 
 ## Prerequisites
 
