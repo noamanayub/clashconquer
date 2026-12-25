@@ -21,7 +21,7 @@ import {
   ARENA_STEWARD_ID, cropInteraction, nearArenaSteward, nearbyCrop,
   CIVIC_RANGE,
   CIVIC_STRIKE_COOLDOWN_MS,
-  ITEM_DEFINITIONS, DRINK_TIME_MS, STRIKE_CONTACT_MS, isPotion, isShield, ELEMENT_COLORS,
+  ITEM_DEFINITIONS, DRINK_TIME_MS, STRIKE_CONTACT_MS, isPotion, isShield,
   instrumentAbility, weaponAbility,
   nearestResourceNode,
   type GameInput,
@@ -59,6 +59,7 @@ import { nearbyCivicTarget } from "./civic-target";
 import { findSeat, seated } from "./seats";
 import { ShieldBarrier } from "./ShieldBarrier";
 import { FirstPersonArm } from "./FirstPersonArm";
+import { FirstPersonPotion } from "./FirstPersonGear";
 import { isSword } from "./avatar-gear";
 import { applyFirstPersonSwordSwing } from "./first-person-swing";
 export interface PlayerState {
@@ -639,32 +640,34 @@ const Player = memo(function Player({
         const swordRight = isSword(equipment?.weapon);
         const swordLeft = isSword(equipment?.offhand);
         const pk = combat.punchKind;
+        const leftPunchActive = leftBare && (rightBare ? pk === "jab" || pk === "hook" : !rightSwing);
+        const rightPunchActive = rightBare && (leftBare ? pk === "cross" || pk === "uppercut" : rightSwing);
         if (fpRightHand.current) {
           if (rightBare) {
-            const j = rightSwing && (pk === "cross" || pk === "uppercut") ? punchEnv : 0;
+            const j = rightPunchActive ? punchEnv : 0;
             const upper = pk === "uppercut" ? j : 0;
-            const cross = pk === "cross" ? j : 0;
+            const cross = pk !== "uppercut" ? j : 0;
             fpRightHand.current.position.set(
               0.24 - cross * 0.18 - upper * 0.15,
               -0.235 + guardLift * 0.06 + bob + cross * 0.09 + (upper < 0 ? upper * 0.45 : upper * 0.22),
-              -0.58 + guardLift * 0.04 - cross * 0.32 - Math.max(0, upper) * 0.22,
+              -0.58 + guardLift * 0.04 - cross * 0.34 - Math.max(0, upper) * 0.22,
             );
             fpRightHand.current.rotation.set(-0.1 + cross * 0.15 + upper * 0.5, 0.2 - cross * 0.25, 0.15 - cross * 0.65);
           } else {
             const swing = rightSwing && !swordRight ? atkSwing : 0;
             fpRightHand.current.position.set(0.26, -0.22 + bob, -0.62 - swing * 0.14);
-            fpRightHand.current.rotation.set(-0.37 - swing * 1.15, 0.19 + swing * 0.5, 0.15);
+            fpRightHand.current.rotation.set(-0.22 - swing * 1.15, 0.19 + swing * 0.5, 0.15);
             if (rightSwing && swordRight) applyFirstPersonSwordSwing(fpRightHand.current, 1, atkElapsed, reduced);
           }
         }
         if (fpLeftHand.current && leftBare && !combat.defend && nowMs - combat.drink >= DRINK_TIME_MS) {
-          const j = !rightSwing && (pk === "jab" || pk === "hook") ? punchEnv : 0;
-          const jab = pk === "jab" ? j : 0;
+          const j = leftPunchActive ? punchEnv : 0;
           const hook = pk === "hook" ? j : 0;
+          const jab = pk !== "hook" ? j : 0;
           fpLeftHand.current.position.set(
             -0.24 + jab * 0.18 + (hook < 0 ? hook * 0.55 : hook * 0.36),
             -0.235 + guardLift * 0.06 + bob + jab * 0.08 + Math.max(0, hook) * 0.07,
-            -0.58 + guardLift * 0.04 - jab * 0.32 - Math.sin(Math.max(0, hook) * Math.PI) * 0.18,
+            -0.58 + guardLift * 0.04 - jab * 0.34 - Math.sin(Math.max(0, hook) * Math.PI) * 0.18,
           );
           fpLeftHand.current.rotation.set(-0.1 + jab * 0.15, -0.2 + jab * 0.25 + hook * 0.7, -0.15 + jab * 0.65 + hook * 0.35);
         } else if (fpLeftHand.current) {
@@ -804,10 +807,7 @@ const Player = memo(function Player({
       <group ref={fpHands} visible={false}>
         <FirstPersonArm armRef={fpRightHand} side={1} appearance={appearance} item={rightWeapon} reducedMotion={reduced} />
         <FirstPersonArm armRef={fpLeftHand} side={-1} appearance={appearance} item={leftOffhand} reducedMotion={reduced}>
-          <group ref={fpPotion} visible={isPotion(leftOffhand)} position={[0.012, 0.03, -0.095]}>
-            <mesh><sphereGeometry args={[0.065, 12, 10]} /><meshStandardMaterial color={leftOffhand && ITEM_DEFINITIONS[leftOffhand].element ? ELEMENT_COLORS[ITEM_DEFINITIONS[leftOffhand].element!] : "#be343b"} roughness={0.18} /></mesh>
-            <mesh position={[0, 0.075, 0]}><cylinderGeometry args={[0.02, 0.025, 0.07, 10]} /><meshStandardMaterial color="#bacbd0" metalness={0.4} roughness={0.2} /></mesh>
-          </group>
+          <group ref={fpPotion} visible={isPotion(leftOffhand)}><FirstPersonPotion item={leftOffhand} /></group>
         </FirstPersonArm>
         {isShield(equipment?.offhand) && <ShieldBarrier meshRef={fpBarrier} shield={equipment?.offhand}
           stamina={shieldStamina} reducedMotion={reduced} firstPerson />}
