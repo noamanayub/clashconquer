@@ -8,17 +8,12 @@ An open-source multiplayer 3D fantasy RPG and combat world built with React Thre
 
 ## Game Gallery
 
-| Greenvalley World | Character Customization |
-|---|---|
-| ![Greenvalley 3D World](docs/implementation/screenshots/greenvalley.png) | ![Character Customization](docs/implementation/screenshots/character.png) |
+### Greenvalley 3D World
+![Greenvalley World Montage](docs/screenshots/world-montage.jpg)
 
-| Multiplayer World | Champions' Arena |
+| Story Intro Boss Encounter | Dimensional Portal Sequence |
 |---|---|
-| ![Multiplayer Public World](docs/implementation/screenshots/phase-02-public-world.png) | ![Champions Arena](apps/client/public/art/arena-reference.webp) |
-
-| Launch Screen | World Settings |
-|---|---|
-| ![Launch Screen](docs/implementation/screenshots/launch.png) | ![World Settings](docs/implementation/screenshots/world-settings.png) |
+| ![Story Boss Encounter](docs/screenshots/story-boss.jpg) | ![Dimensional Portal](docs/screenshots/portal-intro.jpg) |
 
 ## Prerequisites
 
