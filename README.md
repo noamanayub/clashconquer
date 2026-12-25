@@ -1,6 +1,24 @@
 # Clash & Conquer
 
+<p align="center">
+  <img src="apps/client/public/art/logo.webp" alt="Clash & Conquer Logo" width="260" />
+</p>
+
 An open-source multiplayer 3D fantasy RPG and combat world built with React Three Fiber, Three.js, Rapier physics, Fastify, Colyseus, and PostgreSQL/Prisma. Explore Greenvalley, Blackglass Ward, and Greykeep Prison with authoritative server movement, resource gathering, 24-slot persistent inventory, 8x8 crafting, 1v1 Champions' Arena duels, private survival matches, Team Deathmatch, and adaptive NPCs powered by a Self-Organizing Map (SOM) and neural policy brain.
+
+## Game Gallery
+
+| Greenvalley World | Character Customization |
+|---|---|
+| ![Greenvalley 3D World](docs/implementation/screenshots/greenvalley.png) | ![Character Customization](docs/implementation/screenshots/character.png) |
+
+| Multiplayer World | Champions' Arena |
+|---|---|
+| ![Multiplayer Public World](docs/implementation/screenshots/phase-02-public-world.png) | ![Champions Arena](apps/client/public/art/arena-reference.webp) |
+
+| Launch Screen | World Settings |
+|---|---|
+| ![Launch Screen](docs/implementation/screenshots/launch.png) | ![World Settings](docs/implementation/screenshots/world-settings.png) |
 
 ## Prerequisites
 
