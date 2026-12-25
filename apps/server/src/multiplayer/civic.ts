@@ -25,7 +25,9 @@ import { ChampionsArena } from "./champions-arena.js";
 import { Settlement, type SettlementSave } from "./settlement.js";
 import { SettlementEconomy } from "./settlement-economy.js";
 import { FreeWill } from "./free-will.js";
+import { emptyPerception, type NpcPerception } from "./npc-brain.js";
 import { farmWaypoint, residentWaypoint } from "./farm-path.js";
+import { crowds, overBridge, wayAround } from "./npc-steering.js";
 import { BlackglassPit } from "./blackglass-pit.js";
 
 export const civicState = (lease: Lease) => lease.civic ??= freshCivicSave();
@@ -36,6 +38,8 @@ const wardPaths = [...BLACKGLASS_GATE_PATHS, ...BLACKGLASS_BEDS.flatMap((bed, i)
 const giftDay = (now: number) => Math.floor(now / 86_400_000);
 const giftKey = (shopId: string) => `blackglass-gift:${shopId}`;
 interface Hold { action: "attack" | "friend" | "trade"; targetId: string; startedAt: number; pulseAt: number }
+const OPEN_STEPS = [0, 0.7, -0.7, 1.4, -1.4].map((offset) => [offset, false] as const);
+const CROWDED_STEPS = [...[0, 0.5, 1, 1.5, -0.7, -1.4].map((offset) => [offset, true] as const), ...OPEN_STEPS];
 interface Resident {
   def: NpcDefinition;
   x: number;
@@ -54,7 +58,7 @@ interface Resident {
   pose?: "sleeping";
   wardBed?: string;
   elevation?: number;
-  path?: { goal: { x: number; z: number }; waypoint: { x: number; z: number }; obstacles: Parameters<typeof civicLineOfSight>[2] };
+  path?: { goal: { x: number; z: number }; waypoint: { x: number; z: number }; obstacles: Parameters<typeof civicLineOfSight>[2]; until?: number };
 }
 interface Host {
   members: Map<string, Lease>;
@@ -137,6 +141,7 @@ export class CivicController {
   private readonly settlement = new Settlement();
   private readonly economy: SettlementEconomy | null;
   private readonly pit = new BlackglassPit();
+  private plansLeft = 0;
   private wardFollowers = new Map<string, string>();
   private wardDefense = new Map<string, { leader: string; attacker: string; until: number }>();
   private wardCheering = new Map<string, number>();
@@ -1422,6 +1427,53 @@ export class CivicController {
       if (!resident.health) this.npcKilled(npc, resident, resident.def.job === "criminal" || this.will.criminal(resident.def.id), now);
     }
   }
+  /** Scans nearby players and other NPCs with line-of-sight for the NPC's SOM + neural brain. */
+  /** Straight on while the way is clear; otherwise round the obstacle, re-planned for one resident per tick. */
+  private steer(npc: Resident, goal: { x: number; z: number }, boxes: Parameters<typeof civicLineOfSight>[2], now: number) {
+    const distance = planarDistance(npc, goal), reach = Math.min(1, 18 / Math.max(distance, 0.01));
+    if (civicLineOfSight(npc, { x: npc.x + (goal.x - npc.x) * reach, z: npc.z + (goal.z - npc.z) * reach }, boxes)) {
+      npc.path = undefined;
+      return goal;
+    }
+    const path = npc.path;
+    if (path && path.obstacles === boxes && now < (path.until ?? 0) && planarDistance(path.goal, goal) <= 2 && planarDistance(npc, path.waypoint) > 0.3) return path.waypoint;
+    if (this.plansLeft <= 0) return path?.waypoint ?? goal;
+    this.plansLeft--;
+    npc.path = { goal, waypoint: wayAround(npc, goal, boxes) ?? goal, obstacles: boxes, until: now + 3000 };
+    return npc.path.waypoint;
+  }
+  private perceive(npc: Resident, boxes: Parameters<typeof civicLineOfSight>[2], now: number): NpcPerception {
+    const out = emptyPerception();
+    let bestPlayer = 16, bestNpc = 14, bestThreat = 16, bestAlly = 14;
+    for (const lease of this.host.members.values()) {
+      if (!lease.connected || lease.locationState !== "WORLD") continue;
+      const pos = this.position(lease);
+      if (!pos) continue;
+      const d = Math.hypot(pos.x - npc.x, pos.z - npc.z);
+      if (d > 16 || !civicLineOfSight(npc, pos, boxes)) continue;
+      out.nearbyPlayerCount++;
+      const c = civicState(lease);
+      const hostile = (c.stars > 0 && c.concealedUntil <= now) || npc.enemy === lease.userId;
+      const entity = { id: lease.userId, name: lease.username, x: pos.x, z: pos.z, dist: d, hostile, injured: lease.vitals.hp < MAX_HP * 0.65, isPlayer: true };
+      if (d < bestPlayer) { bestPlayer = d; out.nearestPlayer = entity; }
+      if (hostile && d < bestThreat) { bestThreat = d; out.nearestThreat = entity; }
+    }
+    for (const other of this.residents.values()) {
+      if (other === npc || other.health <= 0 || other.def.zone !== npc.def.zone) continue;
+      const d = Math.hypot(other.x - npc.x, other.z - npc.z);
+      if (d > 14 || !civicLineOfSight(npc, other, boxes)) continue;
+      out.nearbyNpcCount++;
+      const otherMind = this.will.peek(other.def.id);
+      const hostile = isCastleGuardian(other.def.id) || !!otherMind?.criminal || other.enemy === npc.def.id;
+      const injured = other.health < other.maxHp * 0.65;
+      const entity = { id: other.def.id, name: other.def.name, x: other.x, z: other.z, dist: d, hostile, injured, isPlayer: false };
+      if (d < bestNpc) { bestNpc = d; out.nearestNpc = entity; }
+      if (hostile && d < bestThreat) { bestThreat = d; out.nearestThreat = entity; }
+      if (!hostile && (injured || !!other.enemy) && d < bestAlly) { bestAlly = d; out.nearestAllyInNeed = entity; }
+    }
+    return out;
+  }
+
   tick(now = Date.now()) {
     this.performances = this.performances.filter((cue) => now - cue.at < 1600);
     for (const [id, ward] of this.musicWards) if (ward.until <= now) this.musicWards.delete(id);
@@ -1493,6 +1545,7 @@ export class CivicController {
         this.target(lease, hold.targetId);
       } catch { this.holds.delete(id); }
     }
+    this.plansLeft = 1;
     for (const npc of this.residents.values()) {
       if (npc.def.zone === "jail" && !hasJailedMember) continue;
       npc.activity = undefined;
@@ -1664,10 +1717,12 @@ export class CivicController {
         if (work.healing) npc.health = Math.min(npc.maxHp, npc.health + dt * (work.sleeping ? 8 : 5));
       }
       // free will: outlaw gangs keep their own routines, and shopkeepers stay at their counters unless they turn killer
-      const plan = this.host.livingWorld && npc.def.zone === "village" && !skeleton && !OUTLAW_BY_ID.has(npc.def.id) && (!WORLD_SHOP_BY_ID.has(npc.def.id) || this.will.criminal(npc.def.id))
-        ? this.will.think(npc.def.id, npc.def.job, npc, npc.def, { guard, hpFraction: npc.health / npc.maxHp, ward: !!economy }, now) : undefined;
-      const urgent = plan?.intent === "flee" || plan?.intent === "outlaw";
-      const freeGoal = !p && plan?.goal && (urgent || (work?.onDuty && !tradeWork)) ? plan.goal : undefined;
+      const canThink = this.host.livingWorld && npc.def.zone === "village" && !skeleton && !OUTLAW_BY_ID.has(npc.def.id) && (!WORLD_SHOP_BY_ID.has(npc.def.id) || this.will.criminal(npc.def.id));
+      const perception = canThink && now >= this.will.mind(npc.def.id, npc.def.job).nextThinkAt ? this.perceive(npc, boxes, now) : undefined;
+      const plan = canThink
+        ? this.will.think(npc.def.id, npc.def.job, npc, npc.def, { guard, hpFraction: npc.health / npc.maxHp, ward: !!economy }, now, perception) : undefined;
+      const urgent = plan?.intent === "flee" || plan?.intent === "outlaw" || plan?.intent === "assist";
+      const freeGoal = !p && plan?.goal && (urgent || plan.intent === "socialize" || plan.intent === "patrol" || (work?.onDuty && !tradeWork)) ? plan.goal : undefined;
       if (freeGoal) { npc.activity = this.will.label(plan!); npc.pose = undefined; }
       else if (!p && mind?.role === "volunteer" && work?.onDuty) npc.activity = "Volunteer watch";
       const counter = shop ? shopAttendantPosition(shop) : undefined;
@@ -1688,7 +1743,7 @@ export class CivicController {
             waypoint = wardTravel ? residentWaypoint(npc, goal, boxes, wardPaths) : farmWaypoint(npc, goal, boxes);
             npc.path = { goal, waypoint, obstacles: boxes };
           }
-        } else npc.path = undefined;
+        } else waypoint = this.steer(npc, npc.def.zone === "village" ? overBridge(npc, goal) : goal, boxes, now);
         const stepDistance = Math.hypot(waypoint.x - npc.x, waypoint.z - npc.z);
         const yaw = Math.atan2(waypoint.x - npc.x, waypoint.z - npc.z);
         const starSpeedBonus =
@@ -1702,13 +1757,18 @@ export class CivicController {
                   : 0
             : 0;
         const chaseSpeed = (prisonGuard ? 3.8 + Math.min(2.0, (npc.tier - 1) * 0.35) : 3.8) + starSpeedBonus;
-        for (const offset of [0, 0.7, -0.7, 1.4, -1.4]) {
+        const nearby: { x: number; z: number }[] = [];
+        for (const other of this.residents.values())
+          if (other !== npc && other.health > 0 && other.def.zone === npc.def.zone && Math.abs(other.x - npc.x) < 2 && Math.abs(other.z - npc.z) < 2) nearby.push(other);
+        // everyone gives way to the same side, so two walkers pass; with nowhere to give way they squeeze through
+        for (const [offset, polite] of nearby.length ? CROWDED_STEPS : OPEN_STEPS) {
           const step = Math.min(stepDistance, dt * (p || follow ? chaseSpeed : freeGoal ? (urgent ? 3.4 : 2.4) : lodge || route || tradeWork ? 2.7 : 0.85));
           const next = { x: npc.x + Math.sin(yaw + offset) * step, z: npc.z + Math.cos(yaw + offset) * step };
           if (Math.abs(next.x) >= MOVE.bounds || Math.abs(next.z) >= MOVE.bounds) continue;
           // the watch never walks into Blackglass, but one caught inside may walk out
           if (guard && economy && inOutlawWard(next) && !inOutlawWard(npc)) continue;
           if (!civicLineOfSight(npc, next, boxes)) continue;
+          if (polite && crowds(npc, next, nearby)) continue;
           npc.x = next.x; npc.z = next.z; npc.facing = yaw + offset; break;
         }
       } else if (counter && goal === counter) npc.facing = counter.facing;

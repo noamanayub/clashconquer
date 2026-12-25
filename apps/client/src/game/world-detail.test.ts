@@ -24,17 +24,18 @@ test("nearby and distant bridges retain the collider deck height, width and clea
   }
 });
 
-test("river and basin shaders retain physical reflections, fog, and valid clearcoat normal order", () => {
-  for (const river of [true, false]) {
-    const time = { value: 0 }, material = waterMaterial(time, river);
-    const shader = { vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader, uniforms: {} } as WebGLProgramParametersWithUniforms;
+test("water shaders keep reflections and fog, and perturb the normal before lighting", () => {
+  for (const kind of ["river", "basin", "pool"] as const) {
+    const time = { value: 0 }, material = waterMaterial(time, kind);
+    const shader = { vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader, uniforms: {} } as WebGLProgramParametersWithUniforms;
     material.onBeforeCompile(shader, null!);
     assert.equal(shader.uniforms.uWaterTime, time);
-    assert.ok(shader.vertexShader.includes("transformed.z +="));
-    assert.ok(shader.fragmentShader.includes("nonPerturbedNormal = normal;"));
-    assert.ok(shader.fragmentShader.indexOf("nonPerturbedNormal = normal;") < shader.fragmentShader.indexOf("#include <clearcoat_normal_fragment_begin>"));
-    for (const chunk of ["envmap_physical_pars_fragment", "lights_physical_fragment", "fog_fragment"]) assert.ok(shader.fragmentShader.includes(`#include <${chunk}>`));
-    assert.ok(material.envMapIntensity > 1 && material.transmission === 0 && !material.depthWrite);
+    assert.ok(shader.uniforms.uNoise);
+    const { fragmentShader } = shader, ripples = fragmentShader.indexOf("vec2 slope");
+    assert.ok(fragmentShader.includes("float foam ="));
+    assert.ok(ripples > 0 && ripples < fragmentShader.indexOf("#include <lights_physical_fragment>"));
+    for (const chunk of ["envmap_physical_pars_fragment", "lights_physical_fragment", "fog_fragment"]) assert.ok(fragmentShader.includes(`#include <${chunk}>`));
+    assert.ok(material.transparent && !material.depthWrite);
     material.dispose();
   }
 });

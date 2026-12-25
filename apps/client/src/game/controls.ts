@@ -53,6 +53,42 @@ export function bindExplorationCombat(options: {
     options.onOffhandRelease();
   };
 }
+/**
+ * Escape: closes the open panel, else pauses, else resumes. While the mouse is captured most browsers
+ * keep the key press to themselves and only release the mouse, so losing the capture pauses too; some
+ * report both, in either order, and that must still count as one press.
+ */
+export function bindPauseMenu(options: {
+  keyboard: EventTarget; pointer: PointerHost;
+  paused: () => boolean; blocked: () => boolean; panelOpen: () => boolean;
+  closePanel: () => void; onPause: () => void; onResume: () => void;
+  now?: () => number;
+}) {
+  const { keyboard, pointer, now = () => performance.now() } = options;
+  let captured = !!pointer.pointerLockElement, releasedAt = -Infinity;
+  const key = (event: Event) => {
+    const { code, repeat } = event as KeyboardEvent;
+    if (code !== "Escape" || repeat || event.defaultPrevented || options.blocked()) return;
+    event.preventDefault();
+    if (now() - releasedAt < 300) return;
+    if (options.panelOpen()) options.closePanel();
+    else if (options.paused()) options.onResume();
+    else options.onPause();
+  };
+  const lock = () => {
+    const released = captured && !pointer.pointerLockElement;
+    captured = !!pointer.pointerLockElement;
+    if (!released || options.blocked() || options.panelOpen() || options.paused()) return;
+    releasedAt = now();
+    options.onPause();
+  };
+  keyboard.addEventListener("keydown", key);
+  pointer.addEventListener("pointerlockchange", lock);
+  return () => {
+    keyboard.removeEventListener("keydown", key);
+    pointer.removeEventListener("pointerlockchange", lock);
+  };
+}
 export function focusGameCanvas(canvas: FocusCanvas) {
   canvas.tabIndex = 0;
   canvas.focus({ preventScroll: true });
@@ -87,7 +123,10 @@ export function bindExplorationControls(options: {
   const boundKeys = new Set(Object.values(bindings));
   const movementKeys = new Set([bindings.forward, bindings.backward, bindings.left, bindings.right, bindings.jump, bindings.dodge]);
   let dragging = false, lastX = 0, lastY = 0;
-  const clear = () => { keys.clear(); dragging = false; options.onClear(); };
+  const setLooking = (active: boolean) => {
+    if (typeof document !== "undefined") document.body.classList.toggle("is-looking", active);
+  };
+  const clear = () => { keys.clear(); dragging = false; setLooking(false); options.onClear(); };
   const down = (event: Event) => {
     const key = event as KeyboardEvent;
     if (options.blocked() || typingTarget(key.target) || !boundKeys.has(key.code)) return;
@@ -101,9 +140,10 @@ export function bindExplorationControls(options: {
     if (mouse.button !== 0 || options.blocked() || pointer.pointerLockElement === canvas) return;
     focusGameCanvas(canvas);
     dragging = true; lastX = mouse.clientX; lastY = mouse.clientY;
+    setLooking(true);
     mouse.preventDefault();
   };
-  const release = (event: Event) => { if ((event as MouseEvent).button === 0) dragging = false; };
+  const release = (event: Event) => { if ((event as MouseEvent).button === 0) { dragging = false; setLooking(false); } };
   const move = (event: Event) => {
     if (options.blocked()) return;
     const mouse = event as MouseEvent, captured = pointer.pointerLockElement === canvas;
@@ -117,7 +157,7 @@ export function bindExplorationControls(options: {
   };
   const lock = () => {
     const captured = pointer.pointerLockElement === canvas;
-    if (captured) { focusGameCanvas(canvas); dragging = false; }
+    if (captured) { focusGameCanvas(canvas); dragging = false; setLooking(false); }
     else clear();
     options.onCapture(captured);
   };

@@ -4,7 +4,7 @@ export const HUB_HALF = 240;
 export const WORLD_HALF = 600;
 export const OUTLAW_WARD = { x: 112, z: 512, radius: 76 } as const;
 export const OUTLAW_CROSSING = { x: 112, z: 426 } as const;
-export const BLACKGLASS_PIT = { id: "blackglass-pit", name: "Blackglass Fighting Pit", x: 164, z: 523, radius: 10.5 } as const;
+export const BLACKGLASS_PIT = { id: "blackglass-pit", name: "Blackglass Fighting Pit", x: 175, z: 523, radius: 10.5 } as const;
 export const BLACKGLASS_RESPAWN = { x: 112, y: 1.1, z: 562 } as const;
 export const BLACKGLASS_GATE_PATHS = [
   [{ x: 112, z: 473 }, { x: 112, z: 481 }],

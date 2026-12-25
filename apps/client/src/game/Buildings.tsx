@@ -6,6 +6,7 @@ import { StairStep, StairRailings } from "./Stairs";
 import { BuildingDoor } from "./BuildingDoors";
 import { furnitureGeometry, furnitureMaterial, type Facing, type Slot } from "./furniture";
 import { shared } from "./materials";
+import { clothMaterial } from "./wind";
 import { view } from "./doors";
 import {
   DOORS,
@@ -248,9 +249,8 @@ function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme
             <cylinderGeometry args={[0.07, 0.07, 3.6, 6]} />
             <meshStandardMaterial color="#5a4a3a" />
           </mesh>
-          <mesh position={[0.9, top + 16.6, -1]}>
-            <boxGeometry args={[1.8, 1, 0.05]} />
-            <meshStandardMaterial color="#b82a32" />
+          <mesh position={[0.95, top + 16.9, -1]} material={clothMaterial("flag", "#b82a32", 1.9, 1.1)}>
+            <planeGeometry args={[1.9, 1.1, 18, 6]} />
           </mesh>
           {[-1, 1].flatMap((sx) => [-1, 1].map((sz) => (
             <group key={`${sx}${sz}`} position={[sx * 25.2, 0, sz * 11.2]}>
@@ -262,9 +262,8 @@ function Roofs({ def, theme, detailed = true }: { def: BuildingDef; theme: Theme
                 <cylinderGeometry args={[0.06, 0.06, 2.2, 6]} />
                 <meshStandardMaterial color="#5a4a3a" />
               </mesh>
-              <mesh position={[0.7, top + 9.5, 0]}>
-                <boxGeometry args={[1.4, 0.8, 0.05]} />
-                <meshStandardMaterial color="#b82a32" />
+              <mesh position={[0.75, top + 9.55, 0]} material={clothMaterial("flag", "#b82a32", 1.5, 0.85)}>
+                <planeGeometry args={[1.5, 0.85, 14, 5]} />
               </mesh>
             </group>
           )))}

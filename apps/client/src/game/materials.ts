@@ -8,6 +8,7 @@ import {
   SRGBColorSpace,
   Texture,
 } from "three";
+import { applyFoliageWind, leafDepthMaterial } from "./wind";
 
 // Procedural, tileable PBR-ish textures (no downloads). Each is painted once on a canvas.
 // worldMaterial() maps them in world space with axis-culled triplanar blending and crisp normal
@@ -80,7 +81,24 @@ export type TexName = "grass" | "brick" | "stone" | "log" | "plaster" | "timber"
 
 const flat = (fill: string, amt: number, seed: number) => () => make((g) => { g.fillStyle = fill; g.fillRect(0, 0, S, S); }, (x, y, r, g, b) => mul(grain(x, y, amt, 32, seed), r, g, b));
 const GEN: Record<TexName, () => CanvasTexture> = {
-  sand: flat("#d4be94", 0.12, 41),
+  sand: () => make(
+    (g) => {
+      g.fillStyle = "#d9c296";
+      g.fillRect(0, 0, S, S);
+      // Fine quartz/mica flecks
+      for (let i = 0; i < 900; i++) {
+        const x = hash(i * 3 + 7) * S, y = hash(i * 5 + 13) * S;
+        g.fillStyle = i % 3 === 0 ? "rgba(255,246,222,0.22)" : "rgba(148,118,74,0.16)";
+        g.fillRect(x, y, 1.5, 1.5);
+      }
+    },
+    (x, y, r, g, b) => {
+      const u = x / S, v = y / S;
+      const ripple = Math.sin(v * Math.PI * 16 + Math.sin(u * Math.PI * 4) * 1.2) * 0.055;
+      const drift = (fbm(u * 6, v * 6, 6, 3, 41) - 0.5) * 0.11;
+      return mul((1 + ripple + drift) * grain(x, y, 0.09, 64, 41), r, g, b);
+    },
+  ),
   snow: flat("#e4e9f0", 0.06, 42),
   forest: flat("#705e42", 0.3, 43),
   oak: () => make((g) => {
@@ -374,7 +392,7 @@ function photoTexture(file: string, fill: string, srgb: boolean, fallback?: () =
     const source = new Texture<TexImageSource>(image).source;
     for (const f of followers) { f.dispose(); f.source = source; f.needsUpdate = true; }
   };
-  imageLoader.load(`/textures/${file}.jpg`, swap, undefined, () => { if (fallback) swap(fallback().image); });
+  imageLoader.load(`/textures/${file}.webp`, swap, undefined, () => { if (fallback) swap(fallback().image); });
   return t;
 }
 const texCache = new Map<TexName, Texture>();
@@ -511,27 +529,35 @@ export function groundMaterial(fire: [number, number], detailed = true) {
           return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }
         float gfbm(vec2 p){ return 0.55*gn(p) + 0.3*gn(p*2.1+3.7) + 0.15*gn(p*4.3+9.1); }
         vec2 sandUV(vec2 p) {
-          return p / 2.9 + vec2(sin(p.y * 0.29), cos(p.x * 0.21)) * 0.11;
+          return p / 1.85 + vec2(sin(p.y * 0.29), cos(p.x * 0.21)) * 0.12;
         }
         float sandRipple(vec2 p) {
-          return dot(p, vec2(4.7, 15.3)) + 1.4 * sin(p.x * 0.73 + p.y * 0.34)
-            + 1.05 * sin(p.x * 0.36 - p.y * 0.62) + 0.36 * sin(p.x * 1.8 + p.y * 0.54);
+          return dot(p, vec2(4.2, 13.5)) + 1.5 * sin(p.x * 0.68 + p.y * 0.32)
+            + 1.1 * sin(p.x * 0.34 - p.y * 0.58) + 0.38 * sin(p.x * 1.7 + p.y * 0.52);
         }
         float sandRippleStrength(vec2 p, float detail) {
-          float exposure = 0.5 + 0.28 * sin(dot(p, vec2(0.43, 0.19))) + 0.22 * cos(dot(p, vec2(-0.24, 0.58)));
-          return detail * mix(0.28, 1.0, smoothstep(0.16, 0.76, exposure));
+          float exposure = 0.55 + 0.25 * sin(dot(p, vec2(0.43, 0.19))) + 0.20 * cos(dot(p, vec2(-0.24, 0.58)));
+          return detail * mix(0.42, 1.0, smoothstep(0.14, 0.72, exposure));
         }
-        vec3 shadeSand(vec3 photo, float drift, float phase, float rippleStrength) {
-          vec3 tone = mix(vec3(0.82, 0.77, 0.70), vec3(1.12, 1.08, 1.01), drift);
-          float ripple = sin(phase) + 0.22 * sin(2.0 * phase + 0.5);
-          return photo * tone * (1.0 + 0.063 * ripple * rippleStrength);
+        float sandDune(vec2 p) {
+          return sin(dot(p, vec2(0.082, 0.054)) + gfbm(p * 0.024) * 3.6);
+        }
+        vec3 shadeSand(vec3 photo, vec2 p, float drift, float phase, float rippleStrength) {
+          float dune = sandDune(p) * 0.5 + 0.5;
+          vec3 tone = mix(vec3(0.76, 0.65, 0.50), vec3(1.18, 1.09, 0.92), drift * 0.45 + dune * 0.55);
+          float ripple = sin(phase) + 0.36 * sin(2.0 * phase + 0.45);
+          float sparkle = smoothstep(0.95, 1.0, gh(floor(p * 14.0))) * rippleStrength * 0.18;
+          return photo * tone * (1.0 + 0.15 * ripple * rippleStrength) + vec3(sparkle);
         }`,
       )
       .replace(
         "#include <map_fragment>",
         detailed ? `vec2 gp = vWP.xz;
         vec4 bw = biomeWeights(gp);
-        float sandDetail = 1.0 - smoothstep(0.043, 0.18, length(fwidth(gp)));
+        float pixel = length(fwidth(gp));
+        float sandDetail = 1.0 - smoothstep(0.18, 0.78, pixel);
+        // where a pixel spans most of a tile the close-up maps average out to nothing: do not fetch them
+        float close = 1.0 - smoothstep(0.45, 0.9, pixel);
         float meadowW = max(0.0, 1.0 - bw.x - bw.y - bw.z - bw.w);
         float macroDrift = gfbm(gp * 0.045);
         float edge = (gfbm(gp * 0.36 + 17.0) - 0.5) * 1.8;
@@ -543,7 +569,9 @@ export function groundMaterial(fire: [number, number], detailed = true) {
         float worn = clamp(max(max(road, camp), bare * (1.0 - bw.x - bw.y)), 0.0, 1.0);
         vec3 grass = vec3(0.0);
         if (meadowW + bw.z + bw.w > 0.002 && worn < 0.998) {
-          grass = texture2D(map, gp / 3.1).rgb * 0.62 + texture2D(map, gp / 12.7).rgb * 0.38;
+          // the broad copy is turned against the fine one, so the two never repeat together
+          grass = texture2D(map, mat2(0.819, 0.574, -0.574, 0.819) * gp / 12.7).rgb;
+          if (close > 0.0) grass = mix(grass, texture2D(map, gp / 3.1).rgb, 0.62 * close);
           grass *= mix(vec3(0.84, 0.96, 0.74), vec3(1.06, 1.03, 0.84), macroDrift);
         }
         vec3 wild = grass * meadowW;
@@ -558,10 +586,12 @@ export function groundMaterial(fire: [number, number], detailed = true) {
           vec2 uv = sandUV(gp);
           float phase = sandRipple(gp);
           float strength = sandRippleStrength(gp, sandDetail);
-          vec3 sand = mix(texture2D(tSand, uv).rgb, texture2D(tSand, vec2(gp.y, -gp.x) / 10.7).rgb, 0.23);
-          wild += shadeSand(sand, macroDrift, phase, strength) * bw.y;
-          sandNormal = texture2D(nSand, uv).xyz;
-          sandNormal.xy -= vec2(0.031, 0.094) * (cos(phase) + 0.32 * cos(2.0 * phase + 0.5)) * strength;
+          vec3 sand = mix(texture2D(tSand, uv).rgb, texture2D(tSand, vec2(gp.y, -gp.x) / 7.4).rgb, 0.32);
+          wild += shadeSand(sand, gp, macroDrift, phase, strength) * bw.y;
+          sandNormal = mix(vec3(0.5, 0.5, 1.0), texture2D(nSand, uv).xyz, 1.35);
+          float duneSlope = cos(dot(gp, vec2(0.082, 0.054)) + gfbm(gp * 0.024) * 3.6) * 0.16;
+          sandNormal.xy -= vec2(0.11, 0.27) * (cos(phase) + 0.45 * cos(2.0 * phase + 0.45)) * strength;
+          sandNormal.xy += vec2(0.082, 0.054) * duneSlope * 2.4;
         }
         if (bw.z > 0.002) {
           vec3 forest = mix(texture2D(tForest, gp / 3.4).rgb, grass, smoothstep(0.62, 0.75, patchy) * 0.8);
@@ -571,22 +601,41 @@ export function groundMaterial(fire: [number, number], detailed = true) {
           vec3 high = mix(grass * vec3(1.12, 1.0, 0.72), rock, smoothstep(0.55, 0.68, patchy));
           wild += high * bw.w;
         }
-        vec3 dirt = worn > 0.002 ? texture2D(tDirt, gp / 2.6).rgb * vec3(0.64, 0.55, 0.45) : vec3(0.0);
-        vec3 baseTerrain = mix(wild, dirt, worn);
+        vec3 dirt = vec3(0.0);
+        float roadRut = 0.0;
+        if (worn > 0.002) {
+          vec3 rawDirt = texture2D(tDirt, gp / 2.4).rgb;
+          vec3 gravel = texture2D(tRock, gp / 2.9).rgb;
+          // Twin wagon ruts + compacted sunlit center crown + gravel shoulders
+          float center = 1.0 - smoothstep(0.0, 1.35, roadDistance);
+          roadRut = exp(-pow((roadDistance - 0.95) / 0.36, 2.0)) * road;
+          float shoulder = smoothstep(1.6, 3.2, roadDistance) * road;
+          vec3 earthTone = mix(vec3(0.66, 0.57, 0.46), vec3(0.90, 0.79, 0.62), bw.y);
+          earthTone = mix(earthTone, vec3(0.76, 0.78, 0.82), bw.x * 0.55);
+          dirt = mix(rawDirt, gravel * 0.92, shoulder * 0.48 + gfbm(gp * 0.55) * 0.16) * earthTone;
+          dirt *= mix(1.0, 1.1, center * road) * mix(1.0, 0.84, roadRut * 0.75);
+        }
+        // whichever stands taller wins the border: stones poke through grass, blades reach over the road
+        float proud = dot(dirt - wild, vec3(0.3333)) * 5.0 * worn * (1.0 - worn) * 4.0 * close;
+        vec3 baseTerrain = mix(wild, dirt, mix(worn, smoothstep(0.22, 0.78, worn + proud), close));
         // Natural damp dark-earth moisture darkening right along the riverbanks (z = -29)
         float riverDamp = 1.0 - smoothstep(4.2, 8.2, abs(gp.y + 29.0) + edge * 0.5);
         baseTerrain *= mix(vec3(1.0), vec3(0.72, 0.74, 0.66), riverDamp * 0.55);
         diffuseColor.rgb *= baseTerrain;
         vec3 tnRaw = vec3(0.0);
         float grassNormW = (1.0 - bw.x - bw.y) * (1.0 - worn);
-        if (grassNormW > 0.002) tnRaw += texture2D(nGrass, gp / 3.1).xyz * grassNormW;
+        if (grassNormW > 0.002) tnRaw += (close > 0.0 ? mix(vec3(0.5, 0.5, 1.0), texture2D(nGrass, gp / 3.1).xyz, close) : vec3(0.5, 0.5, 1.0)) * grassNormW;
         if (bw.x * (1.0 - worn) > 0.002) tnRaw += texture2D(nSnow, gp / 4.0).xyz * (bw.x * (1.0 - worn));
         tnRaw += sandNormal * (bw.y * (1.0 - worn));
-        if (worn > 0.002) tnRaw += texture2D(nDirt, gp / 2.6).xyz * worn;
+        if (worn > 0.002) {
+          vec3 dNorm = texture2D(nDirt, gp / 2.4).xyz;
+          dNorm.xy += vec2((roadDistance - 0.95) * roadRut * 0.38);
+          tnRaw += dNorm * worn;
+        }
         vec3 tn = tnRaw * 2.0 - 1.0;
-        groundN = normalize(vec3(tn.x * 0.95, max(0.2, tn.z), -tn.y * 0.95));` :
+        groundN = normalize(vec3(tn.x * (0.95 + worn * 0.25), max(0.2, tn.z), -tn.y * (0.95 + worn * 0.25)));` :
         `vec2 gp = vWP.xz;
-        float sandDetail = 1.0 - smoothstep(0.043, 0.18, length(fwidth(gp)));
+        float sandDetail = 1.0 - smoothstep(0.18, 0.78, length(fwidth(gp)));
         float roadDistance = 1000.0;
         ${roads}
         float worn = 1.0 - smoothstep(2.2, 3.8, min(roadDistance, length(gp - uFire)));
@@ -596,16 +645,16 @@ export function groundMaterial(fire: [number, number], detailed = true) {
         vec3 wild = grass * (1.0 - bw.x - bw.y - bw.z - bw.w) + vec3(0.68, 0.74, 0.76) * bw.x
           + grass * 0.65 * bw.z + grass * vec3(1.1, 0.88, 0.62) * bw.w;
         if (bw.y > 0.002 && worn < 0.998)
-          wild += shadeSand(texture2D(tSand, sandUV(gp)).rgb, macro, sandRipple(gp), sandRippleStrength(gp, sandDetail)) * bw.y;
-        diffuseColor.rgb *= mix(wild, texture2D(tDirt, gp / 2.6).rgb * vec3(0.6, 0.53, 0.46), worn);`,
+          wild += shadeSand(texture2D(tSand, sandUV(gp)).rgb, gp, macro, sandRipple(gp), sandRippleStrength(gp, sandDetail)) * bw.y;
+        vec3 roadTone = mix(vec3(0.62, 0.54, 0.46), vec3(0.88, 0.78, 0.62), bw.y);
+        diffuseColor.rgb *= mix(wild, texture2D(tDirt, gp / 2.4).rgb * roadTone, worn);`,
       );
     if (detailed) s.fragmentShader = s.fragmentShader
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(groundN, 0.0)).xyz);");
   };
-  m.customProgramCacheKey = () => detailed ? "ground-biomes-v3" : "ground-biomes-low-v3";
+  m.customProgramCacheKey = () => detailed ? "ground-biomes-v5" : "ground-biomes-low-v4";
   return m;
 }
-export const foliageWindTime = { value: 0 };
 export const worldDaylightFactor = { value: 1 };
 // leaf-card foliage: each quad shows a cluster of leaves cut out by alpha
 function leafCardTexture() {
@@ -641,39 +690,37 @@ export function leafMaterial(color: string) {
   let m = leafCache.get(color);
   if (!m) {
     m = new MeshStandardMaterial({ map: (leafTex ??= leafCardTexture()), color, alphaTest: 0.5, side: DoubleSide, vertexColors: true, roughness: 0.78 });
-    m.onBeforeCompile = (s) => {
-      s.uniforms.uLeafTime = foliageWindTime;
+    applyFoliageWind(m, true, (s) => {
       s.vertexShader = s.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform float uLeafTime;\nvarying float vLeafSun;")
-        .replace(
-          "#include <begin_vertex>",
-          `#include <begin_vertex>
-          #ifdef USE_INSTANCING
-            vec3 leafWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
-          #else
-            vec3 leafWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
-          #endif
-          float crownHeight = smoothstep(3.0, 7.5, transformed.y);
-          float breeze = sin(uLeafTime * 1.45 + leafWorld.x * 0.35 + leafWorld.z * 0.25) * 0.085
-            + sin(uLeafTime * 2.7 + leafWorld.y * 0.9 + leafWorld.x * 0.6) * 0.03;
-          transformed.x += breeze * crownHeight;
-          transformed.z += breeze * 0.65 * crownHeight;
-          vLeafSun = clamp(objectNormal.y * 0.5 + 0.5, 0.0, 1.0);`,
-        );
+        .replace("#include <common>", "#include <common>\nvarying float vLeafSun;")
+        .replace("#include <project_vertex>", "vLeafSun = clamp(objectNormal.y * 0.5 + 0.5, 0.0, 1.0);\n#include <project_vertex>");
       s.fragmentShader = s.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying float vLeafSun;")
         .replace(
           "#include <color_fragment>",
           `#include <color_fragment>
-          // Rich cool sky bounce in lower canopy shadows + warm sunlit golden-emerald crown tips
-          diffuseColor.rgb *= mix(vec3(0.84, 0.94, 0.98), vec3(1.18, 1.12, 0.88), vLeafSun);`,
+          // cool sky bounce low in the canopy, warm sunlit crown
+          diffuseColor.rgb *= mix(vec3(0.84, 0.94, 0.88), vec3(1.2, 1.12, 0.84), vLeafSun);`,
+        )
+        // the normals describe the whole crown, so the back of a card must not flip them
+        .replace("#include <normal_fragment_begin>", "#include <normal_fragment_begin>\nnormal = normalize(vNormal);\n// and never let one face away from the eye, or grazing reflection turns the leaf white\nnormal = normalize(normal + normalize(vViewPosition) * max(0.0, 0.35 - dot(normal, normalize(vViewPosition))));")
+        .replace(
+          "#include <lights_fragment_end>",
+          `#include <lights_fragment_end>
+          #if NUM_DIR_LIGHTS > 0
+            // sunlight soaking through leaves seen from their shaded side
+            float through = pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.0), 3.0);
+            reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.0, 1.1, 0.45) * directionalLights[0].color * (0.035 + 0.2 * through);
+          #endif`,
         );
-    };
-    m.customProgramCacheKey = () => "leaf-wind-v2";
+    });
     leafCache.set(color, m);
   }
   return m;
 }
+let leafDepth: ReturnType<typeof leafDepthMaterial> | null = null;
+/** shadow pass for leafMaterial crowns */
+export const leafShadowMaterial = () => (leafDepth ??= leafDepthMaterial((leafTex ??= leafCardTexture())));
 const cache = new Map<string, MeshStandardMaterial>();
 /** shared, cached material (same args -> same instance) */
 export function shared(name: TexName, scale: number, color = "#ffffff", bump = 0.3) {

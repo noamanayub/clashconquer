@@ -12,23 +12,21 @@ import {
   InstancedMesh,
   Object3D,
   Vector3,
-  CanvasTexture,
   Color,
   DoubleSide,
   DirectionalLight,
   Mesh,
   MeshStandardMaterial,
   PMREMGenerator,
+  Quaternion,
   Scene,
   SphereGeometry,
-  RepeatWrapping,
-  SRGBColorSpace,
   type Group,
 } from "three";
 import {
   WORLD_HALF, CRYSTAL_PIECES, biomeAt,
   BUILDINGS,
-  DOOR_COLLIDERS,  DECOR,
+  DOOR_COLLIDERS, DECOR,
   HOUSES,
   MAP_COLLIDERS,
   ROCKS,
@@ -38,16 +36,23 @@ import {
   type ConstructionView, type CropView,
 } from "@clash/shared";
 import { Building, BuildingProxy, updateWindowGlassLighting } from "./Buildings";
-import { foliageWindTime, groundMaterial, leafMaterial, shared, worldDaylightFactor, worldMaterial } from "./materials";
+import { groundMaterial, leafMaterial, leafShadowMaterial, shared, worldDaylightFactor, worldMaterial } from "./materials";
+import { cinematicSky } from "./cinematic";
 import { Effects } from "./Effects";
 import { CylinderGeometry, ShaderMaterial } from "three";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { doorHandles } from "./doors";
 import { WORLD_FOG } from "./lod-policy";
 import { Lod, LodTicker } from "./lod";
+import { slabGeometry } from "./sdf";
 import { HubDistricts } from "./HubDistricts";
 import { Bridges } from "./Bridges";
 import { WaterSurface } from "./Water";
+import { COAST, EasternSea } from "./Ocean";
+import { Waterfall } from "./Waterfall";
+import { Birds } from "./Birds";
+import { FallingLeaves } from "./FallingLeaves";
+import { WIND_GLSL, clothMaterial, foliageWindTime, noiseTexture } from "./wind";
 import { Grass } from "./Grass";
 import { Farm } from "./Farm";
 import { CampfireProp, Lanterns, PointLightPool, usePooledPointLight } from "./Props";
@@ -60,35 +65,6 @@ const rand = (n: number) => {
   const s = Math.sin(n * 12.9898) * 43758.5453;
   return s - Math.floor(s);
 };
-function waterTexture(color: string, line: string, count: number, alpha: number) {
-  const size = 512,
-    c = document.createElement("canvas");
-  c.width = c.height = size;
-  const g = c.getContext("2d")!;
-  g.fillStyle = color;
-  g.fillRect(0, 0, size, size);
-  g.strokeStyle = line;
-  g.globalAlpha = alpha;
-  g.lineWidth = 2;
-  for (let i = 0; i < count; i++) {
-    const x = rand(i + 1) * size,
-      y = rand(i + 50) * size,
-      w = 30 + rand(i + 9) * 60;
-    for (const ox of [-size, 0, size])
-      for (const oy of [-size, 0, size]) {
-        g.beginPath();
-        g.moveTo(x + ox, y + oy);
-        g.quadraticCurveTo(x + ox + w / 2, y + oy - 6, x + ox + w, y + oy);
-        g.stroke();
-      }
-  }
-  const t = new CanvasTexture(c);
-  t.wrapS = t.wrapT = RepeatWrapping;
-  t.repeat.set(24, 2);
-  t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
 const TREE_COLORS = ["#55702c", "#4a6a2a", "#7c7a30", "#647a34", "#3e5c26"];
 const vnoise = (x: number, y: number) => {
   const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy,
@@ -123,6 +99,8 @@ function Mountains() {
         const dx = Math.max(Math.abs(x) - WORLD_HALF, 0), dz = Math.max(Math.abs(z) - WORLD_HALF, 0),
           d = Math.hypot(dx, dz);
         let y: number;
+        // the eastern edge is a beach: the land slopes under the sea instead of rising to the peaks
+        const shore = x > 0 && dx > 0 ? 1 - Math.min(1, Math.max(0, (Math.abs(z) - COAST) / 60)) : 0;
         if (d < 14) y = -0.1 + d * 0.02;
         else {
           const ramp = Math.min(1, (d - 14) / 120), r = ramp * ramp * (3 - 2 * ramp),
@@ -133,9 +111,11 @@ function Mountains() {
             terrace = (Math.floor(t) + Math.min(1, Math.max(0, (t % 1 - 0.55) / 0.45))) * 9;
           y = 0.1 + raw * 0.45 + terrace * 0.55;
         }
+        y = y * (1 - shore) - shore * Math.min(12, dx * 0.12);
         pos[k] = x; pos[k + 1] = y; pos[k + 2] = z;
         const g = fbm2(x * 0.06, z * 0.06), biome = biomeAt(Math.max(-WORLD_HALF, Math.min(WORLD_HALF, x)), Math.max(-WORLD_HALF, Math.min(WORLD_HALF, z)));
-        if (biome === "desert") {                         // sandstone mesas, no snow
+        if (shore > 0.5) c.set(g > 0.5 ? "#cdb58a" : "#bfa678");
+        else if (biome === "desert") {                         // sandstone mesas, no snow
           if (y > 22 + g * 8) c.set(g > 0.5 ? "#a8714c" : "#97633f");
           else c.set(g > 0.5 ? "#c9a46c" : "#bb935d");
         } else {
@@ -179,21 +159,21 @@ function Mountains() {
 // Leafy tree: ONE crown mesh of alpha-cut leaf cards scattered over the crown volume + ONE trunk mesh.
 // Card normals point away from the crown centre, so the whole crown shades like a soft volume.
 let treeGeo: { crown: BufferGeometry; trunk: BufferGeometry } | null = null;
-export { getTreeGeo, treeProxyGeometry, TREE_COLORS };
+export { getTreeGeo, treeProxyGeometry, TREE_COLORS, InstancedTrees, InstancedRocks, Decor };
 function getTreeGeo() {
   if (treeGeo) return treeGeo;
   const blobs = [
-      [0, 5.5, 0, 2.3],
-      [-1.5, 4.7, 0.4, 1.7],
-      [1.5, 4.9, -0.3, 1.8],
-      [0.2, 4.4, -1.5, 1.6],
-      [-0.6, 6.5, 0.8, 1.5],
-      [1, 6.3, -0.6, 1.5],
-      [-2, 5.7, -0.8, 1.3],
-      [2.1, 5.8, 0.9, 1.3],
-      [0.3, 4, 1.4, 1.4],
-      [-0.2, 7.1, -0.2, 1.2],
-    ],
+    [0, 5.5, 0, 2.3],
+    [-1.5, 4.7, 0.4, 1.7],
+    [1.5, 4.9, -0.3, 1.8],
+    [0.2, 4.4, -1.5, 1.6],
+    [-0.6, 6.5, 0.8, 1.5],
+    [1, 6.3, -0.6, 1.5],
+    [-2, 5.7, -0.8, 1.3],
+    [2.1, 5.8, 0.9, 1.3],
+    [0.3, 4, 1.4, 1.4],
+    [-0.2, 7.1, -0.2, 1.2],
+  ],
     pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [],
     C = new Vector3(0, 5.2, 0), dir = new Vector3(), t1 = new Vector3(), t2 = new Vector3(), c = new Vector3(), n = new Vector3(), v = new Vector3();
   let q = 0;
@@ -227,15 +207,26 @@ function getTreeGeo() {
   crown.setAttribute("uv", new Float32BufferAttribute(uv, 2));
   crown.setAttribute("color", new Float32BufferAttribute(col, 3));
   crown.setIndex(idx);
-  const tp: BufferGeometry[] = [new CylinderGeometry(0.17, 0.4, 5.6, 10), ...[0, 1.3, 2.5, 3.8, 5].map((a, i) => {
-      const b = new CylinderGeometry(0.05, 0.13, 2.6, 6);
-      b.translate(0, 1.3, 0);
-      b.rotateZ(0.75 + (i % 2) * 0.25);
-      b.rotateY(a);
-      b.translate(0, 3.3 + i * 0.35, 0);
-      return b;
-    })];
+  const tp: BufferGeometry[] = [new CylinderGeometry(0.17, 0.4, 5.6, 10, 1, true)];
   tp[0].translate(0, 2.8, 0);
+  // every limb forks into smaller copies of itself
+  const grow = (from: Vector3, dir: Vector3, length: number, radius: number, forks: number, seed: number) => {
+    const limb = new CylinderGeometry(radius * 0.5, radius, length, 3 + forks, 1, true);
+    limb.translate(0, length / 2, 0);
+    limb.applyQuaternion(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), dir));
+    limb.translate(from.x, from.y, from.z);
+    tp.push(limb);
+    if (!forks) return;
+    for (let i = 0; i < 2; i++) {
+      const s = seed * 7 + i * 3 + 1,
+        turn = new Vector3(rand(s) - 0.5, rand(s + 1) * 0.5, rand(s + 2) - 0.5).normalize();
+      grow(from.clone().addScaledVector(dir, length * (0.6 + i * 0.36)), dir.clone().addScaledVector(turn, 0.75).normalize(), length * 0.64, radius * 0.55, forks - 1, s);
+    }
+  };
+  [0, 1.3, 2.5, 3.8, 5].forEach((a, i) => {
+    const lean = 0.75 + (i % 2) * 0.25;
+    grow(new Vector3(0, 3 + i * 0.4, 0), new Vector3(Math.sin(lean) * Math.cos(a), Math.cos(lean), Math.sin(lean) * Math.sin(a)), 1.9, 0.14, 2, i + 11);
+  });
   for (const g of tp) {
     g.deleteAttribute("uv");
     g.setAttribute("color", new Float32BufferAttribute(new Float32Array(g.getAttribute("position").count * 3).fill(1), 3));
@@ -288,7 +279,7 @@ function InstancedTrees({ castShadow }: { castShadow: boolean }) {
   return (
     <group dispose={null}>
       <instancedMesh ref={trunkRef} args={[geo.trunk, trunkMat, TREES.length]} castShadow={castShadow} receiveShadow />
-      <instancedMesh ref={crownRef} args={[geo.crown, crownMat, TREES.length]} castShadow={castShadow} />
+      <instancedMesh ref={crownRef} args={[geo.crown, crownMat, TREES.length]} customDepthMaterial={leafShadowMaterial()} castShadow={castShadow} />
     </group>
   );
 }
@@ -373,62 +364,96 @@ const skyMaterial = new ShaderMaterial({
   side: BackSide,
   depthWrite: false,
   fog: false,
-  uniforms: { uTime: { value: 0 }, sunDir: { value: SUN }, daylight: { value: 1 }, clouds: { value: 1 } },
+  uniforms: { uTime: { value: 0 }, sunDir: { value: SUN }, daylight: { value: 1 }, clouds: { value: 1 }, uNoise: { value: null as ReturnType<typeof noiseTexture> | null } },
   vertexShader: "varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
   fragmentShader: `
     uniform float uTime; uniform vec3 sunDir; uniform float daylight; uniform float clouds; varying vec3 d;
+    uniform sampler2D uNoise;
     float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-    float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-      return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
-    float fbm3(vec2 p){
-      float v = 0.55 * noise(p);
-      p = p * 2.04 + 7.1;
-      v += 0.30 * noise(p);
-      p = p * 2.03 + 13.7;
-      v += 0.15 * noise(p);
-      return v;
-    }
-    float fbm2(vec2 p){ return 0.65 * noise(p) + 0.35 * noise(p * 2.07 + 7.1); }
+    vec4 T(vec2 p){ return texture2D(uNoise, p); }
+    float fbm2(vec2 p){ return 0.65 * T(p * 0.12).r + 0.35 * T(p * 0.27 + 0.3).r; }
+    // broad banks broken into round heads; the offset sets how much of the sky they cover
+    float heap(vec2 p, vec2 w){ return T(p * 0.047 + w).r * 0.68 + T(p * 0.115 + w * 1.9).g * 0.32 - 0.11; }
     void main(){
       vec3 n = normalize(d); float h = n.y;
       vec3 sd = normalize(sunDir);
       // Warm golden-hour twilight factor peaks during dawn/dusk transitions
       float twilight = smoothstep(0.05, 0.48, daylight) * (1.0 - smoothstep(0.55, 0.92, daylight));
-      vec3 dayHorizon = mix(vec3(0.64, 0.77, 0.91), vec3(0.95, 0.62, 0.42), twilight * 0.72);
-      vec3 dayTop = mix(vec3(0.11, 0.28, 0.64), vec3(0.18, 0.23, 0.48), twilight * 0.6);
-      vec3 col = mix(dayHorizon, dayTop, pow(clamp(h, 0.0, 1.0), 0.52));
-      // below the horizon: warm land bounce (matters for the IBL environment map)
-      col = mix(vec3(0.22, 0.24, 0.15), col, smoothstep(-0.12, 0.02, h));
       float s = max(dot(n, sd), 0.0);
-      vec3 sunGlow = mix(vec3(1.0, 0.88, 0.66), vec3(1.0, 0.58, 0.3), twilight);
-      col += sunGlow * pow(s, 16.0) * 0.52 + vec3(1.0, 0.94, 0.82) * smoothstep(0.9984, 0.9994, s) * 9.0;
+      // Deep azure zenith -> crisp sky blue -> clean horizon so clouds pop clearly
+      vec3 dayHorizon = mix(vec3(0.42, 0.68, 0.92), vec3(0.98, 0.54, 0.30), twilight * 0.82);
+      vec3 dayMid = mix(vec3(0.14, 0.40, 0.82), vec3(0.42, 0.38, 0.62), twilight * 0.62);
+      vec3 dayTop = mix(vec3(0.035, 0.14, 0.48), vec3(0.10, 0.15, 0.38), twilight * 0.65);
+      float elev = clamp(h, 0.0, 1.0);
+      vec3 col = mix(dayHorizon, dayMid, smoothstep(0.0, 0.25, elev));
+      col = mix(col, dayTop, pow(smoothstep(0.10, 1.0, elev), 0.72));
+      float horizonBand = exp(-max(h, 0.0) * 10.0);
+      col += mix(vec3(0.12, 0.16, 0.20), vec3(0.45, 0.18, 0.06), twilight) * horizonBand * 0.22;
+      // below the horizon: warm land bounce (matters for the IBL environment map)
+      col = mix(vec3(0.24, 0.23, 0.16), col, smoothstep(-0.12, 0.02, h));
+      vec3 sunGlow = mix(vec3(1.0, 0.88, 0.66), vec3(1.0, 0.54, 0.26), twilight);
+      float mie = pow(s, 5.0) * 0.24 + pow(s, 22.0) * 0.56;
+      col += sunGlow * mie + vec3(1.0, 0.96, 0.86) * smoothstep(0.9985, 0.9995, s) * 10.0;
       if (h > 0.0 && clouds > 0.0) {
-        vec2 p = n.xz / (h + 0.19);
-        vec2 wind = vec2(uTime * 0.011, uTime * 0.004);
-        vec2 pa = (p + wind) * 3.5;
-        float mask = smoothstep(0.32, 0.66, fbm2(p * 0.45 + 7.0 + wind * 0.3));
-        float dA = fbm3(pa);
-        float cov = smoothstep(0.49, 0.71, dA) * mask;
-        vec2 toSun = normalize(sd.xz + 1e-4) * 0.32;
-        float lit = clamp(0.54 + (dA - fbm2(pa + toSun)) * 3.6, 0.0, 1.0);
-        vec3 shade = mix(vec3(0.52, 0.58, 0.7), vec3(0.46, 0.38, 0.5), twilight);
-        vec3 bright = mix(vec3(1.14, 1.11, 1.06), vec3(1.18, 0.82, 0.6), twilight);
-        // Subtle silver-lining rim when clouds sit near the sun
-        bright += sunGlow * pow(s, 6.0) * 0.32;
-        float fade = smoothstep(0.0, 0.2, h);
-        col = mix(col, mix(shade, bright, lit), cov * fade * 0.94);
+        vec2 p = n.xz / (h + 0.16);
+        vec2 w = uTime * vec2(0.00072, 0.00026);
+        vec3 shade = mix(vec3(0.32, 0.42, 0.58), vec3(0.35, 0.28, 0.42), twilight);
+        vec3 bright = mix(vec3(1.55, 1.52, 1.46), vec3(1.42, 0.88, 0.58), twilight) + sunGlow * pow(s, 7.0) * 0.55;
+        // high thin cirrus, combed out along the wind
+        vec2 q = vec2(p.x * 0.86 + p.y * 0.5, p.y * 0.86 - p.x * 0.5);
+        float veil = T(vec2(q.x * 0.022, q.y * 0.13) + w * 0.5).r * 0.6 + T(vec2(q.x * 0.06, q.y * 0.37) + w * 0.8).r * 0.4;
+        col = mix(col, bright, smoothstep(0.45, 0.78, veil) * 0.46 * smoothstep(0.03, 0.32, h));
+        // cumulus: detail eats into the edges, never the cores
+        float fine = T(p * 0.29 + w * 4.0).g * 0.6 + T(p * 0.83 + w * 7.0).r * 0.4;
+        float body = heap(p, w) + (fine - 0.55) * 0.14;
+        float cover = smoothstep(0.48, 0.59, body);
+        if (body > 0.4) {
+          // march toward the sun: the more cloud in the way, the greyer this part
+          vec2 toSun = (sd.xz / (sd.y + 0.16) - p) * 0.12;
+          toSun *= min(1.0, 0.34 / max(length(toSun), 1e-3));
+          float blocked = max(0.0, heap(p + toSun, w) - 0.48) + max(0.0, heap(p + toSun * 2.1, w) - 0.48) * 0.7;
+          float core = smoothstep(0.50, 0.74, body);
+          float lit = exp(-blocked * 7.2) * mix(1.0, 0.70, core) + (fine - 0.55) * 0.55;
+          // walk up through the bank: flat grey base, narrower and brighter heads above it
+          vec3 cloud = vec3(0.0); float clear = 1.0;
+          for (int i = 0; i < 5; i++) {
+            float t = (float(i) + 0.5) / 5.0;
+            float slice = heap(p * (1.0 + t * 0.16), w) + (fine - 0.55) * (0.14 + t * 0.1);
+            float dense = smoothstep(0.47 + t * t * 0.13, 0.57 + t * t * 0.13, slice) * 0.62;
+            cloud += clear * dense * mix(shade, bright, clamp(lit * (0.72 + 0.5 * t), 0.0, 1.0));
+            clear *= 1.0 - dense;
+          }
+          cover = 1.0 - clear;
+          cloud /= max(cover, 1e-3);
+          // far banks sink gently into the horizon haze
+          cloud = mix(col, cloud, smoothstep(0.01, 0.12, h));
+          col = mix(col, cloud, cover * smoothstep(0.0, 0.08, h) * 0.98);
+        }
       }
       vec3 moonDir = normalize(vec3(0.42, 0.38, -0.58));
       float moon = max(dot(n, moonDir), 0.0);
-      float stars = smoothstep(0.9978, 1.0, hash(floor(n.xz / max(0.14, h + 0.22) * 145.0))) * smoothstep(0.05, 0.28, h);
-      vec3 night = mix(vec3(0.04, 0.068, 0.115), vec3(0.007, 0.014, 0.032), smoothstep(0.0, 0.8, h));
-      night += vec3(0.62, 0.78, 1.0) * (stars * 0.62 + smoothstep(0.99935, 0.99965, moon) * 1.6 + pow(moon, 28.0) * 0.09);
+      vec2 starUv = n.xz / max(0.14, h + 0.22);
+      float stars = 0.0;
+      for (int layer = 0; layer < 2; layer++) {
+        vec2 grid = starUv * (layer == 0 ? 34.0 : 78.0), cell = floor(grid);
+        float pick = hash(cell + float(layer) * 17.0);
+        vec2 off = fract(grid) - 0.5 - (vec2(hash(cell + 3.1), hash(cell + 7.7)) - 0.5) * 0.6;
+        float glint = 0.72 + 0.28 * sin(uTime * (1.5 + pick * 3.0) + pick * 90.0);
+        stars += step(layer == 0 ? 0.95 : 0.91, pick) * exp(-dot(off, off) * (layer == 0 ? 420.0 : 190.0)) * glint * (0.35 + hash(cell + 11.0)) * (layer == 0 ? 2.6 : 0.8);
+      }
+      stars *= smoothstep(0.03, 0.24, h);
+      float milkyWay = smoothstep(0.38, 0.76, fbm2(starUv * 1.4 + vec2(2.1, -1.3)))
+        * exp(-pow((n.x * 0.7 - n.z * 0.7) * 2.2, 2.0)) * smoothstep(0.08, 0.4, h);
+      vec3 night = mix(vec3(0.038, 0.065, 0.115), vec3(0.006, 0.013, 0.030), smoothstep(0.0, 0.8, h));
+      night += vec3(0.10, 0.15, 0.26) * milkyWay;
+      night += vec3(0.65, 0.80, 1.0) * (stars * 0.68 + smoothstep(0.99935, 0.99965, moon) * 1.65 + pow(moon, 28.0) * 0.11);
       gl_FragColor = vec4(mix(night, col, daylight), 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`,
 });
 function Sky({ detailed }: { detailed: boolean }) {
+  skyMaterial.uniforms.uNoise.value ??= beamMaterial.uniforms.uNoise.value ??= noiseTexture();
   const ref = useRef<Group>(null),
     { gl, scene } = useThree();
   // image-based lighting from this same sky: deferred 1 frame so initial terrain load clears immediately!
@@ -474,11 +499,22 @@ function Sky({ detailed }: { detailed: boolean }) {
 function RiverBankDecor() {
   const rockRef = useRef<InstancedMesh>(null);
   const reedRef = useRef<InstancedMesh>(null);
-  const rockGeo = useMemo(() => new SphereGeometry(1, 10, 8), []);
+  const rockGeo = useMemo(() => getRockGeos()[0]!, []);
   const reedGeo = useMemo(() => new ConeGeometry(0.07, 1, 4), []);
   const rockMat = useMemo(() => shared("rock", 1.6, "#b8baae"), []);
-  const reedMat = useMemo(() => new MeshStandardMaterial({ roughness: 0.9 }), []);
-  useEffect(() => () => { rockGeo.dispose(); reedGeo.dispose(); reedMat.dispose(); }, [rockGeo, reedGeo, reedMat]);
+  const reedMat = useMemo(() => {
+    const m = new MeshStandardMaterial({ roughness: 0.9 });
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uWind = foliageWindTime;
+      shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>\n${WIND_GLSL}`)
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+          vec2 reedAt = (modelMatrix * instanceMatrix)[3].xz;
+          float up = position.y + 0.5;
+          transformed.xz += WIND.xz * up * up * (0.16 * windGust(reedAt) + 0.05 * sin(uWind * 2.6 + reedAt.x * 1.7));`);
+    };
+    return m;
+  }, []);
+  useEffect(() => () => { reedGeo.dispose(); reedMat.dispose(); }, [reedGeo, reedMat]);
   const counts = useMemo(() => {
     let rocks = 0, reeds = 0;
     for (let i = 0; i < 70; i++) if (i % 5 === 0) rocks++; else reeds++;
@@ -547,7 +583,7 @@ function River({ reducedMotion }: { reducedMotion: boolean }) {
           <primitive object={bankMat} attach="material" />
         </mesh>
       ))}
-      <WaterSurface width={WORLD_HALF * 2 + 1} depth={10} position={[0, -0.38, -29]} river reducedMotion={reducedMotion} />
+      <WaterSurface width={WORLD_HALF * 2 + 1} depth={10} position={[0, -0.38, -29]} kind="river" reducedMotion={reducedMotion} />
       <RiverBankDecor />
     </group>
   );
@@ -588,8 +624,6 @@ function Stall({ x, z, rotation }: { x: number; z: number; rotation: number }) {
   const postMat = useMemo(() => shared("timber", 1.4, "#6e4e35", 0.4), []);
   const counterMat = useMemo(() => shared("wood", 1.3, "#c49c6e", 0.3), []);
   const trimMat = useMemo(() => shared("timber", 1.2, "#4f3622", 0.45), []);
-  const creamCloth = useMemo(() => shared("canvas", 2.2, "#f0e4cd", 0.38), []);
-  const crimsonCloth = useMemo(() => shared("canvas", 2.2, "#b5362c", 0.42), []);
   return (
     <group position={[x, 0, z]} rotation={[0, rotation, 0]}>
       {[-1, 1].flatMap((a) =>
@@ -605,28 +639,13 @@ function Stall({ x, z, rotation }: { x: number; z: number; rotation: number }) {
           <boxGeometry args={[3.6, 0.1, 0.12]} />
         </mesh>
       ))}
-      {/* Woven striped canvas canopy */}
-      {Array.from({ length: 8 }, (_, i) => (
-        <mesh
-          key={i}
-          position={[-1.75 + i * 0.5, 2.55 - 0.06 * Math.abs(i - 3.5), 0]}
-          rotation={[0.35, 0, 0]}
-          castShadow
-          material={i % 2 ? creamCloth : crimsonCloth}
-        >
-          <boxGeometry args={[0.5, 0.07, 2.55]} />
-        </mesh>
-      ))}
-      {/* Front scalloped valance */}
-      {Array.from({ length: 8 }, (_, i) => (
-        <mesh
-          key={`val-${i}`}
-          position={[-1.75 + i * 0.5, 2.12, 1.2]}
-          material={i % 2 ? creamCloth : crimsonCloth}
-        >
-          <boxGeometry args={[0.48, 0.18, 0.04]} />
-        </mesh>
-      ))}
+      {/* Striped canvas canopy, sagging between its beams, with a loose scalloped valance along the front */}
+      <mesh position={[0, 2.55, 0]} rotation={[-Math.PI / 2 + 0.35, 0, 0]} castShadow material={clothMaterial("canopy", "#b5362c", 4, 2.6, "#f0e4cd")}>
+        <planeGeometry args={[4, 2.6, 24, 10]} />
+      </mesh>
+      <mesh position={[0, 1.94, 1.23]} material={clothMaterial("valance", "#b5362c", 4, 0.34, "#f0e4cd")}>
+        <planeGeometry args={[4, 0.34, 48, 4]} />
+      </mesh>
       {/* Planked counter & trim rail */}
       <mesh position={[0, 0.52, 0.7]} castShadow receiveShadow material={counterMat}>
         <boxGeometry args={[3.2, 1.04, 0.92]} />
@@ -685,147 +704,55 @@ function Crystals({ x, z, color, glow }: { x: number; z: number; color: string; 
   return (
     <group position={[x, 0, z]}>
       <Lod x={x} z={z} near={70}>
-      {CRYSTAL_PIECES.map((c, i) => (
-        <mesh key={i} position={[c[0], c[1], c[2]]} rotation={[c[5], i, c[5]]} scale={[c[3], c[4], c[3]]}>
-          <octahedronGeometry args={[1, 0]} />
-          <meshStandardMaterial color={color} emissive={glow} emissiveIntensity={1.4} roughness={0.15} metalness={0.2} flatShading transparent opacity={0.92} />
-        </mesh>
-      ))}
+        {CRYSTAL_PIECES.map((c, i) => (
+          <mesh key={i} position={[c[0], c[1], c[2]]} rotation={[c[5], i, c[5]]} scale={[c[3], c[4], c[3]]}>
+            <octahedronGeometry args={[1, 0]} />
+            <meshStandardMaterial color={color} emissive={glow} emissiveIntensity={1.4} roughness={0.15} metalness={0.2} flatShading transparent opacity={0.92} />
+          </mesh>
+        ))}
       </Lod>
     </group>
   );
 }
-function Waterfall({ x, z }: { x: number; z: number }) {
-  const tex = useMemo(() => {
-    const t = waterTexture("#6cc8da", "#f2fbff", 240, 0.9);
-    t.repeat.set(1.4, 3.8);
-    return t;
-  }, []);
-  const foamTex = useMemo(() => {
-    const t = waterTexture("#c4eef7", "#ffffff", 180, 0.75);
-    t.repeat.set(2, 2.5);
-    return t;
-  }, []);
-  const rockLight = useMemo(() => shared("rock", 2.4, "#b8b9be", 0.35), []);
-  const rockDark = useMemo(() => shared("rock", 2.4, "#92949c", 0.45), []);
-  const mossMat = useMemo(() => shared("grass", 2.2, "#4f692b", 0.55), []);
-  useFrame((_, d) => {
-    tex.offset.y -= d * 1.15;
-    foamTex.offset.y -= d * 1.55;
-  });
-  return (
-    <group position={[x, 0, z]}>
-      {/* Natural tiered cliff boulders instead of plain boxes */}
-      {[
-        [0, 4.8, -0.4, 7.6, 5.2, 3.4, 0.1],
-        [-5.6, 4.1, 0.6, 4.6, 4.4, 3.0, -0.25],
-        [5.8, 4.3, 0.4, 4.8, 4.6, 3.2, 0.28],
-        [-9.2, 2.6, 1.5, 3.4, 3.0, 2.6, 0.4],
-        [9.4, 2.8, 1.4, 3.6, 3.2, 2.7, -0.35],
-        [-3.4, 9.6, -1.2, 4.5, 2.4, 2.8, 0.15],
-        [3.6, 9.4, -1.4, 4.2, 2.2, 2.6, -0.2],
-      ].map((b, i) => (
-        <mesh
-          key={`cliff-${i}`}
-          position={[b[0], b[1], b[2]]}
-          rotation={[0.08 * (i % 3), b[6], 0.05 * (i % 2)]}
-          scale={[b[3], b[4], b[5]]}
-          castShadow
-          receiveShadow
-          material={i % 2 ? rockLight : rockDark}
-        >
-          <dodecahedronGeometry args={[1, 1]} />
-        </mesh>
-      ))}
-      {/* Mossy upper ledges & stream bed */}
-      <mesh position={[0, 10.1, -0.6]} scale={[6.8, 0.55, 3.2]} receiveShadow material={mossMat}>
-        <dodecahedronGeometry args={[1, 1]} />
-      </mesh>
-      {/* Upper stream lip curving over the cliff */}
-      <mesh position={[0, 10.22, 1.1]} rotation={[-Math.PI / 2 + 0.28, 0, 0]}>
-        <planeGeometry args={[3.6, 3.0]} />
-        <meshStandardMaterial map={tex} transparent opacity={0.86} roughness={0.18} metalness={0.15} />
-      </mesh>
-      {/* Primary cascading waterfall curtain + frothy inner sheet */}
-      <mesh position={[0, 5.1, 2.9]} rotation={[-0.08, 0, 0]}>
-        <planeGeometry args={[3.8, 10.1]} />
-        <meshStandardMaterial map={tex} transparent opacity={0.84} roughness={0.14} metalness={0.1} depthWrite={false} />
-      </mesh>
-      <mesh position={[0, 4.8, 3.05]} rotation={[-0.1, 0, 0]}>
-        <planeGeometry args={[2.6, 9.5]} />
-        <meshStandardMaterial map={foamTex} transparent opacity={0.48} roughness={0.22} depthWrite={false} />
-      </mesh>
-      {/* Real animated water pool at the base */}
-      <WaterSurface width={10.5} depth={7.4} position={[0, 0.07, 6.2]} river />
-      {/* Natural river rocks ringing the plunge pool */}
-      {[
-        [-4.8, 0.55, 4.6, 1.3], [-5.4, 0.45, 7.1, 1.0], [-3.1, 0.4, 9.4, 1.15],
-        [4.9, 0.55, 4.8, 1.35], [5.3, 0.45, 7.5, 1.05], [3.0, 0.38, 9.5, 1.1],
-      ].map(([rx, ry, rz, rs], i) => (
-        <mesh
-          key={`pool-rock-${i}`}
-          position={[rx, ry, rz]}
-          rotation={[i * 0.4, i * 0.9, 0]}
-          scale={[rs, rs * 0.65, rs * 0.9]}
-          castShadow
-          receiveShadow
-          material={i % 2 ? rockDark : rockLight}
-        >
-          <dodecahedronGeometry args={[1, 1]} />
-        </mesh>
-      ))}
-      {/* Soft plunge-pool mist */}
-      {[
-        [-1.3, 0.65, 3.6, 1.5],
-        [0, 0.85, 3.9, 1.85],
-        [1.3, 0.65, 3.6, 1.5],
-      ].map(([mx, my, mz, mr], i) => (
-        <mesh key={`mist-${i}`} position={[mx, my, mz]} scale={[1.3, 0.7, 1.1]}>
-          <sphereGeometry args={[mr, 12, 10]} />
-          <meshBasicMaterial color="#eaf9fc" transparent opacity={0.15} depthWrite={false} />
-        </mesh>
-      ))}
-    </group>
-  );
-}
 function Slabs({ castShadow }: { castShadow: boolean }) {
-  // low mossy stone slabs batched into 2 InstancedMeshes; solid colliders come from SLABS in @clash/shared
-  const baseRef = useRef<InstancedMesh>(null);
-  const mossRef = useRef<InstancedMesh>(null);
-  const boxGeo = useMemo(() => new BoxGeometry(1, 1, 1), []);
-  const rockMat = useMemo(() => shared("rock", 1.4, "#c2c0b8"), []);
-  const mossMat = useMemo(() => new MeshStandardMaterial({ color: "#5a7030", roughness: 1 }), []);
-  useEffect(() => () => { boxGeo.dispose(); mossMat.dispose(); }, [boxGeo, mossMat]);
+  // low mossy boulders in one InstancedMesh; solid colliders come from SLABS in @clash/shared
+  const ref = useRef<InstancedMesh>(null);
+  const geo = useMemo(() => slabGeometry(), []);
+  const mat = useMemo(() => { const m = worldMaterial("rock", 1.4, "#c2c0b8"); m.vertexColors = true; return m; }, []);
+  useEffect(() => () => { geo.dispose(); mat.dispose(); }, [geo, mat]);
   useEffect(() => {
-    const base = baseRef.current, moss = mossRef.current;
-    if (!base || !moss) return;
+    const mesh = ref.current;
+    if (!mesh) return;
     const dummy = new Object3D(), c = new Color();
     SLABS.forEach((s, i) => {
       dummy.position.set(s.x, s.h / 2, s.z);
-      dummy.rotation.set(0, 0, 0);
+      dummy.rotation.set(0, (i % 2) * Math.PI, 0);
       dummy.scale.set(s.w, s.h, s.w * 0.8);
       dummy.updateMatrix();
-      base.setMatrixAt(i, dummy.matrix);
-      base.setColorAt(i, c.set(i % 3 ? "#ffffff" : "#e5e5ea"));
-      dummy.position.set(s.x, s.h + 0.02, s.z);
-      dummy.scale.set(s.w * 0.96, 0.08, s.w * 0.76);
-      dummy.updateMatrix();
-      moss.setMatrixAt(i, dummy.matrix);
+      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setColorAt(i, c.set(i % 3 ? "#ffffff" : "#e5e5ea"));
     });
-    base.instanceMatrix.needsUpdate = true;
-    if (base.instanceColor) base.instanceColor.needsUpdate = true;
-    moss.instanceMatrix.needsUpdate = true;
-    base.computeBoundingSphere();
-    moss.computeBoundingSphere();
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
   }, []);
-  return (
-    <group dispose={null}>
-      <instancedMesh ref={baseRef} args={[boxGeo, rockMat, SLABS.length]} castShadow={castShadow} receiveShadow />
-      <instancedMesh ref={mossRef} args={[boxGeo, mossMat, SLABS.length]} />
-    </group>
-  );
+  return <instancedMesh ref={ref} args={[geo, mat, SLABS.length]} dispose={null} castShadow={castShadow} receiveShadow />;
 }
-function Decor({ castShadow }: { castShadow: boolean }) {
+// a soft column: brightest through its middle, dust drifting up, fading out with height
+const beamMaterial = new ShaderMaterial({
+  transparent: true, depthWrite: false, blending: AdditiveBlending, fog: false,
+  uniforms: { uWind: foliageWindTime, uNoise: { value: null as ReturnType<typeof noiseTexture> | null } },
+  vertexShader: "varying vec3 vN, vV; varying vec2 vUv; void main(){ vUv = uv; vec4 p = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -p.xyz; gl_Position = projectionMatrix * p; }",
+  fragmentShader: `uniform float uWind; uniform sampler2D uNoise; varying vec3 vN, vV; varying vec2 vUv;
+    void main(){
+      float core = pow(abs(dot(normalize(vN), normalize(vV))), 2.4);
+      float dust = 0.55 + 0.9 * texture2D(uNoise, vec2(vUv.x * 2.0, vUv.y * 5.0 - uWind * 0.05)).r;
+      gl_FragColor = vec4(vec3(0.2, 0.75, 0.85) * core * dust * 0.2 * pow(1.0 - vUv.y, 1.6), 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+function Decor({ castShadow, reducedMotion }: { castShadow: boolean; reducedMotion: boolean }) {
   return (
     <>
       <CampfireProp />
@@ -839,14 +766,13 @@ function Decor({ castShadow }: { castShadow: boolean }) {
       <Crystals x={DECOR.crystals[0][0]} z={DECOR.crystals[0][1]} color="#6fd8e6" glow="#37b9d6" />
       <Crystals x={DECOR.crystals[1][0]} z={DECOR.crystals[1][1]} color="#b07cf0" glow="#8a4fe0" />
       <Crystals x={DECOR.crystals[2][0]} z={DECOR.crystals[2][1]} color="#f0516a" glow="#e02a4a" />
-      <Lod x={DECOR.waterfall[0]} z={DECOR.waterfall[1]} near={130}>
-        <Waterfall x={DECOR.waterfall[0]} z={DECOR.waterfall[1]} />
-      </Lod>
+      {/* always mounted: its water shaders are compiled with the world, not when the player runs up to it */}
+      <Waterfall x={DECOR.waterfall[0]} z={DECOR.waterfall[1]} reducedMotion={reducedMotion} />
       <Slabs castShadow={castShadow} />
       {/* beam of light rising from the crystal altar */}
       <mesh position={[0, 60, -44]}>
         <cylinderGeometry args={[0.5, 1.4, 120, 12, 1, true]} />
-        <meshBasicMaterial color="#7be4ee" transparent opacity={0.08} depthWrite={false} blending={AdditiveBlending} fog={false} side={DoubleSide} />
+        <primitive object={beamMaterial} attach="material" />
       </mesh>
     </>
   );
@@ -979,6 +905,8 @@ function World({
     const light = daylight.current === null ? target : daylight.current + (target - daylight.current) * (1 - Math.exp(-dt * 1.8));
     daylight.current = light;
     worldDaylightFactor.value = light;
+    cinematicSky.daylight = light;
+    cinematicSky.sun.copy(SUN);
     updateWindowGlassLighting(light);
     skyMaterial.uniforms.daylight.value = light;
     scene.environmentIntensity = 0.28 + light * 0.44;
@@ -1030,7 +958,7 @@ function World({
       <PointLightPool />
       <Effects />
       <LodTicker quality={quality} />
-      <Decor castShadow={detailed} />
+      <Decor castShadow={detailed} reducedMotion={reducedMotion} />
       <StaticWorldColliders />
       <Sky detailed />
       {[
@@ -1053,6 +981,7 @@ function World({
       })}
       <InstancedTrees castShadow={detailed} />
       <InstancedRocks castShadow={detailed} />
+      {!reducedMotion && <><Birds /><FallingLeaves /></>}
       <Grass quality={quality} reducedMotion={reducedMotion} />
       <Biomes quality={quality} />
       {connection && <ArenaScoreboard connection={connection} />}
@@ -1079,6 +1008,7 @@ function World({
         </mesh>
       </group>
       <Mountains />
+      {detailed && <EasternSea reducedMotion={reducedMotion} />}
       <group position={[-5, 0, 7]}>
         <mesh position={[0, 1, 0]} castShadow>
           <cylinderGeometry args={[0.09, 0.12, 2, 6]} />

@@ -3,8 +3,12 @@ import {
   type NpcJob, type Personality,
 } from "@clash/shared";
 import { arenaLevel } from "./champions-arena.js";
+import {
+  buildBrainInputs, emptyPerception, NpcNeuralSom,
+  type BrainIntent, type NpcPerception,
+} from "./npc-brain.js";
 
-export type Intent = "work" | "wander" | "train" | "flee" | "outlaw";
+export type Intent = BrainIntent;
 export interface Mind {
   personality: Personality;
   /** fought at least once, so a peaceful villager now attacks and defends */
@@ -20,6 +24,9 @@ export interface Mind {
   trainedAt: number;
   say: { text: string; until: number } | null;
   duel: { userId: string; until: number } | null;
+  brain: NpcNeuralSom;
+  somState: string;
+  targetName?: string;
 }
 export interface Situation {
   personality: Personality;
@@ -68,7 +75,7 @@ export class FreeWill {
       mind = {
         personality: npcPersonality(id, job), combatant: false, criminal: false, role: null, arenaXp: 0,
         intent: "work", goal: null, intentUntil: 0, nextThinkAt: hashId(id) % THINK_MS, trainedAt: -TRAIN_REST_MS,
-        say: null, duel: null,
+        say: null, duel: null, brain: new NpcNeuralSom(), somState: "calm_duty",
       };
       this.minds.set(id, mind);
     }
@@ -106,34 +113,117 @@ export class FreeWill {
     }
   }
 
-  /** re-plan when due; returns the mind with its current intent and goal */
-  think(id: string, job: NpcJob, pos: { x: number; z: number }, home: { x: number; z: number }, s: Omit<Situation, "personality" | "combatant" | "criminal" | "role" | "sinceTrained" | "roll" | "inWard" | "nearWard">, now: number) {
+  /** re-plan when due using perception + SOM + neural policy; returns the mind with its current intent and goal */
+  think(
+    id: string,
+    job: NpcJob,
+    pos: { x: number; z: number },
+    home: { x: number; z: number },
+    s: Omit<Situation, "personality" | "combatant" | "criminal" | "role" | "sinceTrained" | "roll" | "inWard" | "nearWard">,
+    now: number,
+    perception: NpcPerception = emptyPerception(),
+  ) {
     const mind = this.mind(id, job);
     if (now < mind.nextThinkAt) return mind;
     const roll = this.roll();
     mind.nextThinkAt = now + THINK_MS + roll * THINK_MS;
-    // a chosen errand runs until done or timed out; danger can always interrupt it
-    const danger = mind.criminal || (s.guard && s.ward && nearWard(pos));
-    if (!danger && (mind.intent === "train" || mind.intent === "wander") && now < mind.intentUntil) return mind;
-    const intent = chooseIntent({
+    // a chosen errand runs until done or timed out; danger or detected threats can always interrupt it
+    const danger = mind.criminal || !!perception.nearestThreat || (s.guard && s.ward && nearWard(pos));
+    if (!danger && (mind.intent === "train" || mind.intent === "wander" || mind.intent === "socialize") && now < mind.intentUntil) {
+      return mind;
+    }
+
+    const baseIntent = chooseIntent({
       ...s, personality: mind.personality, combatant: mind.combatant, criminal: mind.criminal, role: mind.role,
       inWard: inOutlawWard(pos), nearWard: nearWard(pos), sinceTrained: now - mind.trainedAt, roll,
     });
+
+    let intent: Intent = baseIntent;
+    mind.targetName = undefined;
+
+    if (!mind.criminal && !(s.guard && s.ward && (inOutlawWard(pos) || nearWard(pos)))) {
+      const inputs = buildBrainInputs(s.hpFraction, mind.personality, job, perception, baseIntent === "work");
+      const socialTarget = perception.nearestNpc ?? perception.nearestPlayer;
+      const decision = mind.brain.decide(inputs, mind.intent, {
+        guard: s.guard,
+        combatant: mind.combatant,
+        canTrain: now - mind.trainedAt >= TRAIN_REST_MS && s.hpFraction >= 0.75,
+        hasTargetEntity: !!socialTarget,
+        hasThreat: !!perception.nearestThreat,
+        hasAllyInNeed: !!perception.nearestAllyInNeed,
+      });
+      mind.somState = decision.somState;
+      mind.brain.learn(inputs, 0.035);
+      // Keep explicit train/wander rolls if neural policy chose work, otherwise use neural/SOM decision
+      intent = decision.intent === "work" && (baseIntent === "train" || baseIntent === "wander") ? baseIntent : decision.intent;
+    }
+
     const kept = intent === mind.intent && mind.goal;
-    if (intent !== mind.intent) mind.intentUntil = now + (intent === "train" ? 180_000 : 45_000);
+    if (intent !== mind.intent) {
+      mind.intentUntil = now + (intent === "train" ? 180_000 : intent === "socialize" ? 14_000 : 45_000);
+    }
     mind.intent = intent;
+
     const spread = (hashId(id) % 1000) / 1000 * Math.PI * 2;
-    mind.goal = intent === "train" ? { x: ARENA_ENTRY.x + Math.sin(spread) * 1.5, z: ARENA_ENTRY.z - 1.5 - Math.abs(Math.cos(spread)) }
-      : intent === "flee" ? (mind.criminal ? { x: OUTLAW_WARD.x + Math.sin(spread) * 8, z: OUTLAW_WARD.z + Math.cos(spread) * 8 } : { x: OUTLAW_CROSSING.x, z: OUTLAW_CROSSING.z - 8 })
-        : intent === "outlaw" ? { x: OUTLAW_WARD.x + Math.sin(spread + now / 60_000) * OUTLAW_WARD.radius * 0.5, z: OUTLAW_WARD.z + Math.cos(spread + now / 60_000) * OUTLAW_WARD.radius * 0.5 }
-          : intent === "wander" ? kept ? kept : { x: home.x + Math.sin(spread + roll * 6) * (10 + roll * 15), z: home.z + Math.cos(spread + roll * 6) * (10 + roll * 15) }
-            : null;
+    const standoff = (target: { x: number; z: number }, dist: number) => {
+      const dx = pos.x - target.x, dz = pos.z - target.z;
+      const len = Math.hypot(dx, dz) || 1;
+      return { x: target.x + (dx / len) * dist, z: target.z + (dz / len) * dist };
+    };
+
+    if (intent === "train") {
+      mind.goal = { x: ARENA_ENTRY.x + Math.sin(spread) * 1.5, z: ARENA_ENTRY.z - 1.5 - Math.abs(Math.cos(spread)) };
+    } else if (intent === "flee") {
+      if (perception.nearestThreat && !mind.criminal) {
+        mind.targetName = perception.nearestThreat.name;
+        const dx = pos.x - perception.nearestThreat.x, dz = pos.z - perception.nearestThreat.z;
+        const len = Math.hypot(dx, dz) || 1;
+        mind.goal = { x: pos.x + (dx / len) * 12, z: pos.z + (dz / len) * 12 };
+      } else {
+        mind.goal = mind.criminal
+          ? { x: OUTLAW_WARD.x + Math.sin(spread) * 8, z: OUTLAW_WARD.z + Math.cos(spread) * 8 }
+          : { x: OUTLAW_CROSSING.x, z: OUTLAW_CROSSING.z - 8 };
+      }
+    } else if (intent === "outlaw") {
+      mind.goal = { x: OUTLAW_WARD.x + Math.sin(spread + now / 60_000) * OUTLAW_WARD.radius * 0.5, z: OUTLAW_WARD.z + Math.cos(spread + now / 60_000) * OUTLAW_WARD.radius * 0.5 };
+    } else if (intent === "socialize") {
+      const target = perception.nearestNpc ?? perception.nearestPlayer;
+      if (target) {
+        mind.targetName = target.name;
+        mind.goal = standoff(target, 1.9);
+      } else {
+        mind.goal = null;
+      }
+    } else if (intent === "assist") {
+      const target = perception.nearestAllyInNeed ?? perception.nearestThreat;
+      if (target) {
+        mind.targetName = target.name;
+        mind.goal = standoff(target, 2.2);
+      } else {
+        mind.goal = null;
+      }
+    } else if (intent === "patrol") {
+      const poi = perception.nearestPlayer ?? perception.nearestNpc;
+      if (poi) {
+        mind.targetName = poi.name;
+        mind.goal = standoff(poi, 3.2);
+      } else {
+        mind.goal = kept ? kept : { x: home.x + Math.sin(spread + now / 12_000) * 10, z: home.z + Math.cos(spread + now / 12_000) * 10 };
+      }
+    } else if (intent === "wander") {
+      mind.goal = kept ? kept : { x: home.x + Math.sin(spread + roll * 6) * (10 + roll * 15), z: home.z + Math.cos(spread + roll * 6) * (10 + roll * 15) };
+    } else {
+      mind.goal = null;
+    }
     return mind;
   }
 
   label(mind: Mind) {
     if (mind.criminal) return mind.intent === "outlaw" ? "Lying low in Blackglass" : "Fleeing the watch";
-    if (mind.intent === "flee") return "Avoiding Blackglass";
+    if (mind.intent === "flee") return mind.targetName ? `Evading ${mind.targetName}` : "Avoiding Blackglass";
+    if (mind.intent === "socialize") return mind.targetName ? `Meeting ${mind.targetName}` : "Socializing";
+    if (mind.intent === "assist") return mind.targetName ? `Assisting ${mind.targetName}` : "Rushing to assist";
+    if (mind.intent === "patrol") return mind.targetName ? `Watching ${mind.targetName}` : "Patrolling area";
     if (mind.intent === "train") return "Heading to the arena";
     if (mind.intent === "wander") return "Taking a stroll";
     return undefined;

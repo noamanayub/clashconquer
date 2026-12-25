@@ -21,11 +21,13 @@ export const HIP_REST = 0.91;
 const SOLE = -0.0635, HEEL = -0.078, TOE = 0.2;
 
 export function gaitDimensions(speed: number) {
-  const jog = smooth((speed - 3.4) / 1.8), sprint = clamp((speed - 5) / 3);
+  // people break from a walk into a jog a little above 2 m/s
+  const jog = smooth((speed - 2.1) / 1.4), sprint = clamp((speed - 5) / 3);
   const run = clamp(jog * 0.55 + sprint * 0.45);
   // half the length of ground the planted foot covers, and the share of the cycle it is down
   const reach = lerp(0.4, 0.42, jog) + sprint * 0.05;
-  const stance = lerp(0.58, 0.38, jog) - sprint * 0.09;
+  // Going faster means longer flight between steps, not frantic feet.
+  const stance = lerp(0.58, 0.36, jog) - clamp((speed - 3.6) / 1.4) * 0.04 - sprint * 0.07;
   const stride = (2 * reach * SCALE) / stance; // metres travelled per cycle (two steps)
   return { run, jog, reach, stance, stride };
 }

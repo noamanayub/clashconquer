@@ -12,7 +12,6 @@ import {
   PerspectiveCamera,
   Vector3,
   type Group,
-  type Light,
   type Mesh,
 } from "three";
 import {
@@ -52,6 +51,9 @@ import {
   toggleDoor,
   view,
 } from "./doors";
+import { emitVfx } from "./Vfx";
+import { cinematicFor, drawInFront } from "./cinematic";
+import type { RenderQuality } from "./lod-policy";
 import { bindExplorationCombat, bindExplorationControls } from "./controls";
 import { nearbyCivicTarget } from "./civic-target";
 import { findSeat, seated } from "./seats";
@@ -76,6 +78,7 @@ const Player = memo(function Player({
   appearance,
   equipment,
   preferences,
+  quality,
   blocked,
   onState,
   onCapture,
@@ -84,6 +87,7 @@ const Player = memo(function Player({
   appearance: Appearance;
   equipment?: PublicEquippedItems;
   preferences: Preferences;
+  quality: RenderQuality;
   blocked: boolean;
   onState: (state: PlayerState) => void;
   onCapture: (locked: boolean) => void;
@@ -109,9 +113,10 @@ const Player = memo(function Player({
   const stepsThisFrame = useRef(0);
   const lastGrounded = useRef(true);
   const lastSeated = useRef(false);
+  const tread = useRef({ y: NaN, lift: 0, grounded: true, peak: 0, x: 0, z: 0, walked: 0 });
   const sleeping = useRef(false);
-  const camDist = useRef(7);
-  const activeCamDist = useRef(7);
+  const camDist = useRef(5.4);
+  const activeCamDist = useRef(5.4);
   const firstPerson = useRef(false); // V toggles between third and first person
   const [animation, setAnimation] = useState<AnimationName>("Idle");
   const [sprinting, setSprinting] = useState(false);
@@ -534,6 +539,21 @@ const Player = memo(function Player({
     }
     sleeping.current = !!bed;
     if (!bed) p.add(reconcileOffset.current);
+    // Steps lift the collider at once; what is seen glides up after it. Feet raise dust on the way.
+    const foot = tread.current, { grounded, animation: gait } = state.current, rise = p.y - foot.y;
+    if (grounded && foot.grounded && Math.abs(rise) < 0.5) foot.lift -= rise;
+    foot.lift = reduced || !grounded || bed || seated.current ? 0 : foot.lift * Math.exp(-clampedDelta * 16);
+    if (Math.abs(foot.lift) < 0.002) foot.lift = 0;
+    foot.y = p.y;
+    foot.peak = grounded ? foot.peak : Math.max(foot.peak, p.y);
+    foot.walked += Math.min(1, Math.hypot(p.x - foot.x, p.z - foot.z));
+    if (!reduced && !view.indoor && grounded) {
+      if (!foot.grounded && foot.peak - p.y > 0.4) emitVfx("land", p.x, p.y - 0.85, p.z);
+      else if (gait === "Run" && foot.walked > 1.2) { foot.walked = 0; emitVfx("step", p.x, p.y - 0.85, p.z, -(p.x - foot.x), 0, -(p.z - foot.z)); }
+    }
+    if (grounded) foot.peak = p.y;
+    foot.grounded = grounded; foot.x = p.x; foot.z = p.z;
+    p.y += foot.lift;
     // seated: the body stays where the player stood; the visible character moves onto the seat
     const seat = seated.current;
     if (seat && Math.hypot(seat.x - p.x, seat.z - p.z) > 2) seated.current = null; // moved away (server correction)
@@ -550,7 +570,7 @@ const Player = memo(function Player({
         visual.current.rotation.y = seat.yaw;
         p.set(seat.x, seat.base + 0.9, seat.z); // camera follows the seated character
       } else {
-        visual.current.position.set(reconcileOffset.current.x, -0.9 + reconcileOffset.current.y, reconcileOffset.current.z);
+        visual.current.position.set(reconcileOffset.current.x, -0.9 + reconcileOffset.current.y + foot.lift, reconcileOffset.current.z);
         visual.current.rotation.x = 0;
       }
     }
@@ -672,13 +692,15 @@ const Player = memo(function Player({
     if (visual.current) visual.current.visible = true;
     // closer camera indoors so it stays inside the room
     camDist.current +=
-      ((inside ? (inside.id === "castle" ? 5.6 : 3.4) : 7) - camDist.current) * (1 - Math.exp(-delta * 6));
+      ((inside ? (inside.id === "castle" ? 5 : 3.2) : 5.4) - camDist.current) * (1 - Math.exp(-delta * 6));
     const dist = camDist.current;
-    target.current.set(p.x, p.y + (bed ? 0.13 : 0.9), p.z);
+    target.current.set(p.x, p.y + (bed ? 0.13 : 0.72), p.z);
+    // rule of thirds: the hero stands left of centre and the way ahead stays open
+    const shoulder = bed || seated.current ? 0 : dist * 0.14;
     desired.current.set(
-      p.x - Math.sin(yaw) * dist * Math.cos(pitch),
-      p.y + (bed ? 1.35 + Math.sin(Math.max(0, pitch)) * dist : 1.1 + Math.sin(pitch) * dist),
-      p.z - Math.cos(yaw) * dist * Math.cos(pitch),
+      p.x - Math.sin(yaw) * dist * Math.cos(pitch) - Math.cos(yaw) * shoulder,
+      p.y + (bed ? 1.35 + Math.sin(Math.max(0, pitch)) * dist : 0.86 + Math.sin(pitch) * dist),
+      p.z - Math.cos(yaw) * dist * Math.cos(pitch) + Math.sin(yaw) * shoulder,
     );
     const nowMs = performance.now();
     const boxingActive = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
@@ -741,44 +763,18 @@ const Player = memo(function Player({
       desired.current,
       reduced ? 1 : 1 - Math.exp(-clampedDelta * 12),
     );
-    camera.lookAt(target.current);
+    // look past the hero, by less the closer a wall pushes the camera in
+    const past = shoulder * Math.min(1, activeCamDist.current / maxDistance);
+    camera.lookAt(target.current.x - Math.cos(yaw) * past, target.current.y, target.current.z + Math.sin(yaw) * past);
   }, -50);
   const rightWeapon = equipment?.weapon ?? null;
   const leftOffhand = equipment?.offhand ?? null;
-  const fpLightSyncAt = useRef(0);
 
   useLayoutEffect(() => {
-    fpHands.current?.traverse((o) => o.layers.set(1));
+    if (fpHands.current) drawInFront(fpHands.current);
   }, [rightWeapon, leftOffhand]);
 
-  // Render first-person viewmodel (layer 1) in a separate depth-cleared pass so hands/weapons never clip into buildings or windows
-  useFrame(({ gl, scene, camera }) => {
-    if (!fpHands.current?.visible) {
-      camera.layers.set(0);
-      gl.autoClear = true;
-      gl.render(scene, camera);
-      return;
-    }
-    const now = performance.now();
-    if (now - fpLightSyncAt.current > 1000) {
-      fpLightSyncAt.current = now;
-      scene.traverse((o) => {
-        if ((o as Light).isLight) o.layers.enable(1);
-      });
-    }
-    camera.layers.set(0);
-    gl.autoClear = true;
-    gl.render(scene, camera);
-    const prevBg = scene.background;
-    scene.background = null;
-    camera.layers.set(1);
-    gl.autoClear = false;
-    gl.clearDepth();
-    gl.render(scene, camera);
-    scene.background = prevBg;
-    camera.layers.set(0);
-    gl.autoClear = true;
-  }, 1);
+  useFrame(({ gl, scene, camera }, delta) => cinematicFor(gl, quality).render(gl, scene, camera as PerspectiveCamera, delta), 1);
 
 
   return (

@@ -25,7 +25,7 @@ export function Brand({ large = false }: { large?: boolean }) {
       to="/"
       aria-label="Clash and Conquer home"
     >
-      <img src="/art/logo.png" alt="Clash & Conquer" />
+      <img src="/art/logo.webp" alt="Clash & Conquer" />
       <span>
         CLASH <i>&</i>
         <br />
@@ -143,8 +143,12 @@ export function Spinner({
 }) {
   return (
     <div className="loading-screen" role="status">
-      <Compass className="loading-mark" size={36} />
+      <div className="loading-mark" aria-hidden>
+        <Compass size={34} />
+      </div>
+      <strong aria-hidden>Clash <i>&</i> Conquer</strong>
       <p>{label}</p>
+      <span className="loading-bar" aria-hidden />
     </div>
   );
 }

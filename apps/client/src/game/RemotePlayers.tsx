@@ -18,7 +18,9 @@ function RemotePlayer({
 }) {
   const group = useRef<Group>(null),
     point = useRef(new Vector3()),
-    sleeping = useRef(false);
+    sleeping = useRef(false),
+    prevHp = useRef(player.hp),
+    hitUntil = useRef(0);
   const [animation, setAnimation] = useState<MotionAnimation>("Idle");
   const { camera, size } = useThree();
   useFrame((_, delta) => {
@@ -59,8 +61,15 @@ function RemotePlayer({
       const turn = facing - group.current.rotation.y;
       group.current.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-delta * 12));
     }
+    if (b.hp < prevHp.current && b.hp > 0) hitUntil.current = performance.now() + 340;
+    prevHp.current = b.hp;
+    const isHit = performance.now() < hitUntil.current;
     const speed = Math.hypot(b.x - a.x, b.z - a.z);
-    const resolvedAnim = b.animation === "Idle" && speed > 0.05 ? "Walk" : b.animation;
+    const resolvedAnim = b.hp <= 0 ? "KO" : isHit ? "Hit" : b.animation === "Idle" && speed > 0.05 ? "Walk" : b.animation;
+    if (b.hp <= 0 && !bed) {
+      group.current.rotation.x = MathUtils.lerp(group.current.rotation.x, -Math.PI / 2, 1 - Math.exp(-delta * 9));
+      group.current.position.y = y - 0.72;
+    }
     if (animation !== resolvedAnim) setAnimation(resolvedAnim);
     const label = labels.get(player.id);
     if (label) {

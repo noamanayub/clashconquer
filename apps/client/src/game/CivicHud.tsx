@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Skull } from "lucide-react";
+import { Skull, Star } from "lucide-react";
 import {
   CIVIC_HOLD_MS, CIVIC_RANGE,
   ITEM_DEFINITIONS, instrumentAbility,
@@ -225,7 +225,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
         {civic.stars > 0 && (
           <Skull size={15} color="#ff3b30" style={{ marginRight: 4, verticalAlign: "text-bottom" }} />
         )}
-        {Array.from({ length: 5 }, (_, i) => <span key={i} className={i < civic.stars ? "active" : ""}>★</span>)}
+        {Array.from({ length: 5 }, (_, i) => <Star key={i} size={17} className={i < civic.stars ? "active" : ""} aria-hidden />)}
       </span>
       <strong>
         {civic.outlawWard ? "Blackglass Ward · Lawless" : civic.zone === "jail"

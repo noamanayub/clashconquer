@@ -1,6 +1,27 @@
 {
   "name": "clash-and-conquer",
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Open-source multiplayer 3D fantasy RPG and combat world built with React Three Fiber, Three.js, Rapier, Fastify, Colyseus, and PostgreSQL.",
+  "license": "MIT",
+  "author": "Noaman Ayub",
+  "homepage": "https://github.com/noamanayub/clashconquer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noamanayub/clashconquer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/noamanayub/clashconquer/issues"
+  },
+  "keywords": [
+    "threejs",
+    "react-three-fiber",
+    "colyseus",
+    "rapier",
+    "fastify",
+    "prisma",
+    "multiplayer",
+    "3d-game"
+  ],
   "private": true,
   "type": "module",
   "workspaces": [

@@ -1,4 +1,5 @@
 // Procedural surface detail for the hero: tileable fabric / skin albedo + normal maps and hair strand maps.
+import { noiseTexture } from "./wind";
 import { CanvasTexture, ClampToEdgeWrapping, NoColorSpace, RepeatWrapping, SRGBColorSpace } from "three";
 
 export const hash = (n: number) => {
@@ -133,76 +134,90 @@ export const tex = (k: Surface) => cached(k, () => albedo(getField(k), LOOK[k][0
 export const nrm = (k: Surface) => cached(k + ":n", () => normals(getField(k), LOOK[k][2]));
 export const sharedTexture = cached;
 
+// How worn each point of the cape is, the same for every colour: [brightness, dust] pairs. Read from the
+// shared baked noise, because evaluating noise per texel froze the game for most of a second.
+let CAPE_WEAR: Float32Array | null = null;
+function capeWear(W: number, H: number) {
+  if (CAPE_WEAR) return CAPE_WEAR;
+  const { data: bytes, width: n } = noiseTexture().image, data = bytes as Uint8Array,
+    noise = (x: number, y: number) => {
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0,
+        at = (a: number, b: number) => data[(wrap(b, n) * n + wrap(a, n)) * 4]! / 255;
+      return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    };
+  CAPE_WEAR = new Float32Array(W * H * 2);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const v = y / H, i = (y * W + x) * 2,
+        weave = wave(x + y, 4) * 0.1 + 0.07 * hash(x * 3.7) + 0.05 * hash(y * 5.3 + 90),
+        nap = 0.16 * noise(x * 4, y * 4) + 0.1 * noise(x * 2, y * 0.25 + 60),
+        stain = Math.max(0, noise(x * 1.1 + 90, y * 1.1) - 0.5) * (0.1 + 0.5 * v),
+        fold = 0.13 * noise(x * 1.6 + 30, y * 0.14);
+      CAPE_WEAR[i] = (0.58 + weave + nap + fold) * (1 - stain) * (1.05 - 0.17 * v);
+      CAPE_WEAR[i + 1] = Math.max(0, v - 0.72) * (0.5 + noise(x * 2 + 11, y * 2 + 140)) * 0.75;
+    }
+  return CAPE_WEAR;
+}
+
 /**
  * Cape cloth in the wearer's colour: woven and weathered, bordered with gold braid and frayed along
  * the hem (cut out with alphaTest). u runs across the cloth, v from the hem (0) up to the shoulders (1).
  */
 export function capeTexture(hex: string) {
-  const W = 128, H = 256, GOLD = "#d4ab58";
-  return cached(`cape:${hex}`, () =>
-    canvasTexture(
+  const W = 256, H = 512, GOLD = "#c89a48";
+  return cached(`cape:${hex}`, () => {
+    const t = canvasTexture(
       W,
       H,
       (g) => {
         g.fillStyle = hex;
         g.fillRect(0, 0, W, H);
-        // weave, soft fold shadows running down the cloth, and dirt gathering toward the hem
-        const img = g.getImageData(0, 0, W, H);
-        for (let y = 0; y < H; y++)
-          for (let x = 0; x < W; x++) {
-            const i = (y * W + x) * 4,
-              k = (0.86 + 0.09 * Math.max(wave(x, 3), wave(y, 3)) + 0.13 * fbm(x / 10, y / 10, 32, 3)) * (0.87 + 0.13 * tnoise2(x / 9, y / 80, 16, 4, 9)) * (1 - 0.25 * (y / H) ** 3);
-            for (let c = 0; c < 3; c++) img.data[i + c] = Math.min(255, img.data[i + c] * k);
-          }
-        g.putImageData(img, 0, 0);
         // braid: a broad band inside a fine line, round the sides and along the hem
         const frame = (inset: number, width: number) => {
           g.lineWidth = width;
           g.beginPath();
           g.moveTo(inset, 0);
-          g.lineTo(inset, H - inset - 17);
-          g.lineTo(W - inset, H - inset - 17);
+          g.lineTo(inset, H - inset - 26);
+          g.lineTo(W - inset, H - inset - 26);
           g.lineTo(W - inset, 0);
           g.stroke();
         };
-        g.strokeStyle = GOLD;
+        g.strokeStyle = g.fillStyle = GOLD;
         g.lineJoin = "miter";
-        frame(6.5, 3);
-        frame(11.5, 1.2);
+        frame(12, 5.5);
+        frame(21, 2);
         // a chain of lozenges above the hem braid
-        g.fillStyle = GOLD;
         g.beginPath();
-        for (let x = 20; x < W - 15; x += 11) {
-          g.moveTo(x, H - 39);
-          g.lineTo(x + 3.5, H - 34);
-          g.lineTo(x, H - 29);
-          g.lineTo(x - 3.5, H - 34);
+        for (let x = 39; x < W - 30; x += 22.25) {
+          g.moveTo(x, H - 72);
+          g.lineTo(x + 6, H - 63);
+          g.lineTo(x, H - 54);
+          g.lineTo(x - 6, H - 63);
           g.closePath();
         }
         g.fill();
-        // wear: dark flecks over cloth and braid alike
-        g.globalCompositeOperation = "source-atop";
-        for (let i = 0; i < 140; i++) {
-          g.fillStyle = `rgba(40,22,10,${0.1 + 0.22 * hash(i * 3.1)})`;
-          g.fillRect(hash(i) * W, hash(i * 7.7 + 1) * H, 1 + hash(i * 1.3) * 4.5, 1 + hash(i * 5.9) * 1.5);
+        // over cloth and braid alike: threads of a twill weave, each dyed a little differently, felted
+        // patches, sun-bleached shoulders, and soft stains and dust gathering toward the hem
+        const img = g.getImageData(0, 0, W, H), wear = capeWear(W, H);
+        for (let p = 0; p < W * H; p++) {
+          const k = wear[p * 2]!, dust = wear[p * 2 + 1]!;
+          for (let c = 0; c < 3; c++) img.data[p * 4 + c] = img.data[p * 4 + c]! * k * (1 - dust) + [92, 74, 54][c]! * dust;
         }
-        // frayed hem
+        g.putImageData(img, 0, 0);
+        // the hem has worn through to loose threads, with a few short tears
         g.globalCompositeOperation = "destination-out";
-        g.fillStyle = "#000";
-        g.beginPath();
-        for (let i = 0; i < 24; i++) {
-          const x = (i + hash(i * 2.3) * 0.8) * (W / 23), tear = hash(i * 9.1) > 0.82, rise = tear ? 22 + hash(i * 4.7) * 24 : 4 + hash(i * 4.7) * 12, half = tear ? 2.5 + hash(i) * 2 : 2.5 + hash(i * 6.3) * 4.5;
-          g.moveTo(x - half, H);
-          g.lineTo(x + (hash(i * 8.9) - 0.5) * half, H - rise);
-          g.lineTo(x + half, H);
-          g.closePath();
+        g.lineCap = "butt";
+        for (let x = 0; x < W; x += 2) {
+          const tear = Math.max(0, tnoise2(x / 9, 0, 29, 1, 41) - 0.72) * 90, rise = 3 + 9 * tnoise2(x / 20, 0, 13, 1, 43) + 9 * hash(x * 2.9) + tear;
+          g.fillRect(x, H - rise, 2, rise);
         }
-        g.fill();
         g.globalCompositeOperation = "source-over";
       },
       false,
-    ),
-  );
+    );
+    t.anisotropy = 8;
+    return t;
+  });
 }
 
 /**

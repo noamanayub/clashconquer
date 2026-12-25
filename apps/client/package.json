@@ -1,6 +1,6 @@
 {
   "name": "@clash/client",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "preview": "node ../../node_modules/vite/bin/vite.js preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@clash/shared": "0.1.0",
+    "@clash/shared": "1.0.0",
     "@colyseus/sdk": "0.18.10",
     "@react-three/fiber": "9.8.2",
     "@react-three/rapier": "2.2.0",

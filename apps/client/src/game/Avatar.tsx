@@ -34,13 +34,15 @@ import {
   type Appearance,
   type PublicEquippedItems,
 } from "@clash/shared";
+import { SwordRibbon } from "./Vfx";
 import { ATTACK_TIME, BOXING_STANCE_TIMEOUT_MS, REACH_TIME, combat, reach, type PunchKind } from "./doors";
 import { seated } from "./seats";
 import { SCALE, gait, gaitPhaseDistance } from "./gait";
 import { HIP_X, SHOULDER_X, body, type BodyMat } from "./avatar-body";
-import { Cloth } from "./avatar-cloth";
+import { Cloth, type ClothSurface } from "./avatar-cloth";
+import { simplified } from "./avatar-lod";
 import { PI, mix, type V3 } from "./avatar-geo";
-import { armorParts, bagParts, flaskParts, gearMats, helmetParts, isSword, packProxies, shieldLooks, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
+import { armorParts, bagParts, flaskParts, gearMats, helmetParts, isSword, shieldLooks, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
 import { EYE, eyeTexture, faceTexture, headParts, skeletonFaceTexture } from "./avatar-head";
 import { SHEATH, SWORD_GRIP, hands, shoes, sword } from "./avatar-parts";
 import { canvasTexture, capeTexture, nrm, sharedTexture, strandTexture, tex } from "./avatar-textures";
@@ -121,6 +123,25 @@ function applyHairSheen(mat: MeshStandardMaterial, hairHex: string) {
   return mat;
 }
 
+/** wool: loose fibres catch the light where the cloth turns away, and hold it a little in the folds */
+function applyWoolNap(mat: MeshStandardMaterial, hex: string) {
+  const fuzz = new Color(hex).lerp(new Color("#ffe9d2"), 0.3);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFuzz = { value: fuzz };
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform vec3 uFuzz;")
+      .replace(
+        "#include <opaque_fragment>",
+        `// scaled by the light already falling on the cloth, so it never glows at night
+        float nap = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.2);
+        outgoingLight += uFuzz * nap * 0.55 * dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.6));
+        #include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => "avatar-wool-nap-v1";
+  return mat;
+}
+
 // ---- materials (cached per look) ----
 const IRIS: Record<Appearance["skin"], string> = { sunlit: "#6a4526", umber: "#4a2f1c", porcelain: "#4f7fa8" };
 type MatKey =
@@ -180,7 +201,7 @@ export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
     }),
     nap = sharedTexture("wool:cloth-normal", () => {
       const t = nrm("wool").clone();
-      t.repeat.set(5, 9);
+      t.repeat.set(6, 13);
       t.needsUpdate = true;
       return t;
     });
@@ -198,7 +219,7 @@ export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
     scalp: hair(false),
     hairCard: hair(true),
     jerkin: std(outfit?.jerkin ?? "#5c3e28", "leather", 0.58),
-    mantle: std(capeHex, "wool", 0.92),
+    mantle: applyWoolNap(std(capeHex, "wool", 0.92), capeHex),
     shirt: std(outfit?.shirt ?? "#d4c7ac", "linen", 0.88),
     trousers: std(outfit?.trousers ?? "#3c404a", "twill", 0.88),
     metal: std(outfit?.metal ?? "#c49a52", "metal", 0.28, { metalness: 0.94 }),
@@ -210,7 +231,7 @@ export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
     brass: std(outfit?.metal ?? "#be924b", "metal", 0.28, { metalness: 0.93 }),
     grip: std("#3b2a1f", "wrap", 0.72),
     scabbard: std("#35261e", "leather", 0.55),
-    cape: new MeshStandardMaterial({ map: capeTexture(capeHex), normalMap: nap, alphaTest: 0.5, side: DoubleSide, roughness: 0.9 }),
+    cape: applyWoolNap(new MeshStandardMaterial({ map: capeTexture(capeHex), normalMap: nap, normalScale: new Vector2(1.2, 1.2), alphaTest: 0.5, side: DoubleSide, roughness: 0.94 }), capeHex),
   };
   matCache.set(key, m);
   return m;
@@ -297,6 +318,7 @@ function buildRig(mats: Mats, includeNpcGear = false) {
   ]);
   for (const [m, geo] of Object.entries(body())) {
     const mesh = new SkinnedMesh(geo, mats[m as BodyMat]);
+    mesh.name = m;
     mesh.castShadow = mesh.receiveShadow = true;
     root.add(mesh);
     mesh.bind(skeleton);
@@ -346,8 +368,8 @@ function buildRig(mats: Mats, includeNpcGear = false) {
   // shields are strapped to the outside of the left forearm, facing out; spares hang on the back
   const shields: Record<string, Object3D> = {}, backShields: Record<string, Object3D> = {};
   for (const [id, look] of Object.entries(shieldLooks())) {
-    shields[id] = piece(aL.hand, look, [-0.05, 0.08, 0], -PI / 2);
-    backShields[id] = piece(chest, look, [0, 0.24, -0.25], PI);
+    shields[id] = piece(aL.hand, look, [-0.07, 0.08, 0], -PI / 2);
+    backShields[id] = piece(chest, look, [0, 0.24, -0.178], PI);
   }
   // the flask is held by its neck: the neck runs through the fist and out past the thumb
   const FL = flaskParts(), tonic = tonicMaterial(),
@@ -383,33 +405,39 @@ function buildRig(mats: Mats, includeNpcGear = false) {
     }
   }
 
-  const proxy = (parent: Object3D, pos: V3, r: number) => ({ o: grp(parent, pos), r });
-  // the cape drapes over whatever is carried on the back; these only push while something is there
-  const pack = packProxies().map(([pos, r]) => ({ ...proxy(chest, pos, 0), base: r }));
-  const colliders = [
-    proxy(chest, [-0.075, 0.33, -0.005], 0.125), proxy(chest, [0.075, 0.33, -0.005], 0.125),
-    proxy(chest, [-0.06, 0.14, 0], 0.118), proxy(chest, [0.06, 0.14, 0], 0.118), proxy(hips, [0, -0.02, 0], 0.147),
-    proxy(lL.thigh, [0, -0.14, 0], 0.11), proxy(lR.thigh, [0, -0.14, 0], 0.11),
-    proxy(lL.thigh, [0, -0.3, 0], 0.095), proxy(lR.thigh, [0, -0.3, 0], 0.095),
-    proxy(lL.knee, [0, -0.08, 0], 0.085), proxy(lR.knee, [0, -0.08, 0], 0.085),
-    proxy(lL.knee, [0, -0.26, 0], 0.08), proxy(lR.knee, [0, -0.26, 0], 0.08),
-    proxy(aL.shoulder, [0, -0.08, 0], 0.085), proxy(aR.shoulder, [0, -0.08, 0], 0.085),
-    proxy(aL.shoulder, [0, -0.22, 0], 0.06), proxy(aR.shoulder, [0, -0.22, 0], 0.06),
-    proxy(aL.elbow, [0, -0.12, 0], 0.05), proxy(aR.elbow, [0, -0.12, 0], 0.05),
-    proxy(aL.hand, [0, -0.05, 0], 0.045), proxy(aR.hand, [0, -0.05, 0], 0.045),
-    ...[0.1, 0.25, 0.4, 0.55, 0.68].map((y) => proxy(scabbard, [0, y, 0], 0.024)),
-    ...pack,
-  ];
+  root.traverse((o) => {
+    if (!(o instanceof Mesh)) return;
+    o.geometry = simplified(o.geometry, includeNpcGear);
+    // buckles, fingers and trims are lost inside the body's own shadow
+    if (!(o instanceof SkinnedMesh) && o.castShadow) {
+      if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+      o.castShadow = o.geometry.boundingSphere!.radius > 0.12;
+    }
+  });
 
-  // Simulated cloth: the cape hangs from under the cowl, a tabard from under the belt
-  const cape = new Cloth(9, 13, (j) => 0.27 + j * 0.022, 0.9, S, mats.cape),
+  const proxy = (parent: Object3D, pos: V3, r: number, to?: V3) => ({ o: grp(parent, pos), end: to && grp(parent, to), r });
+  const colliders = [
+    proxy(chest, [-0.075, 0.33, -0.005], 0.125, [0.075, 0.33, -0.005]),
+    proxy(chest, [-0.06, 0.14, 0], 0.118, [0.06, 0.14, 0]), proxy(hips, [0, -0.02, 0], 0.147),
+    ...[lL, lR].flatMap((l) => [proxy(l.thigh, [0, -0.1, 0], 0.11, [0, -0.2, 0]), proxy(l.thigh, [0, -0.2, 0], 0.1, [0, -0.43, 0]), proxy(l.knee, [0, 0, 0], 0.085, [0, -0.32, 0])]),
+    ...[aL, aR].flatMap((a) => [proxy(a.shoulder, [0, -0.08, 0], 0.085), proxy(a.shoulder, [0, -0.08, 0], 0.065, [0, -0.29, 0]), proxy(a.elbow, [0, 0, 0], 0.055, [0, -0.3, 0])]),
+  ];
+  const sheathProxy = proxy(scabbard, [0, 0.07, 0], 0.03, [0, 0.71, 0]);
+  colliders.push(sheathProxy);
+
+  // Simulated cloth: the cape hangs from under the cowl, a tabard from under the belt. The cape is
+  // cut wider than the line it hangs from, so it falls in folds instead of a flat sheet.
+  const cape = new Cloth(13, 13, (j) => 0.34 + j * 0.013, 0.9, S, mats.cape),
     tabard = new Cloth(5, 9, (j) => 0.15 + j * 0.003, 0.34, S, mats.cape);
 
-  // anchors in chest space: the cape follows the curve of the upper back
-  const capeA = Array.from({ length: 9 }, (_, i) => {
-      const a = (i / 8 - 0.5) * 1.6;
-      return new Vector3(Math.sin(a) * 0.172, 0.41, 0.01 - Math.cos(a) * 0.138);
+  // anchors in chest space: the cape follows the curve of the upper back, gathered into pleats, and
+  // passes over the scabbard rather than through it
+  const capeAnchors = (sheathed: boolean) => Array.from({ length: 13 }, (_, i) => {
+      const a = (i / 12 - 0.5) * 1.6, x = Math.sin(a) * 0.172,
+        over = sheathed ? 0.052 * Math.exp(-(((x - 0.098) / 0.045) ** 2)) : 0;
+      return new Vector3(x, 0.41, 0.004 - Math.cos(a) * 0.138 + 0.012 * Math.cos((i * PI) / 2) - over);
     }),
+    capeOverSheath = capeAnchors(true), capeOverBack = capeAnchors(false),
     tabardA = Array.from({ length: 5 }, (_, i) => new Vector3((i / 4 - 0.5) * 0.15, 0.04, 0.119));
 
   // corners of the shoes (either foot), used to keep the lowest one on the ground
@@ -423,7 +451,8 @@ function buildRig(mats: Mats, includeNpcGear = false) {
   }
 
   const contact = { inverse: new Matrix4(), transform: new Matrix4(), point: new Vector3() },
-    backPlane = { point: new Vector3(), normal: new Vector3() };
+    backPlane = { point: new Vector3(), normal: new Vector3(), up: new Vector3(), cover: null as ClothSurface["cover"] },
+    frontPlane = { point: new Vector3(), normal: new Vector3() };
 
   const shadowMap = sharedTexture("contactShadow", () =>
     canvasTexture(64, 64, (g) => {
@@ -442,11 +471,11 @@ function buildRig(mats: Mats, includeNpcGear = false) {
     return mesh;
   });
 
-  const gear = { swordR, swordL, shields, backShields, flask, cork, tonic, helmets, armor, greaves, bag, pack };
+  const gear = { swordR, swordL, shields, backShields, flask, cork, tonic, helmets, armor, greaves, bag };
   return {
     root, pivot, hips, chest, head, hair, scalpMesh, eyes, lids, blade, bladeMeshes,
-    wield, scabbard, gear, npc, aL, aR, lL, lR, colliders, cape, tabard, capeA, tabardA,
-    soleCorners, contact, backPlane, footShadows,
+    wield, scabbard, gear, npc, aL, aR, lL, lR, colliders, cape, tabard, capeOverSheath, capeOverBack, tabardA,
+    sheathProxy, soleCorners, contact, backPlane, frontPlane, footShadows,
   };
 }
 
@@ -657,7 +686,11 @@ const Avatar = memo(function Avatar({
     st = useRef({
       cur: zero(),
       time: Math.random() * 10,
-      phase: 0,
+      phase: hasNpcGear ? Math.random() * 2 * PI : 0,
+      // how this person carries themselves, so a street of residents does not march in step
+      style: hasNpcGear
+        ? { swing: 0.75 + Math.random() * 0.45, hips: 0.75 + Math.random() * 0.6, stoop: (Math.random() - 0.4) * 0.09 }
+        : { swing: 1, hips: 1, stoop: 0 },
       lastY: NaN,
       vy: 0,
       lastPos: new Vector3(),
@@ -732,7 +765,6 @@ const Avatar = memo(function Avatar({
         rig.hair.visible = true;
         rig.scalpMesh.visible = true;
       }
-      if (r.showScabbard === false) rig.scabbard.visible = false;
       if (r.showCape === false) rig.cape.mesh.visible = false;
       if (r.showTabard === false) rig.tabard.mesh.visible = false;
     } else if (rig.npc) {
@@ -774,9 +806,14 @@ const Avatar = memo(function Avatar({
     for (const [id, list] of Object.entries(g.greaves)) list.forEach((o) => (o.visible = e?.pants === id));
     const bag = !!back && ITEM_DEFINITIONS[back].category === "bag";
     g.bag.visible = bag;
-    g.bag.scale.setScalar(back === "leather_satchel" ? 0.8 : back === "royal_pack" || back === "infinite_bag" ? 1.12 : 1);
+    const size = back === "leather_satchel" ? 0.8 : back === "royal_pack" || back === "infinite_bag" ? 1.12 : 1;
+    g.bag.scale.setScalar(size);
+    g.bag.position.z = -0.157 - 0.071 * size; // its straps rest on the cape, whatever its size
+    // a pack or shield takes the scabbard's place on the back and holds the cape flat beneath it
     const carried = bag || isShield(back);
-    g.pack.forEach((p) => (p.r = carried ? p.base * g.bag.scale.x : 0));
+    rig.scabbard.visible = r?.showScabbard !== false && !carried;
+    rig.sheathProxy.r = rig.scabbard.visible ? 0.03 : 0;
+    rig.backPlane.cover = bag ? { bottom: 0.2 - 0.16 * size, half: 0.145 * size, gap: 0.008 } : carried ? { bottom: 0.02, half: 0.17, gap: 0.008 } : null;
   }, [rig, equipment, roleGear]);
 
   const mainGear = equipment?.weapon, offhandGear = equipment?.offhand, backGear = equipment?.back;
@@ -800,8 +837,8 @@ const Avatar = memo(function Avatar({
     q: new Quaternion(),
     invQ: new Quaternion(),
     poseScratch: zero(),
-    spheres: [] as { p: Vector3; r: number }[],
-    capeWorld: Array.from({ length: 9 }, () => new Vector3()),
+    colliders: [] as { p: Vector3; q?: Vector3; r: number }[],
+    capeWorld: Array.from({ length: 13 }, () => new Vector3()),
     tabardWorld: Array.from({ length: 5 }, () => new Vector3()),
   });
 
@@ -1006,22 +1043,25 @@ const Avatar = memo(function Avatar({
       const over = Math.cos(p - g.stance * PI);
       // Vigorous athletic arm pump: tighter bent elbows and bigger forward/back drive during sprint
       const ac = Math.cos(p - 0.3), fwdL = Math.max(0, -ac), fwdR = Math.max(0, ac);
-      const swing = 0.38 + 0.32 * run + 0.36 * sp, back = 0.85 + 0.25 * run + 0.22 * sp, ahead = 1 - 0.12 * run + 0.18 * sp;
+      // the forearm is dragged along by the upper arm, so the elbow folds a moment after the swing
+      const drag = Math.cos(p - 0.3 - 0.55 + 0.2 * run), foldL = Math.max(0, -drag), foldR = Math.max(0, drag);
+      const swing = (0.38 + 0.32 * run + 0.36 * sp) * s.style.swing, back = 0.85 + 0.25 * run + 0.22 * sp, ahead = 1 - 0.12 * run + 0.18 * sp;
 
       if (hasShieldL) {
-        t.sLx = -0.36 - ac * (0.06 + 0.12 * sp) - 0.18 * sp;
-        t.sLz = -0.18 - 0.08 * sp;
-        t.eL = -0.82 - 0.35 * sp + ac * 0.08;
+        // the shield's weight damps the swing but does not stop it
+        t.sLx = -0.26 + ac * swing * 0.36 - 0.18 * sp;
+        t.sLz = -0.2 - 0.08 * sp;
+        t.eL = -0.78 - 0.14 * foldL - 0.15 * run - 0.3 * sp;
       } else if (hasSwordL) {
         // Sweep left blade sleekly back while sprinting
-        t.sLx = -0.32 + sp * 0.65 - ac * 0.08;
-        t.sLz = -0.14 - 0.16 * sp;
-        t.eL = -0.6 + sp * 0.25 + ac * 0.06;
+        t.sLx = -0.16 - 0.08 * run + sp * 0.62 + ac * swing * 0.55 * (1 - 0.5 * sp);
+        t.sLz = -0.17 - 0.16 * sp;
+        t.eL = -0.42 - 0.2 * foldL - 0.22 * run + sp * 0.36;
       } else {
         t.sLx = ac * swing * (ac > 0 ? back : ahead) - 0.03 - 0.04 * run - 0.14 * sp;
         t.sLz = -(0.075 + 0.03 * run + 0.05 * sp) + fwdL * (0.07 * run + 0.09 * sp);
         const bend = (fwd: number, b: number) => -(0.2 + 0.45 * fwd + run * (1.05 + 0.3 * fwd - 0.25 * b) + sp * (0.38 + 0.24 * fwd));
-        t.eL = bend(fwdL, fwdR);
+        t.eL = bend(foldL, foldR);
       }
 
       if (roleGear?.tool) {
@@ -1030,14 +1070,14 @@ const Avatar = memo(function Avatar({
         t.eR = -0.85 + ac * 0.08;
       } else if (hasSwordR) {
         // Heroic action-RPG sprint: sweep sword smoothly back & low while leaning forward
-        t.sRx = -0.32 + sp * 0.72 + ac * (0.08 + 0.06 * sp);
-        t.sRz = 0.14 + 0.18 * sp;
-        t.eR = -0.65 + sp * 0.28 + ac * 0.06;
+        t.sRx = -0.16 - 0.08 * run + sp * 0.62 - ac * swing * 0.55 * (1 - 0.5 * sp);
+        t.sRz = 0.17 + 0.18 * sp;
+        t.eR = -0.42 - 0.2 * foldR - 0.22 * run + sp * 0.36;
       } else {
         t.sRx = -ac * swing * (ac < 0 ? back : ahead) - 0.03 - 0.04 * run - 0.14 * sp;
         t.sRz = 0.075 + 0.03 * run + 0.05 * sp - fwdR * (0.07 * run + 0.09 * sp);
         const bend = (fwd: number, b: number) => -(0.2 + 0.45 * fwd + run * (1.05 + 0.3 * fwd - 0.25 * b) + sp * (0.38 + 0.24 * fwd));
-        t.eR = bend(fwdR, fwdL);
+        t.eR = bend(foldR, foldL);
       }
 
       // Dynamic counter-rotation between pelvis and shoulders, amplified when sprinting
@@ -1045,13 +1085,15 @@ const Avatar = memo(function Avatar({
       t.hipY = Math.cos(p) * pelvis;
       t.chY = -Math.cos(p) * (pelvis + shoulders);
       t.hdY = -(t.hipY + t.chY);
-      t.hipZ = -over * (0.06 - 0.035 * run);
+      t.hipZ = -over * (0.075 - 0.045 * run) * s.style.hips;
       t.chZ = -t.hipZ * 0.75;
-      t.sway = -over * (0.026 - 0.016 * run);
+      t.sway = -over * (0.028 - 0.018 * run) * s.style.hips;
       // Pronounced, realistic athletic forward lean (~23 deg total) during sprinting, with head staying locked forward!
       t.lean = 0.04 + 0.14 * run + 0.24 * sp + Math.max(-0.08, Math.min(0.12, s.accel * 0.014));
       t.chX = t.lean + (0.014 + 0.024 * run + 0.022 * sp) * Math.cos(2 * p - 0.6);
       t.hdX = -t.lean * 0.88 - (0.01 + 0.016 * run) * Math.cos(2 * p - 0.6);
+      t.chX += s.style.stoop;
+      t.hdX -= s.style.stoop * 0.7;
       // Boxing footwork while moving: bladed upper body & tucked chin (fists are placed accurately by 2-bone IK below!)
       if (bx > 0.005) {
         t.chY = mix(t.chY, t.chY * 0.4 + 0.28, bx);
@@ -1110,11 +1152,30 @@ const Avatar = memo(function Avatar({
         t.tL = -0.24 - 0.16 * u; t.kL = 0.34 + 0.22 * u; t.tR = 0.2 + 0.14 * u; t.kR = 0.22;
         t.bob = -0.06 * u;
       } else {
-        // straight right, the left fist guarding the chin, the rear hip driving the turn
-        t.sRx = -1.65; t.eR = -0.15; t.sLx = -0.95; t.eL = -1.45;
-        t.chY = -0.36; t.hipY = -0.12; t.chX = 0.14; t.hdY = 0.3;
-        t.tL = -0.28; t.kL = 0.38; t.tR = 0.22; t.kR = 0.25; t.fR = 0.25;
-        t.bob = -0.04;
+        // Fluid 2-hit boxing combination (Lead Left Jab -> Rear Right Cross) with hip/shoulder torque & guard tuck
+        const p = (s.animT % 0.62) / 0.62;
+        const isLeft = p < 0.5;
+        const localP = isLeft ? p * 2 : (p - 0.5) * 2;
+        const snap = localP < 0.25 ? sm(localP / 0.25) : 1 - sm((localP - 0.25) / 0.75);
+        if (isLeft) {
+          t.sLx = mix(-1.02, -1.64, snap);
+          t.eL = mix(-1.52, -0.14, snap);
+          t.sRx = -1.06; t.eR = -1.56;
+          t.chY = 0.34 * snap;
+          t.hipY = 0.14 * snap;
+          t.hdY = -0.38 * snap;
+        } else {
+          t.sRx = mix(-1.06, -1.70, snap);
+          t.eR = mix(-1.56, -0.12, snap);
+          t.sLx = -1.02; t.eL = -1.54;
+          t.chY = -0.42 * snap;
+          t.hipY = -0.18 * snap;
+          t.hdY = 0.44 * snap;
+        }
+        t.chX = 0.12 + 0.08 * snap;
+        t.tL = -0.26 - 0.08 * snap; t.kL = 0.36 + 0.10 * snap;
+        t.tR = 0.20 + 0.08 * snap; t.kR = 0.24; t.fR = 0.22 * snap;
+        t.bob = -0.04 - 0.03 * snap;
       }
     } else if (a === "Kick") {
       t.tR = -1.48; t.kR = 0.22; t.fR = 0.35; t.tL = 0.14; t.kL = 0.24;
@@ -1132,15 +1193,25 @@ const Avatar = memo(function Avatar({
         t.bob = -0.07;
       }
     } else if (a === "Hit") {
-      t.chX = -0.34; t.hdX = -0.38;
-      t.sLx = -0.6; t.sRx = -0.6; t.sLz = -0.45; t.sRz = 0.45; t.eL = -0.5; t.eR = -0.5;
-      t.tL = -0.25; t.kL = 0.45; t.tR = -0.15; t.kR = 0.35;
-      t.bob = -0.05;
+      // Snappy impact recoil: rapid whip-back on strike, knee absorb, and stagger recovery
+      const p = Math.min(1, s.animT / 0.34);
+      const snap = p < 0.28 ? sm(p / 0.28) : 1 - sm((p - 0.28) / 0.72);
+      t.chX = -0.44 * snap; t.chY = 0.26 * snap; t.hdX = -0.48 * snap; t.hipY = -0.1 * snap;
+      t.sLx = -0.78 * snap; t.sRx = -0.78 * snap; t.sLz = -0.58 * snap; t.sRz = 0.58 * snap;
+      t.eL = -0.85 * snap; t.eR = -0.85 * snap;
+      t.tL = -0.28 * snap; t.kL = 0.52 * snap; t.tR = -0.18 * snap; t.kR = 0.38 * snap;
+      t.bob = -0.07 * snap;
     } else if (a === "KO") {
-      t.sRx = -2.85; t.sRz = 0.2; t.eR = -0.2;
-      t.sLx = -0.4; t.sLz = -0.25; t.eL = -0.6;
-      t.chX = -0.08; t.hdX = -0.12;
-      t.bob = breathe * 0.004;
+      // Realistic death/KO collapse: knees buckle, torso & head slump, arms splay limply
+      const collapse = sm(Math.min(1, s.animT / 0.48));
+      t.tL = -0.58 * collapse; t.kL = 1.08 * collapse;
+      t.tR = -0.44 * collapse; t.kR = 0.90 * collapse;
+      t.sLx = -0.55 * collapse; t.sRx = -0.48 * collapse;
+      t.sLz = -0.78 * collapse; t.sRz = 0.76 * collapse;
+      t.eL = -0.45 * collapse; t.eR = -0.42 * collapse;
+      t.chX = -0.18 * collapse; t.chZ = 0.14 * collapse;
+      t.hdX = 0.30 * collapse; t.hdZ = -0.12 * collapse;
+      t.bob = -0.22 * collapse;
     }
 
     const kBlend = 1 - Math.exp(-dt * (a === "Dodge" ? 30 : 14)),
@@ -1234,6 +1305,7 @@ const Avatar = memo(function Avatar({
     if (brace > 0.001) {
       R.pivot.position.y = mix(R.pivot.position.y, 0.76, brace);
       R.pivot.position.z -= 0.055 * brace;
+      R.aL.shoulder.rotation.y = mix(R.aL.shoulder.rotation.y, 0.6, brace); // the forearm comes across the body, so the shield faces the blow
       R.chest.rotation.x = mix(R.chest.rotation.x, 0.29, brace);
       R.head.rotation.x = mix(R.head.rotation.x, -0.07, brace);
       R.lL.thigh.rotation.x = mix(R.lL.thigh.rotation.x, -0.77, brace);
@@ -1324,7 +1396,8 @@ const Avatar = memo(function Avatar({
         const arm = armsBase[i]!, side = i ? 1 : -1, swingX = arm.shoulder.rotation.x,
           vel = (swingX - s.armPrev[i]!) / Math.max(dt, 1e-3);
         s.armPrev[i] = swingX;
-        const loose = (moving ? 1 - 0.6 * r : 0.5) * (gripRBase && i ? 0 : 1);
+        // a fist round a hilt or in a shield's straps does not twist
+        const loose = (moving ? 1 - 0.6 * r : 0.5) * ((i ? gripRBase : hasShieldL) ? 0 : 1);
         s.wrist[i] += (Math.max(-0.45, Math.min(0.45, -vel * 0.07)) * loose - s.wrist[i]!) * (1 - Math.exp(-dt * 9));
         const ahead = Math.max(0, -swingX);
         arm.hand.rotation.set(s.wrist[i]! + (gripRBase && i ? 0 : 0.06), -side * (0.22 + 0.3 * ahead) * loose, 0);
@@ -1680,9 +1753,9 @@ const Avatar = memo(function Avatar({
         s.pivotVy = vy;
         const kScab = s.scab;
         kScab.v += (kick * 0.012 - 160 * kScab.x - 11 * kScab.v) * dt;
-        kScab.x = Math.max(-0.14, Math.min(0.14, kScab.x + kScab.v * dt));
+        kScab.x = Math.max(-0.05, Math.min(0.05, kScab.x + kScab.v * dt));
         kScab.vz += (-c.sway * 30 - s.bank * 4 - 120 * kScab.z - 9 * kScab.vz) * dt;
-        kScab.z = Math.max(-0.1, Math.min(0.1, kScab.z + kScab.vz * dt));
+        kScab.z = Math.max(-0.06, Math.min(0.06, kScab.z + kScab.vz * dt));
         R.scabbard.quaternion.copy(SHEATHED).multiply(_swing.setFromEuler(_euler.set(kScab.x, 0, kScab.z)));
       }
     }
@@ -1695,16 +1768,21 @@ const Avatar = memo(function Avatar({
         return dst;
       };
       const speed = Math.min(1, s.vel.length() / 8);
-      R.backPlane.point.set(0, 0, -0.163).applyMatrix4(R.chest.matrixWorld);
+      const sheathed = R.scabbard.visible, capeA = sheathed ? R.capeOverSheath : R.capeOverBack;
+      R.backPlane.point.set(0, 0, sheathed ? -0.17 : -0.145).applyMatrix4(R.chest.matrixWorld);
       R.backPlane.normal.set(0, 0, -1).transformDirection(R.chest.matrixWorld);
+      R.backPlane.up.set(0, 1, 0).transformDirection(R.chest.matrixWorld);
+      R.frontPlane.point.set(0, 0, 0.11).applyMatrix4(R.hips.matrixWorld);
+      R.frontPlane.normal.set(0, 0, 1).transformDirection(R.hips.matrixWorld);
 
-      if (nearDetail) {
-        // Reuse sphere objects in-place — zero per-frame Vector3 allocations!
-        while (w.spheres.length < R.colliders.length) w.spheres.push({ p: new Vector3(), r: 0 });
+      if (isSleeping || reaching || (highDetail && camDistSq < 7 * 7)) {
+        // Reuse collider objects in-place — zero per-frame Vector3 allocations!
+        while (w.colliders.length < R.colliders.length) w.colliders.push({ p: new Vector3(), q: R.colliders[w.colliders.length]!.end && new Vector3(), r: 0 });
         for (let i = 0; i < R.colliders.length; i++) {
           const col = R.colliders[i]!;
-          const target = w.spheres[i]!;
-          col.o.getWorldPosition(target.p);
+          const target = w.colliders[i]!;
+          target.p.setFromMatrixPosition(col.o.matrixWorld);
+          if (col.end) target.q!.setFromMatrixPosition(col.end.matrixWorld);
           target.r = col.r * S * 1.02;
         }
         const airborne = a === "Jump" ? 1 : 0;
@@ -1717,8 +1795,8 @@ const Avatar = memo(function Avatar({
           R.cape.update(
             dt,
             w.inv,
-            fillAnchors(R.capeA, w.capeWorld, R.chest),
-            w.spheres,
+            fillAnchors(capeA, w.capeWorld, R.chest),
+            w.colliders,
             s.time,
             { gravity: -9.5 - airborne * 2, wind: 1.2 + speed * 2.4, drag: 0.02, damp: 0.975, airflow: w.airflow, follow: 0.8 },
             R.backPlane,
@@ -1730,22 +1808,38 @@ const Avatar = memo(function Avatar({
             dt,
             w.inv,
             fillAnchors(R.tabardA, w.tabardWorld, R.chest),
-            w.spheres,
+            w.colliders,
             s.time,
             { gravity: -9.5, wind: 0.5 + speed * 1.6, drag: 0.04, damp: 0.98, follow: 0.7 },
-            undefined,
+            R.frontPlane,
             R.hips.matrixWorld,
           );
         }
       } else {
         if (R.cape.mesh.visible) {
-          R.cape.updateSimple(w.inv, fillAnchors(R.capeA, w.capeWorld, R.chest), R.backPlane.normal, s.time, speed);
+          R.cape.updateSimple(w.inv, fillAnchors(capeA, w.capeWorld, R.chest), R.backPlane, s.time, speed);
         }
         if (R.tabard.mesh.visible) {
-          R.tabard.updateSimple(w.inv, fillAnchors(R.tabardA, w.tabardWorld, R.chest), R.backPlane.normal, s.time, speed * 0.6);
+          R.tabard.updateSimple(w.inv, fillAnchors(R.tabardA, w.tabardWorld, R.chest), R.frontPlane, s.time, speed * 0.6);
         }
       }
     }
+  });
+
+  // the hero's blade leaves an arc through the fast part of the swing
+  const ribbon = useMemo(() => reaching && !reducedMotion ? new SwordRibbon() : null, [reaching, reducedMotion]);
+  useEffect(() => {
+    const parent = outer.current;
+    if (!parent || !ribbon) return;
+    parent.add(ribbon.mesh);
+    return () => { parent.remove(ribbon.mesh); ribbon.dispose(); };
+  }, [ribbon]);
+  useFrame((_, delta) => {
+    if (!ribbon) return;
+    const at = (performance.now() - combat.attack) / 1000 / ATTACK_TIME, { swordL, swordR } = rig.gear;
+    const held = combat.attackHand === "offhand" ? swordL : swordR;
+    const blade = held.group.visible && held.meshes[0]!.visible ? held.group : combat.attackHand !== "offhand" && rig.blade.parent === rig.aR.hand ? rig.blade : null;
+    ribbon.update(delta, at > 0.12 && at < 0.8 ? blade : null);
   });
 
   return (

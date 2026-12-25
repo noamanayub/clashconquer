@@ -25,6 +25,9 @@ test("expanded lobby landmarks and buildings fit inside the playable world", () 
     landmarkBoxes(d.kind).map((b) => ({ id: d.id, ...boxOf(d.x + b.x, d.z + b.z, b.w, b.d) })),
   );
   const waterfallBoxes = WATERFALL_BOXES.map((b) => boxOf(DECOR.waterfall[0] + b[0], DECOR.waterfall[1] + b[2], b[3], b[5]));
+  for (const [i, a] of distBoxes.entries()) for (const b of distBoxes.slice(i + 1)) {
+    assert.ok(a.id === b.id || !overlaps(a, b), `district ${a.id} overlaps district ${b.id}`);
+  }
   for (const shop of WORLD_SHOPS) {
     for (const sb of shopBoxes(shop)) {
       const box = boxOf(sb.x, sb.z, sb.w, sb.d);

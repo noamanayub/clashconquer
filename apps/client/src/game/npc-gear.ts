@@ -13,6 +13,7 @@ import {
 } from "three";
 import {
   EMPTY_PUBLIC_EQUIPMENT,
+  NPC_ROSTER,
   isCastleGuardian,
   type Appearance,
   type NpcState,
@@ -316,12 +317,48 @@ function pickSkin(id: string) {
   return DIVERSE_SKINS[npcHash(id) % DIVERSE_SKINS.length]!;
 }
 
-/** Convert any NPC in Clash & Conquer into a rich role-accurate appearance profile */
-export function getNpcProfile(npc: NpcState): {
+interface NpcProfile {
   appearance: Appearance;
   equipment: PublicEquippedItems;
   roleGear: RoleGear;
-} {
+}
+
+// Townsfolk own clothes, not uniforms: [jerkin, shirt, trousers, boot, mantle]
+const WARDROBE = [
+  ["#6e2f2a", "#e8dcc2", "#3b4149", "#2e2119", "#8a4038"],
+  ["#2f5a5e", "#d9c9a3", "#4e3b2c", "#3a281c", "#437a78"],
+  ["#4a5b32", "#efe6d2", "#2f3440", "#4a3222", "#6d7c42"],
+  ["#b08a3c", "#8d4a34", "#46392f", "#2b201a", "#6b4a26"],
+  ["#3a4a78", "#e3ddd0", "#6a5844", "#33241b", "#54669a"],
+  ["#5d3a5e", "#cdbfae", "#333038", "#241c22", "#7a4f78"],
+  ["#8e8574", "#5b7280", "#55432f", "#4b3524", "#a59b86"],
+  ["#a3542a", "#f0e4c8", "#3f4c3a", "#38271b", "#c0703a"],
+  ["#3b2f28", "#a9453a", "#77684f", "#251b15", "#574438"],
+  ["#7d9087", "#f2ebdc", "#5b3d34", "#3d2a20", "#5f7a70"],
+] as const;
+/** soldiers, guards and prisoners do wear uniforms; an outlaw at large does not */
+const uniformed = ({ id, job }: NpcState) => job === "warrior" || job === "jail_guard" || (job === "criminal" && !/^(outlaw|chamber)-/.test(id));
+
+/** Convert any NPC in Clash & Conquer into a rich role-accurate appearance profile */
+export function getNpcProfile(npc: NpcState): NpcProfile {
+  const profile = roleProfile(npc);
+  if (profile.roleGear.skeleton || uniformed(npc)) return profile;
+  // counted within the trade, so two people of one trade never match; the first keeps its classic colours
+  const nth = NPC_ROSTER.filter(({ job }) => job === npc.job).findIndex(({ id }) => id === npc.id);
+  if (nth < 1) return profile;
+  const top = WARDROBE[nth % WARDROBE.length]!, legs = WARDROBE[(nth * 3 + Math.floor(nth / WARDROBE.length)) % WARDROBE.length]!;
+  profile.roleGear.outfit = { ...profile.roleGear.outfit, jerkin: top[0], shirt: top[1], trousers: legs[2], boot: legs[3], mantle: top[4] };
+  if (npc.job === "criminal") profile.roleGear = { ...profile.roleGear, apron: undefined, shackle: false };
+  if (npc.job === "merchant") {
+    profile.roleGear.showCape = nth % 2 === 0;
+    profile.roleGear.showTabard = nth % 5 === 3;
+    if (nth % 7 === 5) profile.roleGear.hat = "straw_hat";
+    profile.equipment = equip({ chest: nth % 3 ? null : "leather_tunic", pants: nth % 4 ? null : "leather_pants", back: ([null, "leather_satchel", "explorer_pack"] as const)[nth % 3] });
+  }
+  return profile;
+}
+
+function roleProfile(npc: NpcState): NpcProfile {
   const isSkeleton = isCastleGuardian(npc.id);
 
   if (isSkeleton) {

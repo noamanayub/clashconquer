@@ -17,7 +17,7 @@ function mount(item: LodItem, value: boolean) {
   item.mounted = value;
   item.setMounted(value);
 }
-export function Lod({ x, z, near, far = 360, r = 0, camera = false, proxy, children }: {
+export function Lod({ x, z, near, far = 520, r = 0, camera = false, proxy, children }: {
   x: number; z: number; near: number; far?: number; r?: number;
   camera?: boolean; proxy?: ReactNode; children: ReactNode;
 }) {
@@ -37,11 +37,12 @@ export function Lod({ x, z, near, far = 360, r = 0, camera = false, proxy, child
     <group ref={fallback} visible={false} userData={{ cameraRoot: camera, cameraObstacle: camera }}>{proxy}</group>
   </>;
 }
-export function LodTicker({ quality }: { quality: "low" | "medium" | "high" }) {
+/** `stay`: everything this near the middle of the map is built at once and kept, so a film can cut there without a wait */
+export function LodTicker({ quality, stay = 0 }: { quality: "low" | "medium" | "high"; stay?: number }) {
   const acc = useRef(1);
   useFrame(({ camera }, delta) => {
     acc.current += delta;
-    if (acc.current < 0.15) return;
+    if (acc.current < 0.1) return;
     acc.current = 0;
     camera.getWorldDirection(forward);
     const length = Math.hypot(forward.x, forward.z) || 1;
@@ -58,7 +59,8 @@ export function LodTicker({ quality }: { quality: "low" | "medium" | "high" }) {
       item.model.visible = representation === "model";
       item.proxy.visible = representation === "proxy";
       // Wider unmount hysteresis (+24m) stops looking left/right from destroying & recreating nearby buildings
-      const resident = distance < range.detail + (item.mounted ? 24 : 8) || (visible && !item.hasProxy);
+      const kept = Math.hypot(item.x, item.z) < stay, resident = kept || distance < range.detail + (item.mounted ? 24 : 8) || (visible && !item.hasProxy);
+      if (kept) mount(item, true);
       if (!resident) mount(item, false);
       if (resident && !item.mounted && distance < incomingDistance) { incoming = item; incomingDistance = distance; }
     }

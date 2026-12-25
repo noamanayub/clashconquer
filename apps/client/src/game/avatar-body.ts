@@ -307,6 +307,23 @@ function clothedArm(side: number, bone: number) {
   };
 }
 
+// ---- shalwar kameez: a plain long shirt with full sleeves and loose trousers gathered at the ankle ----
+const KAMEEZ_SLEEVE: Ring[] = [...SLEEVE.slice(0, 5), [1.22, 0.057, 0.061, 0.002], [1.13, 0.054, 0.058], [1.04, 0.052, 0.055], [0.95, 0.049, 0.052], [0.9, 0.047, 0.05], [0.893, E, E]],
+  COLLAR: Ring[] = [[1.478, E, E], [1.482, 0.088, 0.082, -0.004], [1.505, 0.078, 0.073, -0.004], [1.53, 0.073, 0.068, -0.004], [1.534, E, E]],
+  SHALWAR: Ring[] = [[0.985, E, E], [0.965, 0.07, 0.082], [0.9, 0.09, 0.108], [0.78, 0.095, 0.112, 0.003], [0.6, 0.092, 0.106, 0.004], [0.42, 0.086, 0.098], [0.26, 0.08, 0.09, -0.004], [0.15, 0.07, 0.078, -0.002], [0.1, 0.052, 0.062, 0], [0.078, 0.05, 0.06, 0.002], [0.07, E, E]];
+let KAMEEZ: Partial<Record<BodyMat, BufferGeometry>> | null = null;
+/** Replaces the armoured outfit; whatever body part is missing here is not worn at all. */
+export function kameezBody() {
+  if (KAMEEZ) return KAMEEZ;
+  const drape = (shape: LoftOpts, folds: number): LoftOpts => ({ ...shape, seg: 20, shape: (y, c, s) => folds * Math.sin(Math.atan2(s, c) * 6 + y * 5) * ramp(0.95, 0.7, y) + 0.003 * Math.sin(y * 70 + c * 3), shade: (_y, _c, _s, d) => fold(d) });
+  return (KAMEEZ = {
+    jerkin: merged([loft(JERKIN, { ...jerkin, shade: (_y, c, s, d) => fold(d) - 0.4 * bump(fromFront(c, s), 0.035) * clamp(s) }), loft(COLLAR, { ...jerkin, shape: undefined, shade: () => 1.05 })]),
+    shirt: merged(LIMBS.map(([side, arm]) => loft(KAMEEZ_SLEEVE, { ...sleeve(side, arm), shade: (_y, _c, _s, d) => fold(d) }))),
+    trousers: merged([loft(PELVIS, pelvis), ...LIMBS.map(([side, , leg]) => loft(SHALWAR, drape(trouserLeg(side, leg), 0.006)))]),
+    skin: body().skin,
+  });
+}
+
 const viewSleeves = new Map<number, ReturnType<typeof wristSleeve>>();
 function wristSleeve(side: -1 | 1) {
   const arm = clothedArm(side, side < 0 ? 3 : 6);

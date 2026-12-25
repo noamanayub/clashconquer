@@ -264,10 +264,6 @@ export function bagParts() {
   });
 }
 
-const PACK_PROXIES: [V3, number][] = [[[-0.07, 0.12, -0.235], 0.1], [[0.07, 0.12, -0.235], 0.1], [[-0.07, 0.28, -0.235], 0.1], [[0.07, 0.28, -0.235], 0.1]];
-/** spheres (in chest space) the cape drapes over when something is carried on the back */
-export const packProxies = () => PACK_PROXIES;
-
 let FLASK: { glass: BufferGeometry; tonic: BufferGeometry; cork: BufferGeometry } | null = null;
 export function flaskParts() {
   if (FLASK) return FLASK;

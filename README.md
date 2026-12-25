@@ -1,64 +1,108 @@
 # Clash & Conquer
 
-Phases 1, 2, 3, 4 and 5 (2–10-player MVP): supplied fantasy artwork, accounts, dashboard, character customization, settings and a shared third-person Greenvalley world with authoritative Colyseus movement, resource gathering, 24-slot persistent inventory, equipment loadouts, world vitals/potions, 1v1 arena duel challenges, atomic transfer, 60 Hz 2D-plane arena fighting, verified duel results/XP, private survival matches with isolated loadouts, automatic/accepted encounters, elimination, 3s-delayed spectating, verified match standings, friends and reconnect recovery.
+An open-source multiplayer 3D fantasy RPG and combat world built with React Three Fiber, Three.js, Rapier physics, Fastify, Colyseus, and PostgreSQL/Prisma. Explore Greenvalley, Blackglass Ward, and Greykeep Prison with authoritative server movement, resource gathering, 24-slot persistent inventory, 8x8 crafting, 1v1 Champions' Arena duels, private survival matches, Team Deathmatch, and adaptive NPCs powered by a Self-Organizing Map (SOM) and neural policy brain.
 
-## Run locally
+## Prerequisites
 
-Requires Node.js 22.18+ and PostgreSQL binaries. This Windows machine already has PostgreSQL 17; the scripts create a separate, password-protected cluster under `.local/postgres` on **55435**, without changing the existing PostgreSQL service.
+- **Node.js** `22.18.0` or newer
+- **PostgreSQL** binaries (PostgreSQL 17 recommended; the setup scripts manage a dedicated local cluster under `.local/postgres` on port `55435` without touching any existing system PostgreSQL service)
+- **Git**
 
-```powershell
-npm install
-npm run setup
-npm run dev
-```
+## Download and Run Locally
 
-Open **http://localhost:5173**. Create your account, choose **Your character**, save your appearance, and select **Enter the world**. The API uses **127.0.0.1:3101** and realtime uses **127.0.0.1:3102** through the same-origin `/realtime` proxy. Use `localhost` consistently: CSRF checks enforce the exact configured origin.
+1. **Clone the repository from GitHub:**
 
-`setup` generates ignored local secrets in `.env`, copies the supplied artwork, creates the original Wayfarer GLB and generates Prisma. `dev` checks the owned database, applies tracked migrations and launches client/server. Existing profiles survive restarts. No demo credentials or account are required.
+   ```powershell
+   git clone https://github.com/noamanayub/clashconquer.git
+   cd clashconquer
+   ```
 
-If PostgreSQL is installed elsewhere, set `PG_BIN` in `.env` to its existing `bin` directory. Alternatively provide your own `DATABASE_URL` and run `npm run db:migrate`. The automatic cluster manager only controls port 55435; it does not stop or change other databases. Docker is not required. Keep `.env` and `.local` private. Do not delete them to fix a startup issue: `.local` contains your local account data.
+2. **Install dependencies and run first-time setup:**
+
+   ```powershell
+   npm install
+   npm run setup
+   ```
+
+   `setup` creates local secrets in `.env`, prepares assets, and generates the Prisma client. If PostgreSQL is installed in a custom location, set `PG_BIN` in `.env` to its `bin` directory, or set `DATABASE_URL` to your own PostgreSQL instance and run `npm run db:migrate`.
+
+3. **Start the database, backend server, and frontend client:**
+
+   ```powershell
+   npm run dev
+   ```
+
+4. **Open the game:**
+   - Visit **http://localhost:5173** in your browser.
+   - Create an account, customize your character, and select **Enter the world**.
+   - The Fastify API runs on `127.0.0.1:3101` and Colyseus realtime rooms run on `127.0.0.1:3102` via the `/realtime` proxy. Keep using `localhost` consistently so CSRF origin checks pass.
+
+> Keep `.env` and `.local/` private and out of Git commits. Do not delete `.local/` when troubleshooting, as it stores your local PostgreSQL account data.
 
 ## Controls
 
 | Control | Action |
 |---|---|
-| WASD | Run / move |
-| Hold Ctrl | Walk |
-| Hold Shift | Sprint, using stamina |
-| Space | Jump |
-| Left Alt | Dodge, using stamina |
-| E | Gather nearby resource/cache node (within 2.5 m), or open/close door / sit |
-| F | Challenge nearby player (within 6.5 m) to a 1v1 Arena Duel (`Y` accept / `N` decline) |
-| I | Open / close 24-slot backpack & equipment loadout |
-| Arena: A/D, W/Space, J/LMB, K/RMB, L/F, Shift | Move, Jump, Punch, Kick, Block, Dodge (`J → J → K` 3-hit combo) |
-| Click world, move mouse | Capture camera / look around |
-| Esc | Release captured camera; when released, open settings |
-| Top-right gear | Settings, audio, graphics, reduced motion and rebinding |
+| `WASD` | Run / move |
+| Hold `Ctrl` | Walk |
+| Hold `Shift` | Sprint (uses stamina) |
+| `Space` | Jump |
+| `Left Alt` | Dodge (uses stamina) |
+| `V` | Toggle first-person / third-person camera |
+| `E` | Gather nearby resource/cache node, open/close doors, trade, or sit |
+| `F` | Hold near a player/NPC to break peace or challenge to a 1v1 Arena Duel |
+| `G` | Hold near a player to form a mutual friendship |
+| `I` | Open / close 24-slot backpack, equipment loadout, and 8x8 crafting |
+| `M` | Open / close world map |
+| `Q` | Use equipped offhand instrument / ability |
+| `LMB` / `RMB` | Right-hand attack / left-hand block or offhand action |
+| `Esc` | Pause / resume the game (locks other inputs while paused) |
 
-Input stops on blur and while dialogs are open. Use Leave world to release your seat and save your position. Reloading reconnects to the held seat for up to 30 seconds. Public checkpoints restore your position on a later admission. Desktop keyboard/mouse gameplay is supported; menus adapt to mobile/tablet.
-
-## Checks
+## Checks and Verification
 
 ```powershell
+# Run ESLint across apps and packages (zero warnings allowed)
+npm run lint
+
+# Run TypeScript checks across shared, server, and client
+npm run typecheck
+
+# Build production client and server bundles
+npm run build
+
+# Run full check suite (lint, typecheck, build, and 140+ tests)
 npm run check
+
+# Verify fresh Prisma database migrations
 npm run db:verify
+
+# Audit dependencies for vulnerabilities
 npm audit
-py docs/tools/validate_docs.py
 ```
 
-`check` runs lint, shared/client/server TypeScript, production builds, and database-backed account/security, movement/content and ten-client WebSocket integration tests. `db:verify` creates and removes a temporary database in the owned local cluster to prove fresh migration. Start the owned database first with `npm run db:start` if needed. `npm run db:stop` stops only that cluster.
+Useful database scripts:
+- `npm run db:start` starts the local cluster on port `55435`.
+- `npm run db:stop` stops only the local cluster.
+- `npm run db:migrate` deploys pending Prisma migrations.
 
-## Structure and delivery
+## Project Structure
 
-- [Client](apps/client/src/App.tsx): menus, accounts, preview and settings; lazy-loaded 3D game under `apps/client/src/game`.
-- [Server](apps/server/src/app.ts): Fastify API, PostgreSQL/Prisma, password hashing, JWT cookies, CSRF/origin checks, refresh rotation, revocation and revision checks.
-- [Shared](packages/shared/src/index.ts): schemas, control definitions, map/spawn/colliders and versioned content.
-- [Phase 5 report](docs/implementation/phase-05.md), [Phase 4 report](docs/implementation/phase-04.md), [Phase 3 report](docs/implementation/phase-03.md), [Phase 2 report and screenshots](docs/implementation/phase-02.md), [Phase 1 report](docs/implementation/phase-01.md), [feature specifications](docs/features/README.md) and [remaining phases](docs/phases/README.md).
+- `apps/client`: React + Vite + Three.js / React Three Fiber frontend (`src/game/` contains 3D world, combat, HUD, inventory, and controls).
+- `apps/server`: Fastify API, authentication/CSRF/JWT cookies, Colyseus rooms, Rapier server physics, and NPC SOM/neural AI (`src/multiplayer/`).
+- `packages/shared`: Shared Zod schemas, item definitions, crafting recipes, world layout, buildings, combat math, and motion step logic.
+- `prisma`: PostgreSQL schema and tracked migrations.
+- `docs`: Feature specifications, architecture notes, and phase implementation reports.
 
-The menus reuse user-supplied artwork in `reference`. The playable character is an original ~94 KB GLB generated by [the asset script](scripts/create-character.mjs), with a rigid hierarchical rig and five animation clips. The playable landscape is authored low-poly geometry, not the painted reference image. Public worlds support up to ten players. Create private lobbies at `/rooms` and manage friendships at `/friends`. Gathering, fighting, survival matches and expanded content are subsequent phases.
+## Contributing and Open Source
 
-## Production boundary
+Contributions are welcome! Please read these documents before opening a Pull Request:
 
-`npm run build` creates `apps/client/dist` and the compiled server under `apps/server/dist`. Start the compiled API from the repository with `npm run start:server`. Deploy the static client separately and reverse proxy `/api` to the API and `/realtime` to port 3102 with WebSocket upgrades and prefix removal. Use one realm process until distributed ownership is implemented. Set `NODE_ENV=production`, a real HTTPS `APP_ORIGIN`, private database and a new production JWT secret. TLS terminates at the deployment proxy; secure cookies are enforced in production mode.
+- [Contributing Guide](CONTRIBUTING.md) (setup, branch workflow, and one-feature-per-PR rule)
+- [Project Rules (Do Not Do)](docs/DONT_DO.md)
+- [Security Policy](SECURITY.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [License (MIT)](LICENSE)
 
-No public deployment, production database, HTTPS staging environment, 100-player capacity or 60 FPS performance claim is established by local checks. Public worlds and private lobbies are available; inventory, combat and survival starts await their phases. See the implementation report for exact evidence and remaining limitations.
+## Production Deployment Notes
+
+`npm run build` outputs `apps/client/dist` and `apps/server/dist`. Start the compiled server with `npm run start:server`, serve `apps/client/dist` behind your reverse proxy, and proxy `/api` to `3101` and `/realtime` (with WebSocket upgrade) to `3102`. Configure `NODE_ENV=production`, a real HTTPS `APP_ORIGIN`, a private PostgreSQL `DATABASE_URL`, and a strong production JWT secret.

@@ -51,6 +51,7 @@ const addCircle = (x: number, z: number, r: number) =>
 
 addCircle(DECOR.campfire[0], DECOR.campfire[1], 3.2);
 addCircle(0, -44, 3.6);
+addBox(DECOR.waterfall[0] - 5.6, DECOR.waterfall[0] + 5.6, DECOR.waterfall[1] - 4, DECOR.waterfall[1] + 10.2); // plunge pool
 addCircle(DECOR.windmill[0], DECOR.windmill[1], 3);
 for (const h of HOUSES) addBox(h.x - h.width / 2 - 0.35, h.x + h.width / 2 + 0.35, h.z - h.depth / 2 - 0.35, h.z + h.depth / 2 + 0.35);
 for (const p of exteriorProps) addBox(p.x - p.w / 2 - 0.2, p.x + p.w / 2 + 0.2, p.z - p.d / 2 - 0.2, p.z + p.d / 2 + 0.2);

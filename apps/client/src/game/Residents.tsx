@@ -4,12 +4,16 @@ import { CapsuleGeometry, CylinderGeometry, Group, MeshStandardMaterial, SphereG
 import { BLACKGLASS_BED_BY_ID, EMPTY_PUBLIC_EQUIPMENT, SKIN_COLORS, type NpcState } from "@clash/shared";
 import type { RealmConnection } from "../network/connection";
 import { NpcAttackEffects, npcRenderTime } from "./NpcCombat";
+import { emitVfx } from "./Vfx";
+import { startTopple, topple, type Topple } from "./topple";
 import Avatar, { type AnimationName, type NpcAvatarPose, type RoleGear } from "./Avatar";
 import { getNpcProfile } from "./npc-gear";
 
+/** how long someone defeated stays in sight */
+const FALLEN_MS = 4000;
 const bareHanded: RoleGear = { showCape: false, showTabard: false, showScabbard: false };
 const workAction = /^(Breaking|Mining|Chopping|Building|Forging) /;
-const reducedDetail = { low: 18, medium: 28, high: 40 };
+const reducedDetail = { low: 22, medium: 34, high: 48 };
 
 // Shared proxy geometries & cached materials for distant NPC silhouettes (zero per-NPC GPU allocations)
 const PROXY_LEGS = new CylinderGeometry(0.16, 0.14, 0.56, 7);
@@ -41,12 +45,15 @@ const Resident = memo(function Resident({
     point = useRef(new Vector3());
   const lastServerPos = useRef(new Vector3(npc.x, 0, npc.z));
   const lastMoveTime = useRef(0);
+  const prevHealth = useRef(npc.health);
+  const hitUntil = useRef(0);
   const farFrame = useRef(Math.floor(Math.random() * 4));
   const { camera, size } = useThree();
   const profile = useMemo(() => getNpcProfile(npc), [npc.job, npc.id, npc.tier]);
   const arenaDressed = !!npc.arenaActivity && npc.arenaActivity !== "steward";
   const pose = useRef<NpcAvatarPose>({ sitting: false, cheer: 0, punch: 0, leftPunch: false });
   const resting = useRef(false);
+  const fall = useRef<Topple | null>(null);
   const [animation, setAnimation] = useState<AnimationName>("Idle");
   const detailRange = reducedDetail[quality];
   const [detailed, setDetailed] = useState(false);
@@ -66,6 +73,26 @@ const Resident = memo(function Resident({
   useFrame((state, dt) => {
     const current = connection.npcById(npc.id);
     if (!root.current || !current) return;
+    if (current.health <= 0) {
+      const body = fall.current ??= startTopple(), { position, rotation } = root.current;
+      if (topple(body, reduced ? 1 : dt) > 2 && !reduced) emitVfx("land", position.x - Math.sin(rotation.y) * 0.8, 0.1, position.z - Math.cos(rotation.y) * 0.8);
+      // over backward from wherever they were facing, and out of the fighting pose
+      rotation.order = "YXZ";
+      rotation.x = -body.angle;
+      if (animation !== "KO") setAnimation("KO");
+      // the body lies a moment, then sinks away
+      position.y = (current.elevation ?? 0) + 0.2 * Math.sin(body.angle) - Math.max(0, body.time - FALLEN_MS / 1000 + 1) * 0.6;
+      root.current.visible = body.time < FALLEN_MS / 1000;
+      const label = labels.get(npc.id);
+      if (label) label.hidden = true;
+      return;
+    }
+    if (fall.current) {
+      fall.current = null;
+      root.current.rotation.order = "XYZ";
+      root.current.visible = true;
+      root.current.position.set(current.x, current.elevation ?? 0, current.z);
+    }
     const bed = current.sleepingBedId ? BLACKGLASS_BED_BY_ID.get(current.sleepingBedId)?.sleepPose : undefined;
     resting.current = !!bed;
     const sitting = current.pose === "sitting", sleeping = current.pose === "sleeping";
@@ -149,7 +176,12 @@ const Resident = memo(function Resident({
       const isWorking = canWork && workAction.test(current.activity);
       const workCycle = isWorking && ((state.clock.elapsedTime + (npc.x * 0.7 + npc.z * 0.3)) % 4.2 < 2.4);
 
-      const nextAnim: AnimationName = sitting || sleeping || residentPose.recovery ? "Idle" : boxing ? "Block" : attacking
+      if (current.health < prevHealth.current && current.health > 0) {
+        hitUntil.current = performance.now() + 340;
+      }
+      prevHealth.current = current.health;
+      const isHit = performance.now() < hitUntil.current;
+      const nextAnim: AnimationName = sitting || sleeping || residentPose.recovery ? "Idle" : isHit ? "Hit" : boxing ? "Block" : attacking
         ? "Punch"
         : fighting
           ? "Block"
@@ -195,7 +227,7 @@ const Resident = memo(function Resident({
           <mesh position={[0, 0.62, 0]} geometry={PROXY_HEAD} material={skinMat} />
         </group>}
       </group>
-      {npc.attack && <NpcAttackEffects npc={npc} connection={connection} />}
+      {npc.attack && npc.health > 0 && <NpcAttackEffects npc={npc} connection={connection} />}
     </>
   );
 });
@@ -213,8 +245,15 @@ export default memo(function Residents({
   reduced?: boolean;
   quality?: keyof typeof reducedDetail;
 }) {
+  // only those seen alive are seen to fall; the rest were already down on arrival
+  const fell = useRef(new Map<string, number>());
   return npcs
-    .filter((n) => n.health > 0)
+    .filter((n) => {
+      if (n.health > 0) { fell.current.set(n.id, 0); return true; }
+      const at = fell.current.get(n.id);
+      if (at === 0) fell.current.set(n.id, performance.now());
+      return at === 0 || (at !== undefined && performance.now() - at < FALLEN_MS + 500);
+    })
     .map((npc) => (
       <Resident
         key={npc.id}

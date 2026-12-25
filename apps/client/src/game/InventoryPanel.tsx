@@ -509,6 +509,7 @@ export default function InventoryPanel({
   onClose?: () => void;
 }) {
   const [tab, setTab] = useState<"bag" | "craft">("bag");
+  const [bagFilter, setBagFilter] = useState<"all" | "weapon" | "armor" | "consumable" | "material">("all");
   const [selectedSlot, setSelectedSlot] = useState<number>(0);
   const [moveSourceSlot, setMoveSourceSlot] = useState<number | null>(null);
   const [splitHalf, setSplitHalf] = useState(false);
@@ -867,7 +868,7 @@ export default function InventoryPanel({
             onClick={onClose}
             aria-label="Close"
           >
-            Close (I / Esc)
+            Close (I)
           </button>
         )}
       </header>
@@ -955,6 +956,51 @@ export default function InventoryPanel({
                 </div>
               </div>
 
+              {/* Category Filter Bar */}
+              <div
+                style={{
+                  display: "flex",
+                  gap: 6,
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                }}
+              >
+                {(
+                  [
+                    ["all", "All"],
+                    ["weapon", "Weapons"],
+                    ["armor", "Armor"],
+                    ["consumable", "Potions & Food"],
+                    ["material", "Materials"],
+                  ] as const
+                ).map(([key, label]) => {
+                  const active = bagFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setBagFilter(key)}
+                      style={{
+                        padding: "5px 11px",
+                        borderRadius: 999,
+                        fontSize: 11,
+                        fontWeight: active ? 700 : 500,
+                        letterSpacing: "0.04em",
+                        border: active
+                          ? "1px solid #f0c36a"
+                          : "1px solid rgba(255,255,255,0.12)",
+                        background: active
+                          ? "linear-gradient(180deg, rgba(240,195,106,0.22), rgba(180,120,40,0.14))"
+                          : "rgba(255,255,255,0.04)",
+                        color: active ? "#ffe8b3" : "#b8beae",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Bag Slots Grid (10 starting, expands up to 24 with Bag Upgrades) */}
               <div
                 className="inventory-grid"
@@ -978,6 +1024,11 @@ export default function InventoryPanel({
                   const isSelected = selectedSlot === slot;
                   const isMoveSource = moveSourceSlot === slot;
                   const isEquipped = !!item && equippedStackIds.has(item.id);
+                  const matchesFilter =
+                    bagFilter === "all" ||
+                    !def ||
+                    def.category === bagFilter ||
+                    (bagFilter === "material" && def.category !== "weapon" && def.category !== "armor" && def.category !== "consumable");
                   const isDragOver = dragOverKey === `bag:${slot}`;
                   return (
                     <button
@@ -1086,7 +1137,7 @@ export default function InventoryPanel({
                           : item
                             ? "grab"
                             : "pointer",
-                        opacity: lockedByCapacity ? 0.28 : 1,
+                        opacity: lockedByCapacity ? 0.28 : matchesFilter ? 1 : 0.26,
                         padding: 4,
                       }}
                     >
@@ -1260,6 +1311,67 @@ export default function InventoryPanel({
                     <p style={{ margin: 0, fontSize: 13, opacity: 0.88, lineHeight: 1.45 }}>
                       {selectedDef.description}
                     </p>
+                    {/* Visual Stat Bars & Equipped Comparison */}
+                    {(() => {
+                      const selEff = effectiveItemStats(selectedDef, selectedItem.upgradeLevel ?? 1);
+                      const compareSlot = selectedDef.equipmentSlot;
+                      const eqStackId = compareSlot ? inventory.equipment[compareSlot] : null;
+                      const eqStack = eqStackId && eqStackId !== selectedItem.id
+                        ? inventory.items.find((i) => i.id === eqStackId) ?? null
+                        : null;
+                      const eqDef = eqStack ? ITEM_DEFINITIONS[eqStack.definitionId] : null;
+                      const eqEff = eqDef && eqStack ? effectiveItemStats(eqDef, eqStack.upgradeLevel ?? 1) : null;
+                      const statRows = [
+                        { label: "ATTACK", val: selEff.attack, eq: eqEff?.attack ?? 0, max: 180, color: "#ef5350" },
+                        { label: "DEFENSE", val: selEff.defense, eq: eqEff?.defense ?? 0, max: 180, color: "#60a5fa" },
+                        { label: "VITALITY", val: (selEff.healthBonus ?? 0) + (selEff.healHp ?? 0) + (selEff.staminaBonus ?? 0), eq: (eqEff?.healthBonus ?? 0) + (eqEff?.staminaBonus ?? 0), max: 250, color: "#4ade80" },
+                        { label: "POWER LV", val: selectedItem.upgradeLevel ?? 1, eq: eqStack?.upgradeLevel ?? 0, max: 20, color: "#fbbf24" },
+                      ].filter((r) => r.val > 0 || r.eq > 0);
+                      return (
+                        <div style={{ display: "grid", gap: 8 }}>
+                          {statRows.length > 0 && (
+                            <div style={{ display: "grid", gap: 6, padding: "10px 12px", borderRadius: 8, background: "rgba(0,0,0,0.28)", border: "1px solid rgba(255,255,255,0.07)" }}>
+                              {statRows.map((row) => {
+                                const pct = Math.min(100, Math.round((row.val / row.max) * 100));
+                                const delta = eqEff ? row.val - row.eq : 0;
+                                return (
+                                  <div key={row.label} style={{ display: "grid", gridTemplateColumns: "74px 1fr 64px", alignItems: "center", gap: 8, fontSize: 11 }}>
+                                    <span style={{ color: "#9ea695", letterSpacing: "0.06em", fontWeight: 600 }}>{row.label}</span>
+                                    <div style={{ height: 7, borderRadius: 999, background: "rgba(255,255,255,0.08)", overflow: "hidden" }}>
+                                      <div style={{ width: `${pct}%`, height: "100%", borderRadius: 999, background: row.color, boxShadow: `0 0 8px ${row.color}66` }} />
+                                    </div>
+                                    <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 700, color: "#f5efe0" }}>
+                                      {row.val}
+                                      {delta !== 0 && (
+                                        <span style={{ marginLeft: 4, fontSize: 10, color: delta > 0 ? "#4ade80" : "#f87171" }}>
+                                          {delta > 0 ? `+${delta}` : delta}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {eqDef && eqStack && (
+                            <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(255,255,255,0.03)", border: "1px solid rgba(215,183,120,0.22)" }}>
+                              <div style={{ width: 32, height: 32, borderRadius: 6, background: "rgba(0,0,0,0.35)", display: "grid", placeItems: "center", flexShrink: 0 }}>
+                                <ItemArtwork id={eqStack.definitionId} />
+                              </div>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: 10, letterSpacing: "0.08em", color: "#d7b778", fontWeight: 700 }}>CURRENTLY EQUIPPED</div>
+                                <div style={{ fontSize: 12, fontWeight: 600, color: "#ece4d0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {eqDef.name} (Lv.{eqStack.upgradeLevel ?? 1})
+                                </div>
+                              </div>
+                              <div style={{ fontSize: 11, fontWeight: 700, color: "#c9cfb8", fontVariantNumeric: "tabular-nums" }}>
+                                {eqEff && eqEff.attack > 0 ? `${eqEff.attack} ATK` : `${eqEff?.defense ?? 0} DEF`}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div
                       style={{
                         display: "flex",
@@ -1400,12 +1512,46 @@ export default function InventoryPanel({
                   </>
                 ) : (
                   <p style={{ margin: 0, fontSize: 13, opacity: 0.78, lineHeight: 1.5 }}>
-                    <strong>Drag &amp; drop</strong> items between slots, onto{" "}
+                    <strong>Drag and drop</strong> items between slots, onto{" "}
                     <strong>R-HAND / L-HAND / HEAD / CHEST / LEGS / BAG</strong>{" "}
-                    to equip, or switch to <strong>Craft (8×8)</strong> to forge
+                    to equip, or switch to <strong>Craft (8x8)</strong> to forge
                     gear.
                   </p>
                 )}
+              </div>
+
+              {/* Player Stats Vertical Bar Chart */}
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: 10,
+                  background: "rgba(16,18,17,0.88)",
+                  border: "1px solid rgba(255,255,255,0.12)",
+                }}
+              >
+                <div style={{ fontSize: 10, letterSpacing: "0.1em", color: "#d7b778", fontWeight: 700, marginBottom: 10 }}>
+                  PLAYER STATS
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, alignItems: "end" }}>
+                  {[
+                    { label: "HP", val: Math.round(vitals.hp), max: Math.max(100, vitals.maxHp), color: "#e55b44", icon: <Heart size={12} color="#e55b44" /> },
+                    { label: "ATK", val: inventory.stats.attack, max: 200, color: "#f59e0b", icon: <Swords size={12} color="#f59e0b" /> },
+                    { label: "DEF", val: inventory.stats.defense, max: 600, color: "#60a5fa", icon: <Shield size={12} color="#60a5fa" /> },
+                    { label: "STA", val: Math.round(vitals.stamina), max: Math.max(100, vitals.maxStamina), color: "#4ade80", icon: <Wind size={12} color="#4ade80" /> },
+                    { label: "ENG", val: Math.round(vitals.energy), max: Math.max(100, vitals.maxEnergy), color: "#c084fc", icon: <Sparkles size={12} color="#c084fc" /> },
+                  ].map((s) => {
+                    const pct = Math.min(100, Math.max(12, Math.round((s.val / s.max) * 100)));
+                    return (
+                      <div key={s.label} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                        <div style={{ width: 16, height: 48, borderRadius: 4, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "flex-end", overflow: "hidden" }}>
+                          <div style={{ width: "100%", height: `${pct}%`, background: s.color, boxShadow: `0 0 8px ${s.color}55` }} />
+                        </div>
+                        {s.icon}
+                        <span style={{ fontSize: 10, fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#e8e2d0" }}>{s.val}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </aside>
           </div>

@@ -1,19 +1,15 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Float32BufferAttribute, InstancedMesh, Matrix4, MeshStandardMaterial, Object3D, SphereGeometry, Vector3, type Group } from "three";
+import { WIND_GLSL, foliageWindTime } from "./wind";
 import { grassTuftGeometry } from "./grass-geometry";
 import { DISTANT_GRASS_SETTINGS, GRASS_CELL, GRASS_SETTINGS, grassCellSamples, grassPatchSlots, grassRandom } from "./grass-layout";
 
-// Lush, graceful 2-triangle-per-blade curved grass tuft for low/medium qualities:
+// Lush, graceful 2-triangle-per-blade curved grass tuft:
 // delivers 3x-4x fewer GPU triangles than 6-tri folded blades while looking even fuller & smoother!
 function fastGrassTuftGeometry(blades: number) {
-  const positions: number[] = [], normals: number[] = [];
+  const positions: number[] = [], normals: number[] = [], index: number[] = [];
   const a = new Vector3(), b = new Vector3(), n = new Vector3();
-  const tri = (p: number[], q: number[], r: number[]) => {
-    positions.push(...p, ...q, ...r);
-    n.crossVectors(a.set(q[0] - p[0], q[1] - p[1], q[2] - p[2]), b.set(r[0] - p[0], r[1] - p[1], r[2] - p[2])).normalize();
-    for (let i = 0; i < 3; i++) normals.push(n.x, n.y, n.z);
-  };
   for (let k = 0; k < blades; k++) {
     const angle = grassRandom(k + 1) * Math.PI * 2, radius = grassRandom(k + 21) * 0.22;
     const x = Math.cos(angle) * radius, z = Math.sin(angle) * radius;
@@ -24,13 +20,17 @@ function fastGrassTuftGeometry(blades: number) {
     const midL = [x - fx * width * 0.55 + lx * 0.38, height * 0.54, z - fz * width * 0.55 + lz * 0.38];
     const midR = [x + fx * width * 0.55 + lx * 0.38, height * 0.54, z + fz * width * 0.55 + lz * 0.38];
     const tip = [x + lx, height, z + lz];
-    tri(left, right, midL);
-    tri(right, midR, midL);
-    tri(midL, midR, tip);
+    // five shared corners per blade: the GPU shades each once instead of nine times
+    n.crossVectors(a.set(right[0] - left[0], 0, right[2] - left[2]), b.set(tip[0] - left[0], tip[1], tip[2] - left[2])).normalize();
+    const at = positions.length / 3;
+    positions.push(...left, ...right, ...midL, ...midR, ...tip);
+    for (let i = 0; i < 5; i++) normals.push(n.x, n.y, n.z);
+    index.push(at, at + 1, at + 2, at + 1, at + 3, at + 2, at + 2, at + 3, at + 4);
   }
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
   geometry.setAttribute("normal", new Float32BufferAttribute(normals, 3));
+  geometry.setIndex(index);
   geometry.computeBoundingSphere();
   geometry.boundingSphere!.radius += 0.12;
   return geometry;
@@ -53,11 +53,11 @@ function GrassLayer({ quality, reducedMotion = false, distant = false }: { quali
   const grassMeshRef = useRef<InstancedMesh | null>(null);
   const flowerMeshRef = useRef<InstancedMesh | null>(null);
   const slotsRef = useRef<SlotState[]>([]);
-  const center = useRef(""), time = useRef({ value: 0 }), wind = useRef({ value: 1 });
+  const center = useRef(""), wind = useRef({ value: 1 });
   const effectivePerCell = distant ? Math.min(settings.perCell, quality === "high" ? 192 : quality === "medium" ? 96 : 56) : settings.perCell;
   const media = useMemo(() => window.matchMedia("(prefers-reduced-motion: reduce)"), []);
   const geometry = useMemo(
-    () => (distant || quality === "high" ? grassTuftGeometry(settings.blades, distant) : fastGrassTuftGeometry(quality === "medium" ? 3 : 2)),
+    () => (distant ? grassTuftGeometry(settings.blades, true) : fastGrassTuftGeometry({ low: 2, medium: 3, high: 5 }[quality])),
     [settings.blades, distant, quality],
   );
   const flowerGeometry = useMemo(() => new SphereGeometry(1, 5, 4), []);
@@ -66,8 +66,8 @@ function GrassLayer({ quality, reducedMotion = false, distant = false }: { quali
   const material = useMemo(() => {
     const m = new MeshStandardMaterial({ roughness: 0.88, side: DoubleSide });
     m.onBeforeCompile = (shader) => {
-      shader.uniforms.uGrassTime = time.current; shader.uniforms.uGrassWind = wind.current;
-      shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nuniform float uGrassTime; uniform float uGrassWind; varying float vBladeHeight;")
+      shader.uniforms.uWind = foliageWindTime; shader.uniforms.uGrassWind = wind.current;
+      shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>\n${WIND_GLSL}\nuniform float uGrassWind; varying float vBladeHeight;`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           vBladeHeight = clamp(position.y / 0.54, 0.0, 1.0);
           vec3 root = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -77,9 +77,12 @@ function GrassLayer({ quality, reducedMotion = false, distant = false }: { quali
           ${distant ? `fade *= smoothstep(${(GRASS_SETTINGS[quality].fade * 0.6).toFixed(2)}, ${(GRASS_SETTINGS[quality].fade * 0.95).toFixed(2)}, dist);` : ""}
           transformed *= fade;
           if (fade > 0.001) {
-            float sway = sin(uGrassTime * 1.4 + root.x * 0.35 + root.z * 0.21) + 0.38 * sin(uGrassTime * 2.25 + root.z * 0.63);
-            transformed.x += sway * vBladeHeight * vBladeHeight * 0.062 * fade * uGrassWind;
-            transformed.z += sway * vBladeHeight * vBladeHeight * 0.04 * fade * uGrassWind;
+            // gusts comb the field in visible waves, with each tuft quivering as it is pressed over
+            float gust = windGust(root.xz);
+            float bend = (gust * 0.15 + sin(uWind * 1.5 + root.x * 0.35 + root.z * 0.21) * 0.05
+              + sin(uWind * 5.5 + root.x * 1.9 + root.z * 2.3) * 0.028 * gust) * vBladeHeight * vBladeHeight * fade * uGrassWind;
+            transformed += normalize(transpose(mat3(modelMatrix * instanceMatrix)) * WIND) * bend;
+            transformed.y -= bend * vBladeHeight * 0.35;
           }`);
       shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vBladeHeight;")
         .replace("#include <color_fragment>", `#include <color_fragment>
@@ -87,7 +90,7 @@ function GrassLayer({ quality, reducedMotion = false, distant = false }: { quali
           diffuseColor.rgb *= mix(0.48, 1.15, vBladeHeight);
           diffuseColor.rgb += vec3(0.045, 0.055, 0.012) * vBladeHeight * vBladeHeight;`);
     };
-    m.customProgramCacheKey = () => `grass-packed-v3-${settings.fade}-${distant}`;
+    m.customProgramCacheKey = () => `grass-packed-v4-${settings.fade}-${distant}`;
     return m;
   }, [settings.fade, quality, distant]);
   const scratch = useMemo(() => ({ transform: new Object3D(), color: new Color() }), []);
@@ -138,8 +141,7 @@ function GrassLayer({ quality, reducedMotion = false, distant = false }: { quali
   useEffect(() => () => { geometry.dispose(); material.dispose(); }, [geometry, material]);
   useEffect(() => () => { flowerGeometry.dispose(); flowersMaterial.dispose(); }, [flowerGeometry, flowersMaterial]);
 
-  useFrame(({ camera }, delta) => {
-    time.current.value += Math.min(delta, 0.05);
+  useFrame(({ camera }) => {
     wind.current.value = reducedMotion || media.matches ? 0 : 1;
     const grassMesh = grassMeshRef.current, flowerMesh = flowerMeshRef.current;
     if (!grassMesh || !flowerMesh) return;

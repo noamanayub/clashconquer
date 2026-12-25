@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
-  BufferGeometry, Color, ConeGeometry, CylinderGeometry, Float32BufferAttribute, Group, IcosahedronGeometry,
-  DoubleSide, InstancedMesh, type Material, MeshStandardMaterial, Object3D, SphereGeometry,
+  BufferGeometry, CanvasTexture, CatmullRomCurve3, Color, ConeGeometry, CylinderGeometry, Float32BufferAttribute, Group, IcosahedronGeometry,
+  DoubleSide, InstancedMesh, type Material, MeshStandardMaterial, Object3D, RepeatWrapping, SRGBColorSpace, SphereGeometry, TubeGeometry, Vector2, Vector3,
 } from "three";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { BIOME_PROPS, WORLD_HALF, type BiomeProp, type BiomePropKind } from "@clash/shared";
-import { leafMaterial, shared } from "./materials";
+import { leafMaterial, leafShadowMaterial, shared } from "./materials";
+import { applyFoliageWind } from "./wind";
 import { getTreeGeo, TREE_COLORS, treeProxyGeometry } from "./World";
 import { WORLD_FOG, type RenderQuality } from "./lod-policy";
 
@@ -17,8 +18,11 @@ const paint = (g: BufferGeometry, color: (y: number, ny: number, i: number) => [
   g.setAttribute("color", new Float32BufferAttribute(c, 3));
   return g;
 };
-const merge = (parts: BufferGeometry[]) => {
-  const merged = mergeGeometries(parts.map((g) => { g.deleteAttribute("uv"); return g.index ? g.toNonIndexed() : g; }))!;
+const merge = (parts: BufferGeometry[], keepUv = false) => {
+  const merged = mergeGeometries(parts.map((g) => {
+    if (!keepUv && g.getAttribute("uv")) g.deleteAttribute("uv");
+    return g.index ? g.toNonIndexed() : g;
+  }))!;
   merged.computeBoundingSphere();
   return merged;
 };
@@ -48,33 +52,221 @@ function trunk(height: number, radius: number) {
   g.translate(0, height / 2, 0);
   return paint(g, () => [1, 1, 1]);
 }
-/** saguaro: ribbed column with two arms */
-function cactus() {
-  const rib = (g: BufferGeometry) => {
-    const p = g.getAttribute("position");
-    for (let i = 0; i < p.count; i++) {
-      const a = Math.atan2(p.getZ(i), p.getX(i)), k = 1 + 0.13 * Math.cos(a * 12);
-      p.setXYZ(i, p.getX(i) * k, p.getY(i), p.getZ(i) * k);
+/** Procedural tileable PBR texture set (albedo, normal, roughness) for waxy ribbed cactus skin. */
+function cactusPbrMaterial() {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const colorCanvas = document.createElement("canvas");
+  const normalCanvas = document.createElement("canvas");
+  const roughCanvas = document.createElement("canvas");
+  colorCanvas.width = colorCanvas.height = size;
+  normalCanvas.width = normalCanvas.height = size;
+  roughCanvas.width = roughCanvas.height = size;
+  const cg = colorCanvas.getContext("2d")!;
+  const ng = normalCanvas.getContext("2d")!;
+  const rg = roughCanvas.getContext("2d")!;
+  const cImg = cg.createImageData(size, size);
+  const nImg = ng.createImageData(size, size);
+  const rImg = rg.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const growthRing = Math.sin(v * Math.PI * 16) * 0.14 + Math.sin(v * Math.PI * 34 + 1.1) * 0.06;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const fine = rnd(x * 1.37 + y * 7.91) * 0.12 + rnd(Math.floor(x / 2) * 3.1 + Math.floor(y / 2) * 5.7) * 0.14;
+      const striation = Math.sin(u * Math.PI * 24 + Math.sin(v * Math.PI * 6) * 0.6) * 0.22;
+      const cell = Math.sin(u * Math.PI * 48) * Math.sin(v * Math.PI * 28) * 0.07;
+      const h = 0.5 + striation + growthRing + cell + (fine - 0.13);
+      height[idx] = h;
+
+      // Waxy sage-olive albedo (multiplied by vertexColors + instance tint)
+      const sunBleach = Math.max(0, striation) * 28 + fine * 22;
+      const crevice = Math.max(0, -striation) * 42;
+      const p = idx * 4;
+      cImg.data[p] = Math.min(255, Math.max(0, Math.round(196 + sunBleach - crevice)));
+      cImg.data[p + 1] = Math.min(255, Math.max(0, Math.round(218 + sunBleach * 0.85 - crevice * 0.75)));
+      cImg.data[p + 2] = Math.min(255, Math.max(0, Math.round(168 + sunBleach * 0.6 - crevice * 0.9)));
+      cImg.data[p + 3] = 255;
+
+      // Waxy cuticle on ridges (lower roughness), dustier/matte in valleys
+      const rough = Math.min(245, Math.max(110, Math.round((0.54 - striation * 0.22 + fine * 0.25) * 255)));
+      rImg.data[p] = rough;
+      rImg.data[p + 1] = rough;
+      rImg.data[p + 2] = rough;
+      rImg.data[p + 3] = 255;
     }
-    g.computeVertexNormals();
-    return g;
+  }
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size, yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size, xp = (x + 1) % size;
+      const dx = (height[y * size + xp]! - height[y * size + xm]!) * 2.2;
+      const dy = (height[yp * size + x]! - height[ym * size + x]!) * 2.2;
+      const len = Math.hypot(dx, dy, 1);
+      const p = (y * size + x) * 4;
+      nImg.data[p] = Math.round(((-dx / len) * 0.5 + 0.5) * 255);
+      nImg.data[p + 1] = Math.round(((-dy / len) * 0.5 + 0.5) * 255);
+      nImg.data[p + 2] = Math.round(((1 / len) * 0.5 + 0.5) * 255);
+      nImg.data[p + 3] = 255;
+    }
+  }
+  cg.putImageData(cImg, 0, 0);
+  ng.putImageData(nImg, 0, 0);
+  rg.putImageData(rImg, 0, 0);
+
+  const map = new CanvasTexture(colorCanvas);
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.repeat.set(2, 3);
+  map.colorSpace = SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const normalMap = new CanvasTexture(normalCanvas);
+  normalMap.wrapS = normalMap.wrapT = RepeatWrapping;
+  normalMap.repeat.set(2, 3);
+
+  const roughnessMap = new CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = roughnessMap.wrapT = RepeatWrapping;
+  roughnessMap.repeat.set(2, 3);
+
+  return new MeshStandardMaterial({
+    map,
+    normalMap,
+    normalScale: new Vector2(0.85, 0.85),
+    roughnessMap,
+    roughness: 0.78,
+    metalness: 0,
+    vertexColors: true,
+  });
+}
+
+/** 3D saguaro cactus: 12 deep fluted ribs, organic curved arms, spine clusters, and crown buds */
+function cactus(detailed = true) {
+  const radSeg = detailed ? 36 : 16;
+  const parts: BufferGeometry[] = [];
+  const spineParts: BufferGeometry[] = [];
+  const budParts: BufferGeometry[] = [];
+
+  const flute = (a: number, ribs = 12, depth = 0.14) => 1 + depth * Math.cos(a * ribs);
+
+  // Main trunk with organic swell, growth rings, and 12 fluted ribs
+  const trunkH = 3.45, trunkR = 0.37;
+  const trunkGeo = new CylinderGeometry(trunkR * 0.9, trunkR * 0.96, trunkH, radSeg, detailed ? 14 : 4);
+  trunkGeo.translate(0, trunkH / 2, 0);
+  const tp = trunkGeo.getAttribute("position");
+  for (let i = 0; i < tp.count; i++) {
+    const x = tp.getX(i), y = tp.getY(i), z = tp.getZ(i);
+    const a = Math.atan2(z, x);
+    const swell = 1 + 0.08 * Math.sin((y / trunkH) * Math.PI) - 0.022 * Math.sin(y * 7.5);
+    const k = flute(a) * swell;
+    tp.setXYZ(i, x * k, y, z * k);
+  }
+  trunkGeo.computeVertexNormals();
+  parts.push(trunkGeo);
+
+  // Ribbed crown dome
+  const crownGeo = new SphereGeometry(trunkR * 0.9, radSeg, detailed ? 8 : 4, 0, Math.PI * 2, 0, Math.PI / 2);
+  const cp = crownGeo.getAttribute("position");
+  for (let i = 0; i < cp.count; i++) {
+    const x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i);
+    const k = flute(Math.atan2(z, x), 12, 0.12);
+    cp.setXYZ(i, x * k, y, z * k);
+  }
+  crownGeo.translate(0, trunkH, 0);
+  crownGeo.computeVertexNormals();
+  parts.push(crownGeo);
+
+  // Curved organic saguaro arms
+  const addArm = (pts: Vector3[], armR: number) => {
+    const curve = new CatmullRomCurve3(pts);
+    const tubSeg = detailed ? 16 : 7;
+    const armGeo = new TubeGeometry(curve, tubSeg, armR, radSeg, false);
+    const ap = armGeo.getAttribute("position");
+    const ringStride = radSeg + 1;
+    for (let s = 0; s <= tubSeg; s++) {
+      const t = s / tubSeg;
+      const center = curve.getPointAt(t);
+      const taper = (t < 0.18 ? 0.82 + t : 1 - t * 0.1) * (1 - 0.02 * Math.sin(t * Math.PI * 5));
+      for (let j = 0; j < ringStride; j++) {
+        const idx = s * ringStride + j;
+        if (idx >= ap.count) continue;
+        const dx = ap.getX(idx) - center.x, dy = ap.getY(idx) - center.y, dz = ap.getZ(idx) - center.z;
+        const theta = (j / radSeg) * Math.PI * 2;
+        const k = flute(theta, 10, 0.12) * taper;
+        ap.setXYZ(idx, center.x + dx * k, center.y + dy * k, center.z + dz * k);
+      }
+    }
+    armGeo.computeVertexNormals();
+    parts.push(armGeo);
+
+    const tip = curve.getPointAt(1);
+    const cap = new SphereGeometry(armR * 0.9, radSeg, detailed ? 6 : 3, 0, Math.PI * 2, 0, Math.PI / 2);
+    const capP = cap.getAttribute("position");
+    for (let i = 0; i < capP.count; i++) {
+      const x = capP.getX(i), y = capP.getY(i), z = capP.getZ(i);
+      const k = flute(Math.atan2(z, x), 10, 0.11);
+      capP.setXYZ(i, x * k, y, z * k);
+    }
+    cap.translate(tip.x, tip.y, tip.z);
+    cap.computeVertexNormals();
+    parts.push(cap);
   };
-  const column = (r: number, h: number, x: number, y: number) => {
-    const body = rib(new CylinderGeometry(r, r * 1.05, h, 12, 2));
-    body.translate(x, y + h / 2, 0);
-    const top = rib(new SphereGeometry(r, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2));
-    top.translate(x, y + h, 0);
-    return [body, top];
-  };
-  const elbow = (side: number, y: number) => {
-    const arm = new CylinderGeometry(0.22, 0.22, 0.7, 8);
-    arm.rotateZ(Math.PI / 2);
-    arm.translate(side * 0.55, y, 0);
-    return arm;
-  };
-  const g = merge([...column(0.36, 3.4, 0, 0), elbow(-1, 1.5), ...column(0.24, 1.1, -0.85, 1.4), elbow(1, 2.1), ...column(0.24, 0.9, 0.85, 2.0)]);
-  const base = new Color("#4f7038"), tip = new Color("#7c9a52"), c = new Color();
-  return paint(g, (_y, ny, i) => { c.copy(base).lerp(tip, Math.max(0, ny) * 0.6 + rnd(i) * 0.12); return [c.r, c.g, c.b]; });
+
+  addArm([
+    new Vector3(-0.18, 1.32, 0),
+    new Vector3(-0.56, 1.36, 0.04),
+    new Vector3(-0.82, 1.66, 0.06),
+    new Vector3(-0.85, 2.52, 0.04),
+  ], 0.24);
+  addArm([
+    new Vector3(0.18, 1.92, 0),
+    new Vector3(0.54, 1.96, -0.05),
+    new Vector3(0.78, 2.26, -0.06),
+    new Vector3(0.80, 2.96, -0.03),
+  ], 0.23);
+
+  // 3D spine tufts (areoles) & desert blossom buds on near LOD
+  if (detailed) {
+    for (let ring = 0; ring < 6; ring++) {
+      const y = 0.52 + ring * 0.5;
+      for (let rib = 0; rib < 6; rib++) {
+        const a = ((rib * 2 + (ring % 2)) / 12) * Math.PI * 2;
+        const r = trunkR * 1.11;
+        for (const tilt of [-0.35, 0.35]) {
+          const sp = new ConeGeometry(0.011, 0.085, 4);
+          sp.translate(0, 0.042, 0);
+          sp.rotateZ(Math.PI / 2 + tilt);
+          sp.rotateY(-a);
+          sp.translate(Math.cos(a) * r, y, Math.sin(a) * r);
+          spineParts.push(sp);
+        }
+      }
+    }
+    for (let b = 0; b < 3; b++) {
+      const a = b * 2.1 + 0.4;
+      const bud = new SphereGeometry(0.055, 7, 5);
+      bud.scale(0.85, 1.35, 0.85);
+      bud.translate(Math.cos(a) * 0.16, trunkH + trunkR * 0.82, Math.sin(a) * 0.16);
+      budParts.push(bud);
+    }
+  }
+
+  // Paint rich desert saguaro vertex colors: deep valleys, waxy crests, dusty base, sunlit tips
+  const base = new Color("#3e5d2c"), mid = new Color("#5c843e"), tip = new Color("#84a858"), woody = new Color("#6c6742"), c = new Color();
+  const bodyMesh = paint(merge(parts, true), (y, ny, i) => {
+    const hT = Math.max(0, Math.min(1, y / 3.7));
+    c.copy(base).lerp(mid, Math.max(0, ny) * 0.55 + hT * 0.35);
+    c.lerp(tip, Math.max(0, ny - 0.2) * 0.65 + rnd(i) * 0.08);
+    if (y < 0.45) c.lerp(woody, (0.45 - y) / 0.45 * 0.55);
+    return [c.r, c.g, c.b];
+  });
+
+  if (!detailed) return bodyMesh;
+  const spines = paint(merge(spineParts, true), () => [0.91, 0.85, 0.68]);
+  const buds = paint(merge(budParts, true), () => [0.95, 0.78, 0.32]);
+  return merge([bodyMesh, spines, buds], true);
 }
 function boulder() {
   const ico = new IcosahedronGeometry(1.35, 2);
@@ -101,22 +293,30 @@ function deadBush() {
   return paint(merge(parts), () => [0.48, 0.38, 0.28]);
 }
 
-type Part = { geometry: BufferGeometry; far?: BufferGeometry; material: Material; tint?: (p: BiomeProp, i: number) => Color };
+type Part = { geometry: BufferGeometry; far?: BufferGeometry; material: Material; depth?: Material; tint?: (p: BiomeProp, i: number) => Color };
 const BOULDER_TINT: Record<string, string> = { snow: "#dfe4ea", desert: "#d9b98f", forest: "#a7ad9c", highlands: "#b1b0a6" };
+const CACTUS_TINTS = ["#ffffff", "#edf5e1", "#f4eed8", "#e2ecd4"];
 function useParts(): Record<BiomePropKind, Part[]> {
   return useMemo(() => {
     const foliage = new MeshStandardMaterial({ vertexColors: true, roughness: 0.92, side: DoubleSide });
+    applyFoliageWind(foliage);
     const bark = shared("bark", 1.4, "#a08a74"), trunkMaterial = shared("bark", 1.2, "#8f7a66");
     const tree = getTreeGeo(), pineTrunk = trunk(3.2, 0.26);
+    const cactusMat = cactusPbrMaterial();
     const color = new Color();
     return {
       pine: [{ geometry: pineTrunk, material: trunkMaterial }, { geometry: pineFoliage(false), material: foliage }],
       snowpine: [{ geometry: pineTrunk, material: trunkMaterial }, { geometry: pineFoliage(true), material: foliage }],
       oak: [
         { geometry: tree.trunk, material: bark },
-        { geometry: tree.crown, far: treeProxyGeometry(), material: leafMaterial("#ffffff"), tint: (_, i) => color.set(TREE_COLORS[i % TREE_COLORS.length]) },
+        { geometry: tree.crown, far: treeProxyGeometry(), material: leafMaterial("#ffffff"), depth: leafShadowMaterial(), tint: (_, i) => color.set(TREE_COLORS[i % TREE_COLORS.length]) },
       ],
-      cactus: [{ geometry: cactus(), material: new MeshStandardMaterial({ vertexColors: true, roughness: 0.75 }) }],
+      cactus: [{
+        geometry: cactus(true),
+        far: cactus(false),
+        material: cactusMat,
+        tint: (_, i) => color.set(CACTUS_TINTS[i % CACTUS_TINTS.length]),
+      }],
       boulder: [{ geometry: boulder(), material: shared("rock", 2.4, "#ffffff", 0.55), tint: (p) => color.set(BOULDER_TINT[p.biome] ?? "#b1b0a6") }],
       deadbush: [{ geometry: deadBush(), material: new MeshStandardMaterial({ vertexColors: true, roughness: 1 }) }],
     };
@@ -176,6 +376,7 @@ export function Biomes({ quality }: { quality: RenderQuality }) {
               mesh.setMatrixAt(i, scratchDummy.matrix);
               if (part.tint) mesh.setColorAt(i, part.tint(p, i));
             });
+            if (part.depth) mesh.customDepthMaterial = part.depth;
             mesh.castShadow = false;
             mesh.receiveShadow = false;
             mesh.computeBoundingSphere();

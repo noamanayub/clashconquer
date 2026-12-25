@@ -8,6 +8,7 @@ import { CampProps } from "./CampProps";
 import { Lod } from "./lod";
 import { shared, worldMaterial } from "./materials";
 import { Lantern } from "./Props";
+import { clothMaterial } from "./wind";
 
 // Shared cached vertex-colored stone & wood materials + cached merged landmark geometries
 // (eliminates 48 shader-material allocations & heavy RoundedBoxGeometry builds on every <Lod> swap!)
@@ -76,7 +77,7 @@ const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, r
         {kind === "mine" && [-1, 1].map((side) => <mesh key={side} position={[side * 1.4, 0.05, 6]} material={shared("stone", 1, "#696b6a")}><boxGeometry args={[0.12, 0.1, 14]} /></mesh>)}
         {kind === "arena" && [-1, 1].map((side) => <group key={side} position={[side * 22, 0, 0]}>
           <mesh position={[0, 5, 0]}><cylinderGeometry args={[0.12, 0.16, 10, 8]} /><meshStandardMaterial color="#776147" /></mesh>
-          <mesh position={[1.2, 8, 0]}><boxGeometry args={[2.4, 3, 0.08]} /><meshStandardMaterial color="#9d4239" side={DoubleSide} /></mesh>
+          <mesh position={[1.3, 8.3, 0]} material={clothMaterial("flag", "#9d4239", 2.6, 2.8)}><planeGeometry args={[2.6, 2.8, 20, 10]} /></mesh>
         </group>)}
         {kind === "arena" && <mesh position={[0, 0.023, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[ringRadius - 0.2, ringRadius + 0.02, 80]} />

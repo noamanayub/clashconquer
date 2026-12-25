@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { AdditiveBlending, type Group } from "three";
+import type { Group } from "three";
 import { npcAttackProgress, npcCombatProfile, type NpcState } from "@clash/shared";
 import type { RealmConnection } from "../network/connection";
 
@@ -39,12 +39,12 @@ export function NpcWeaponModel({ npc }: { npc: NpcState }) {
   </group>;
 }
 export function NpcAttackEffects({ npc, connection }: { npc: NpcState; connection: RealmConnection }) {
-  const charge = useRef<Group>(null), projectile = useRef<Group>(null), impact = useRef<Group>(null);
+  const charge = useRef<Group>(null), projectile = useRef<Group>(null);
   const profile = npcCombatProfile(npc);
   useFrame(() => {
-    if (!charge.current || !projectile.current || !impact.current) return;
+    if (!charge.current || !projectile.current) return;
     const attack = connection.latest?.civic?.npcs.find((n) => n.id === npc.id)?.attack;
-    charge.current.visible = projectile.current.visible = impact.current.visible = false;
+    charge.current.visible = projectile.current.visible = false;
     if (!attack || !profile) return;
     const now = npcRenderTime(connection), progress = npcAttackProgress(attack, now);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -59,11 +59,6 @@ export function NpcAttackEffects({ npc, connection }: { npc: NpcState; connectio
       attack.from.z + (attack.to.z - attack.from.z) * progress.flight,
     );
     projectile.current.lookAt(attack.to.x, attack.to.y, attack.to.z);
-    const impactAge = attack.finishedAt === null ? -1 : now - attack.finishedAt;
-    const meleeAge = now - attack.releasedAt;
-    impact.current.visible = attack.outcome === "hit" && impactAge >= 0 && impactAge < 300 || !profile.projectileSpeed && attack.outcome === "pending" && meleeAge >= 0 && meleeAge < 180;
-    impact.current.position.set(attack.to.x, attack.to.y + 0.2, attack.to.z);
-    impact.current.scale.setScalar(reduced ? 0.75 : 0.3 + Math.max(0, impactAge) / 300);
   });
   if (!profile) return null;
   return <>
@@ -73,13 +68,8 @@ export function NpcAttackEffects({ npc, connection }: { npc: NpcState; connectio
     </group>
     <group ref={projectile} visible={false}>
       {profile.weapon === "throwing_knife" ? <group rotation={[Math.PI / 2, 0, 0]}><Blade length={0.35} /></group> : <>
-        <mesh><sphereGeometry args={[0.18, 8, 8]} /><meshBasicMaterial color={profile.color} toneMapped={false} /></mesh>
-        {[0.25, 0.5, 0.75].map((z) => <mesh key={z} position={[0, 0, -z]}><sphereGeometry args={[0.12 * (1 - z * 0.7), 6, 6]} /><meshBasicMaterial color={profile.color} transparent opacity={0.6 - z * 0.4} blending={AdditiveBlending} depthWrite={false} /></mesh>)}
+        <mesh><sphereGeometry args={[0.15, 8, 8]} /><meshBasicMaterial color={profile.color} toneMapped={false} /></mesh>
       </>}
-    </group>
-    <group ref={impact} visible={false}>
-      <mesh><icosahedronGeometry args={[0.65, 1]} /><meshBasicMaterial color={profile.color} wireframe transparent opacity={0.8} depthWrite={false} /></mesh>
-      <mesh rotation={[0.2, 0, Math.PI / 4]}><torusGeometry args={[0.6, 0.035, 4, 16, Math.PI * 1.3]} /><meshBasicMaterial color={profile.color} transparent opacity={0.85} blending={AdditiveBlending} depthWrite={false} /></mesh>
     </group>
   </>;
 }

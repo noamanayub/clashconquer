@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PREFERENCES } from "@clash/shared";
-import { bindExplorationCombat, bindExplorationControls, requestGamePointer } from "./controls.ts";
+import { bindPauseMenu, bindExplorationCombat, bindExplorationControls, requestGamePointer } from "./controls.ts";
 
 class Canvas extends EventTarget {
   tabIndex = -1;
@@ -139,4 +139,29 @@ test("canvas activation focuses keyboard input with promise, legacy, rejected, o
     assert.equal(canvas.tabIndex, 0);
     assert.equal(canvas.focused, 1);
   }
+});
+
+test("Escape pauses and resumes once per press, whichever way the browser reports it", () => {
+  const keyboard = new EventTarget(), pointer = Object.assign(new EventTarget(), { pointerLockElement: null as EventTarget | null });
+  let paused = false, panel = false, blocked = false, time = 1000;
+  const dispose = bindPauseMenu({
+    keyboard, pointer, now: () => time, paused: () => paused, blocked: () => blocked, panelOpen: () => panel,
+    closePanel: () => { panel = false; }, onPause: () => { paused = true; }, onResume: () => { paused = false; },
+  });
+  const escape = (extra = {}) => { const e = Object.assign(new Event("keydown", { cancelable: true }), { code: "Escape", ...extra }); keyboard.dispatchEvent(e); time += 1000; return e; };
+  const lock = (held: boolean) => { pointer.pointerLockElement = held ? pointer : null; pointer.dispatchEvent(new Event("pointerlockchange")); };
+  escape(); assert.equal(paused, true, "free mouse: pauses");
+  escape({ repeat: true }); assert.equal(paused, true, "holding the key does not flicker");
+  escape(); assert.equal(paused, false, "resumes");
+  lock(true); lock(false); time += 1000; assert.equal(paused, true, "captured mouse, no key event");
+  escape(); assert.equal(paused, false);
+  lock(true); lock(false); time += 10; escape(); assert.equal(paused, true, "release reported before the key");
+  escape(); assert.equal(paused, false);
+  lock(true); escape(); lock(false); assert.equal(paused, true, "key reported before the release");
+  escape();
+  panel = true; escape(); assert.deepEqual([panel, paused], [false, false], "closes the map first");
+  blocked = true; assert.equal(escape().defaultPrevented, false, "an open dialog closes itself"); lock(true); lock(false);
+  assert.equal(paused, false);
+  keyboard.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { code: "F5" }));
+  dispose(); blocked = false; escape(); assert.equal(paused, false);
 });

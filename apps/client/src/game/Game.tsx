@@ -1,14 +1,16 @@
-import { memo, Suspense, useCallback, useEffect, useMemo, useState, useRef, type RefObject } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState, useRef, type RefObject } from "react";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Physics } from "@react-three/rapier";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Backpack,
+  Clapperboard,
   Compass,
   Footprints,
   Heart,
   Maximize,
+  Pause,
   Settings,
   Shield,
   Skull,
@@ -53,17 +55,31 @@ import InventoryPanel from "./InventoryPanel";
 import ArenaView from "./ArenaView";
 import Residents from "./Residents";
 import CivicEffects from "./CivicEffects";
+import Vfx from "./Vfx";
 import Jail from "./Jail";
 import PrisonMap from "./PrisonMap";
 import { WorldMap, WorldMinimap } from "./WorldMap";
 import { routeConstructionKey, routeGridPosition, type RouteRequest, type RouteResponse, type Waypoint } from "./world-route";
 import CivicHud from "./CivicHud";
+import { cinematicFor } from "./cinematic";
 import { useAmbience } from "./audio";
-import { focusGameCanvas, requestGamePointer } from "./controls";
+import { bindPauseMenu, focusGameCanvas, requestGamePointer } from "./controls";
 import { isDoorOpen, nearestDoor } from "./doors";
 import { findSeat } from "./seats";
-function SceneReady({ onReady }: { onReady: () => void }) {
-  useEffect(onReady, [onReady]);
+function SceneReady({ quality, onReady }: { quality: SceneQuality; onReady: () => void }) {
+  const { gl, scene, camera } = useThree();
+  // Compile every material already in the world behind the loading screen: a shader compiled the
+  // first time something comes into view freezes the game mid-stride.
+  useEffect(() => {
+    let live = true;
+    const ready = () => { if (live) onReady(); };
+    // materials are drawn into the cinematic target, which needs its own shader variants
+    gl.setRenderTarget(cinematicFor(gl, quality).scene);
+    gl.compileAsync(scene, camera).then(ready, ready);
+    gl.setRenderTarget(null);
+    return () => { live = false; };
+    // only the first quality is warmed up, so `quality` is left out on purpose
+  }, [gl, scene, camera, onReady]);
   return null;
 }
 type SceneQuality = "low" | "medium" | "high";
@@ -106,6 +122,7 @@ const WorldCanvas = memo(function WorldCanvas({
   players,
   appearance,
   equipment,
+  paused,
   blocked,
   onState,
   onCapture,
@@ -125,6 +142,7 @@ const WorldCanvas = memo(function WorldCanvas({
   players: ConnectionView["players"];
   appearance: NonNullable<ReturnType<typeof useSession>["profile"]>["appearance"];
   equipment: ConnectionView["inventory"]["publicEquipment"];
+  paused: boolean;
   blocked: boolean;
   onState: (state: PlayerState) => void;
   onCapture: (locked: boolean) => void;
@@ -140,12 +158,13 @@ const WorldCanvas = memo(function WorldCanvas({
           ? 0.85
           : [1, quality === "high" ? 1.25 : 1]
       }
-      camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 380 }}
+      camera={{ position: [0, 4, 19], fov: 52, near: 0.1, far: 540 }}
       gl={{
-        antialias: prefs.quality !== "low",
+        antialias: false, // the cinematic target is multisampled instead
         powerPreference: "high-performance",
       }}
       onCreated={({ gl }) => {
+        gl.debug.checkShaderErrors = import.meta.env.DEV; // reading the logs stalls the GPU
         gl.domElement.addEventListener("webglcontextlost", (event) => {
           event.preventDefault();
           onContextLost();
@@ -155,7 +174,7 @@ const WorldCanvas = memo(function WorldCanvas({
     >
       <Suspense fallback={null}>
         <SceneFrameBudget quality={quality} onSlow={reduceSceneQuality} />
-        <Physics key={civic?.zone ?? "village"} timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
+        <Physics key={civic?.zone ?? "village"} paused={paused} timeStep={WORLD_DT} updatePriority={-100} gravity={[0, -20, 0]}>
           {civic?.zone === "jail" ? (
             <Jail
               unlockedDoors={civic.unlockedJailDoors}
@@ -173,6 +192,7 @@ const WorldCanvas = memo(function WorldCanvas({
           )}
           <Residents connection={connection} npcs={civic?.npcs ?? EMPTY_NPCS} labels={labels.current} quality={quality} reduced={reducedMotion} />
           <CivicEffects connection={connection} civic={civic} />
+          <Vfx connection={connection} reduced={reducedMotion} />
           <ResourceNodes
             nodes={zoneNodes}
             activeNodeId={activeNodeId}
@@ -194,7 +214,7 @@ const WorldCanvas = memo(function WorldCanvas({
               </mesh>
             </group>
           ))}
-          <SceneReady onReady={onReady} />
+          <SceneReady quality={quality} onReady={onReady} />
           <RemotePlayers
             players={players}
             connection={connection}
@@ -205,6 +225,7 @@ const WorldCanvas = memo(function WorldCanvas({
             appearance={appearance}
             equipment={equipment}
             preferences={prefs}
+            quality={quality}
             blocked={blocked}
             onState={onState}
             onCapture={onCapture}
@@ -215,7 +236,12 @@ const WorldCanvas = memo(function WorldCanvas({
   );
 });
 
+const Intro = lazy(() => import("./intro/Intro"));
 export default function Game() {
+  // the opening story plays before the world connects, once per account on this browser
+  const { profile } = useSession(), seen = `clash-story-seen:${profile!.id}`, prefs = profile!.preferences;
+  const [story, setStory] = useState(() => { try { return !localStorage.getItem(seen); } catch { return false; } });
+  const endStory = useCallback(() => { try { localStorage.setItem(seen, "1"); } catch { /* storage blocked: the story stays available from the pause menu */ } setStory(false); }, [seen]);
   if (window.matchMedia("(pointer: coarse) and (max-width: 767px)").matches)
     return (
       <main className="center-page">
@@ -226,19 +252,27 @@ export default function Game() {
         </Link>
       </main>
     );
-  return <PublicConnectedGame />;
+  if (story)
+    return (
+      <Suspense fallback={<Spinner label="Once, in Lahore…" />}>
+        <Intro appearance={profile!.appearance} quality={prefs.quality} volume={prefs.volume} reducedMotion={prefs.reducedMotion} onDone={endStory} />
+      </Suspense>
+    );
+  return <PublicConnectedGame onStory={() => setStory(true)} />;
 }
-function PublicConnectedGame() {
+function PublicConnectedGame({ onStory }: { onStory: () => void }) {
   const { profile } = useSession();
   const realm = useRealm(profile!.id, "public");
-  return <ConnectedGame realm={realm} />;
+  return <ConnectedGame realm={realm} onStory={onStory} />;
 }
 export function ConnectedGame({
   realm,
   isOwner = false,
+  onStory,
 }: {
   realm: { connection: RealmConnection; view: ConnectionView };
   isOwner?: boolean;
+  onStory?: () => void;
 }) {
   const { profile } = useSession();
   const navigate = useNavigate();
@@ -261,6 +295,7 @@ export function ConnectedGame({
     [sound, setSound] = useState(false),
     [focusLost, setFocusLost] = useState(false),
     [mapOpen, setMapOpen] = useState(false),
+    [paused, setPaused] = useState(false),
     [contextLost, setContextLost] = useState(false);
   const [waypoint, setWaypoint] = useState<Waypoint | null>(null);
   const [routeResult, setRouteResult] = useState<RouteResponse | null>(null);
@@ -306,26 +341,43 @@ export function ConnectedGame({
       );
   }, []);
   useEffect(load, [load]);
+  const inArena = (view.locationState === "ARENA" && !!view.arena) ||
+    (view.spectatorProjection?.mode === "arena" && !!view.spectatorProjection.arenaState);
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (mapOpen) return;
-      if (
-        event.code === "Escape" &&
-        !settings &&
-        !inventoryOpen &&
-        !document.pointerLockElement
-      )
-        setSettings(true);
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [settings, inventoryOpen, mapOpen]);
+    if (inArena) setPaused(false);
+  }, [inArena]);
+  // Always the latest state for the handlers below, which stay bound for the whole session.
+  const escapeState = useRef({ paused, mapOpen, inventoryOpen, settings, away: false });
+  useLayoutEffect(() => {
+    escapeState.current = { paused, mapOpen, inventoryOpen, settings, away: inArena || contextLost };
+  });
+  const resume = useCallback(() => {
+    setPaused(false);
+    const canvas = document.querySelector<HTMLCanvasElement>(".game-canvas canvas");
+    if (canvas) void requestGamePointer(canvas);
+  }, []);
+  useEffect(() => bindPauseMenu({
+    keyboard: window,
+    pointer: document,
+    paused: () => escapeState.current.paused,
+    // Dialogs & backpack handle their own close; the arena has its own controls.
+    blocked: () =>
+      escapeState.current.away ||
+      escapeState.current.inventoryOpen ||
+      escapeState.current.settings ||
+      !!document.querySelector("dialog[open]"),
+    panelOpen: () => escapeState.current.mapOpen,
+    closePanel: () => setMapOpen(false),
+    onPause: () => setPaused(true),
+    onResume: resume,
+  }), [resume]);
   // I: open / close the 24-slot backpack and equipment loadout modal
   useEffect(() => {
     const toggleInventory = (event: KeyboardEvent) => {
       if (
         event.code !== "KeyI" ||
         event.repeat ||
+        paused ||
         mapOpen ||
         settings ||
         contextLost ||
@@ -335,12 +387,14 @@ export function ConnectedGame({
       )
         return;
       event.preventDefault();
+      escapeState.current.inventoryOpen = !escapeState.current.inventoryOpen;
+      if (document.pointerLockElement) document.exitPointerLock();
       connection.clearInventoryNotice();
       setInventoryOpen((open) => !open);
     };
     window.addEventListener("keydown", toggleInventory);
     return () => window.removeEventListener("keydown", toggleInventory);
-  }, [settings, contextLost, connection, mapOpen]);
+  }, [paused, settings, contextLost, connection, mapOpen]);
   const toggleMap = useCallback(() => {
     if (document.pointerLockElement) document.exitPointerLock();
     setMapOpen((open) => !open);
@@ -351,6 +405,7 @@ export function ConnectedGame({
       if (
         event.code !== "KeyM" ||
         event.repeat ||
+        paused ||
         settings ||
         inventoryOpen ||
         contextLost ||
@@ -365,12 +420,13 @@ export function ConnectedGame({
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, [settings, inventoryOpen, contextLost, view.tradeTarget, toggleMap]);
+  }, [paused, settings, inventoryOpen, contextLost, view.tradeTarget, toggleMap]);
   // F: challenge nearest nearby player to a 1v1 duel; Y/N: respond to incoming challenge
   useEffect(() => {
     const onDuelHotkey = (event: KeyboardEvent) => {
       if (
         event.repeat ||
+        paused ||
         settings ||
         inventoryOpen ||
         contextLost ||
@@ -641,14 +697,15 @@ export function ConnectedGame({
           players={view.players}
           appearance={profile!.appearance}
           equipment={inventory.publicEquipment}
-          blocked={settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || mapOpen}
+          paused={paused}
+          blocked={paused || settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || mapOpen}
           onState={onState}
           onCapture={onCapture}
           onReady={onReady}
           onContextLost={onContextLost}
         />
       </div>
-      <CivicHud connection={connection} view={view} blocked={settings || inventoryOpen || contextLost || isSpectator || mapOpen} />
+      <CivicHud connection={connection} view={view} blocked={paused || settings || inventoryOpen || contextLost || isSpectator || mapOpen} />
       <div className="player-labels" aria-label="Village residents">
         {(view.civic?.npcs ?? [])
           .filter((npc) => {
@@ -799,19 +856,21 @@ export function ConnectedGame({
           {view.message}
         </div>
       )}
-      {!sceneReady && (
-        <div className="world-loading" role="status">
-          <Compass size={25} />
-          <span>Preparing terrain & character…</span>
-        </div>
-      )}
+      {!sceneReady && <Spinner label="Raising the village and lighting the lanterns…" />}
       <div className="game-profile hud-panel">
-        <div className="hud-portrait">
-          <Shield size={28} />
+        <div className="hud-crest-wrap">
+          <div className="hud-portrait">
+            <Shield size={24} />
+          </div>
+          <span className="hud-level-gem" title={`Level ${progression.level}`}>
+            <span>{progression.level}</span>
+          </span>
         </div>
-        <div>
-          <strong>{profile!.username}</strong>
-          {inventory.shadow !== undefined && <span className="world-wallet" aria-label="Shadow wallet">{inventory.shadow} Shadow</span>}
+        <div className="hud-bars-col">
+          <div className="hud-name-row">
+            <strong>{profile!.username}</strong>
+            {inventory.shadow !== undefined && <span className="world-wallet" aria-label="Shadow wallet">{inventory.shadow} Shadow</span>}
+          </div>
           <span className="hud-class">
             {(() => {
               const weaponId = inventory.publicEquipment.weapon;
@@ -830,11 +889,9 @@ export function ConnectedGame({
                   : `DMG ${inventory.stats.attack}`;
               return (
                 <>
-                  LV {progression.level} ({progression.xp} XP) · {dmgText} · DEF{" "}
-                  {inventory.stats.defense} · BAG {inventory.items.length}/
-                  {inventory.capacity}
+                  {progression.xp} XP, {dmgText}, DEF {inventory.stats.defense}, BAG {inventory.items.length}/{inventory.capacity}
                   {view.penaltyUntil && view.penaltyUntil > Date.now()
-                    ? ` · PENALTY -25% (${Math.ceil((view.penaltyUntil - Date.now()) / 60_000)}m)`
+                    ? `, PENALTY -25% (${Math.ceil((view.penaltyUntil - Date.now()) / 60_000)}m)`
                     : ""}
                 </>
               );
@@ -852,7 +909,7 @@ export function ConnectedGame({
             <label>
               <Heart size={10} />
               {vitals.hp} / {vitals.maxHp}
-              {vitals.hp <= 30 ? " · LOW" : ""}
+              {vitals.hp <= 30 ? " (LOW)" : ""}
             </label>
           </div>
           <div
@@ -880,7 +937,6 @@ export function ConnectedGame({
             <span
               style={{
                 width: `${(vitals.energy / vitals.maxEnergy) * 100}%`,
-                background: "#4c86b8",
               }}
             />
             <label>
@@ -1715,6 +1771,30 @@ export function ConnectedGame({
             Return to dashboard
           </Link>
         </Modal>
+      )}
+      {paused && (
+        <div className="pause-overlay" role="dialog" aria-modal="true" aria-label="Game paused">
+          <div className="pause-card">
+            <div className="pause-icon">
+              <Pause size={22} />
+            </div>
+            <h2>Game Paused</h2>
+            <p>
+              Press <span className="pause-key">Esc</span> to resume
+            </p>
+            <button className="button button-primary" autoFocus onClick={resume}>
+              Resume
+            </button>
+            <button className="button button-quiet" onClick={() => { setPaused(false); setSettings(true); }}>
+              <Settings size={16} /> Settings
+            </button>
+            {onStory && (
+              <button className="button button-quiet" onClick={onStory}>
+                <Clapperboard size={16} /> Watch story
+              </button>
+            )}
+          </div>
+        </div>
       )}
       <button className="sr-only" onClick={() => setSettings(true)}>
         <Maximize />

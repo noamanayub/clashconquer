@@ -1,6 +1,19 @@
 // Verlet cloth for the hero's optional drapery (cape, tassets, scarf): collides with body proxies and trails with motion.
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, type MeshStandardMaterial, Vector3 } from "three";
 
+/** a sphere, or a capsule when it has a second end */
+export interface ClothCollider { p: Vector3; q?: Vector3; r: number }
+/**
+ * What the cloth lies on: it stays on the `normal` side of `point`. Where something is worn over it
+ * (a pack or a shield on the back) it is also held flat beneath it, within `gap` of the surface.
+ */
+export interface ClothSurface {
+  point: Vector3;
+  normal: Vector3;
+  up?: Vector3;
+  cover?: { bottom: number; half: number; gap: number } | null;
+}
+
 export class Cloth {
   nx: number;
   ny: number;
@@ -9,6 +22,7 @@ export class Cloth {
   nrm: Float32Array;
   links: number[] = [];
   rest: number[] = [];
+  private stiffness: number[] = [];
   geo = new BufferGeometry();
   mesh: Mesh;
   ready = false;
@@ -36,11 +50,12 @@ export class Cloth {
     const uv = new Float32Array(n * 2),
       idx: number[] = [],
       id = (i: number, j: number) => j * nx + i,
-      link = (a: number, b: number) => {
+      link = (a: number, b: number, stiffness = 1) => {
         const rowA = Math.floor(a / nx), rowB = Math.floor(b / nx),
           xA = ((a % nx) / (nx - 1) - 0.5) * this.widths[rowA],
           xB = ((b % nx) / (nx - 1) - 0.5) * this.widths[rowB];
         this.links.push(a, b);
+        this.stiffness.push(stiffness);
         this.rest.push(Math.hypot(xB - xA, (rowB - rowA) * this.rowHeight));
       };
     for (let j = 0; j < ny; j++)
@@ -53,9 +68,9 @@ export class Cloth {
           link(id(i + 1, j), id(i, j + 1));
           idx.push(id(i, j), id(i, j + 1), id(i + 1, j), id(i + 1, j), id(i, j + 1), id(i + 1, j + 1));
         }
-        // bending springs, so the cloth folds in soft curves rather than creasing at every row
-        if (j < ny - 2) link(id(i, j), id(i, j + 2));
-        if (i < nx - 2) link(id(i, j), id(i + 2, j));
+        // weak bending springs: enough to round the folds, not enough to hold the cape flat like a board
+        if (j < ny - 2) link(id(i, j), id(i, j + 2), 0.12);
+        if (i < nx - 2) link(id(i, j), id(i + 2, j), 0.2);
       }
     this.geo.setAttribute("position", new Float32BufferAttribute(this.pos.slice(), 3));
     this.geo.setAttribute("uv", new Float32BufferAttribute(uv, 2));
@@ -68,12 +83,12 @@ export class Cloth {
     dt: number,
     inv: Matrix4,
     anchors: Vector3[],
-    spheres: { p: Vector3; r: number }[],
+    colliders: ClothCollider[],
     time: number,
     // follow: how much of the body's motion the cloth is carried along with each frame; the rest it
     // has to catch up with through its links, which is what makes it swing and trail
     o: { gravity: number; wind: number; drag: number; damp: number; airflow?: Vector3; follow?: number },
-    backPlane?: { point: Vector3; normal: Vector3 },
+    surface: ClothSurface,
     frame?: Matrix4,
   ) {
     const { nx, ny, pos, prev, nrm } = this,
@@ -121,7 +136,7 @@ export class Cloth {
         nrm[k + 1] = nyv / l;
         nrm[k + 2] = nzv / l;
       }
-    const h = 1 / 60;
+    const h = 1 / 60, rush = o.airflow?.length() ?? 0;
     this.accumulator += Math.min(dt, 1 / 30);
     const steps = Math.min(2, Math.floor((this.accumulator + 1e-9) / h));
     this.accumulator = Math.max(0, this.accumulator - steps * h);
@@ -141,9 +156,11 @@ export class Cloth {
         pos[k + 1] += vy - nrm[k + 1] * vn * o.drag + o.gravity * h * h;
         pos[k + 2] += vz - nrm[k + 2] * vn * o.drag + nrm[k + 2] * flutter * h * h * 0.6;
         if (o.airflow) {
-          pos[k] += (o.airflow.x * gust + nrm[k] * wave * free * 2) * h * h;
+          // folds travel down the cloth and grow with the air rushing past
+          const ripple = (wave + 0.6 * Math.sin(time * 9.1 - Math.floor(p / nx) * 1.1 - (p % nx) * 1.4)) * free * (1.6 + rush * 0.55);
+          pos[k] += (o.airflow.x * gust + nrm[k] * ripple) * h * h;
           pos[k + 1] += (o.airflow.y * gust + free * Math.sin(time * 4 - p / nx) * 0.7) * h * h;
-          pos[k + 2] += (o.airflow.z * gust + nrm[k] * wave * free * 2) * h * h;
+          pos[k + 2] += (o.airflow.z * gust + nrm[k + 2] * ripple) * h * h;
         }
       }
       for (let i = 0; i < nx; i++) {
@@ -161,7 +178,7 @@ export class Cloth {
             wa = a < nx ? 0 : this.inverseMass(a), wb = b < nx ? 0 : this.inverseMass(b),
             w = wa + wb;
           if (!w) continue;
-          const diff = (dist - this.rest[l]) / dist / w;
+          const diff = ((dist - this.rest[l]) / dist / w) * this.stiffness[l];
           pos[ka] += dx * diff * wa;
           pos[ka + 1] += dy * diff * wa;
           pos[ka + 2] += dz * diff * wa;
@@ -169,30 +186,7 @@ export class Cloth {
           pos[kb + 1] -= dy * diff * wb;
           pos[kb + 2] -= dz * diff * wb;
         }
-        for (let p = nx; p < n; p++) {
-          const k = p * 3;
-          for (let ci = 0; ci < spheres.length; ci++) {
-            const c = spheres[ci]!;
-            if (c.r <= 0) continue;
-            const dx = pos[k] - c.p.x, dy = pos[k + 1] - c.p.y, dz = pos[k + 2] - c.p.z,
-              d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < c.r * c.r) {
-              const d = Math.sqrt(d2) || 1e-6, f = c.r / d;
-              pos[k] = c.p.x + dx * f;
-              pos[k + 1] = c.p.y + dy * f;
-              pos[k + 2] = c.p.z + dz * f;
-            }
-          }
-          if (backPlane) {
-            const { point, normal } = backPlane,
-              distance = (pos[k] - point.x) * normal.x + (pos[k + 1] - point.y) * normal.y + (pos[k + 2] - point.z) * normal.z;
-            if (distance < 0) {
-              pos[k] -= normal.x * distance;
-              pos[k + 1] -= normal.y * distance;
-              pos[k + 2] -= normal.z * distance;
-            }
-          }
-        }
+        if (it % 2) this.collide(colliders, surface);
       }
       for (let p = nx; p < n; p++) {
         const k = p * 3,
@@ -205,6 +199,8 @@ export class Cloth {
         }
       }
     }
+    // the body moves on every rendered frame, the simulation only every 1/60 s
+    this.collide(colliders, surface);
     const attr = this.geo.getAttribute("position"),
       v = this.particle;
     for (let p = 0; p < n; p++) {
@@ -214,12 +210,50 @@ export class Cloth {
     attr.needsUpdate = true;
     this.geo.computeVertexNormals();
   }
+  private collide(colliders: ClothCollider[], { point, normal, up, cover }: ClothSurface) {
+    const { nx, ny, pos } = this;
+    for (let k = nx * 3; k < nx * ny * 3; k += 3) {
+      for (let ci = 0; ci < colliders.length; ci++) {
+        const { p, q, r } = colliders[ci]!;
+        if (r <= 0) continue;
+        let cx = p.x, cy = p.y, cz = p.z;
+        if (q) {
+          const ax = q.x - cx, ay = q.y - cy, az = q.z - cz,
+            t = Math.max(0, Math.min(1, ((pos[k] - cx) * ax + (pos[k + 1] - cy) * ay + (pos[k + 2] - cz) * az) / (ax * ax + ay * ay + az * az || 1)));
+          cx += ax * t; cy += ay * t; cz += az * t;
+        }
+        let dx = pos[k] - cx, dy = pos[k + 1] - cy, dz = pos[k + 2] - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= r * r) continue;
+        // a limb that overtook the cloth pushes it back out of the side it is worn on, not through the body
+        const side = dx * normal.x + dy * normal.y + dz * normal.z;
+        if (side < 0) { dx -= 2 * side * normal.x; dy -= 2 * side * normal.y; dz -= 2 * side * normal.z; }
+        const f = r / (Math.sqrt(d2) || 1e-6);
+        pos[k] = cx + dx * f;
+        pos[k + 1] = cy + dy * f;
+        pos[k + 2] = cz + dz * f;
+      }
+      const dx = pos[k] - point.x, dy = pos[k + 1] - point.y, dz = pos[k + 2] - point.z,
+        out = dx * normal.x + dy * normal.y + dz * normal.z;
+      let push = Math.max(0, -out);
+      if (cover && up) {
+        const y = dx * up.x + dy * up.y + dz * up.z,
+          x = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - out * out - y * y));
+        if (y > cover.bottom && x < cover.half) push ||= Math.min(0, cover.gap - out);
+      }
+      if (push) {
+        pos[k] += normal.x * push;
+        pos[k + 1] += normal.y * push;
+        pos[k + 2] += normal.z * push;
+      }
+    }
+  }
   /** Ultra-lightweight analytical wind drape for distant NPCs/players (zero Verlet collision overhead). */
-  updateSimple(inv: Matrix4, anchors: Vector3[], backNormal: Vector3, time: number, speed: number) {
+  updateSimple(inv: Matrix4, anchors: Vector3[], surface: ClothSurface, time: number, speed: number) {
     const { nx, ny, pos } = this;
     const drop = this.rowHeight;
     const center = this.centerScratch.copy(anchors[0]).add(anchors[nx - 1]).multiplyScalar(0.5);
-    const back = this.backDirScratch.copy(backNormal).normalize();
+    const back = this.backDirScratch.copy(surface.normal);
     const attr = this.geo.getAttribute("position"), v = this.particle;
     for (let j = 0; j < ny; j++) {
       const frac = j / (ny - 1);
@@ -228,9 +262,11 @@ export class Cloth {
       for (let i = 0; i < nx; i++) {
         const a = anchors[i], idx = j * nx + i, k = idx * 3;
         const wave = Math.sin(time * 3.8 - j * 0.55 + i * 0.7) * (0.015 + speed * 0.035) * frac;
-        const wx = center.x + (a.x - center.x) * spread + back.x * (billow + wave);
+        let wx = center.x + (a.x - center.x) * spread + back.x * (billow + wave);
         const wy = a.y - j * drop + billow * 0.35;
-        const wz = center.z + (a.z - center.z) * spread + back.z * (billow + wave);
+        let wz = center.z + (a.z - center.z) * spread + back.z * (billow + wave);
+        const inside = (wx - surface.point.x) * back.x + (wy - surface.point.y) * back.y + (wz - surface.point.z) * back.z;
+        if (j && inside < 0) { wx -= back.x * inside; wz -= back.z * inside; }
         pos[k] = wx; pos[k + 1] = wy; pos[k + 2] = wz;
         v.set(wx, wy, wz).applyMatrix4(inv);
         attr.setXYZ(idx, v.x, v.y, v.z);

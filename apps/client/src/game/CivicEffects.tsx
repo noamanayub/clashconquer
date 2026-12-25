@@ -64,10 +64,6 @@ export default memo(function CivicEffects({ connection, civic }: { connection: R
       const color = ELEMENT_COLORS[effect.element];
       return <group key={`${effect.targetId}:${effect.element}`} position={[target.x, "y" in target ? target.y - 1 : 0, target.z]}>
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.07, 0]}><ringGeometry args={[0.4, 0.47, 20]} /><meshBasicMaterial color={color} transparent opacity={0.8} /></mesh>
-        {[-1, 0, 1].map((side) => <mesh key={side} position={[side * 0.24, 0.55 + Math.abs(side) * 0.2, 0.12]}>
-          {effect.element === "fire" ? <coneGeometry args={[0.08, 0.35, 5]} /> : <octahedronGeometry args={[0.09]} />}
-          <meshBasicMaterial color={color} transparent opacity={0.75} />
-        </mesh>)}
       </group>;
     })}
   </group>;
