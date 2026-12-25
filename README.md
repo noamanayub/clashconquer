@@ -10,6 +10,10 @@ An open-source multiplayer 3D fantasy RPG and combat world built with React Thre
 
 ![Greenvalley World Montage](docs/screenshots/world-montage.jpg)
 
+| The Cliff | The Deo |
+|---|---|
+| ![The Cliff Scene](docs/screenshots/cliff-scene.jpg) | ![The Deo Giant Scene](docs/screenshots/deo-giant.jpg) |
+
 ## Prerequisites
 
 - **Node.js** `22.18.0` or newer
