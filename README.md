@@ -8,12 +8,7 @@ An open-source multiplayer 3D fantasy RPG and combat world built with React Thre
 
 ## Game Gallery
 
-### Greenvalley 3D World
 ![Greenvalley World Montage](docs/screenshots/world-montage.jpg)
-
-| Story Intro Boss Encounter | Dimensional Portal Sequence |
-|---|---|
-| ![Story Boss Encounter](docs/screenshots/story-boss.jpg) | ![Dimensional Portal](docs/screenshots/portal-intro.jpg) |
 
 ## Prerequisites
 
