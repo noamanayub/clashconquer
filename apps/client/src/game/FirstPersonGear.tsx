@@ -4,7 +4,7 @@ import { BackSide, type Material } from "three";
 import { ELEMENT_COLORS, ITEM_DEFINITIONS, isPotion, type ItemId } from "@clash/shared";
 import { gearMats, shieldLooks, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
 import { sword, SWORD_GRIP } from "./avatar-parts";
-import { BOTTLE_LEVEL, KNUCKLES, bottle, shieldBack } from "./held-gear";
+import { BOTTLE_LEVEL, bottle, hang, shieldBack } from "./held-gear";
 
 /** the space of what the closed hand holds: +y leaves the fist past the thumb, +x past the knuckles */
 function Gripped({ side, at = SWORD_GRIP.at, children }: { side: -1 | 1; at?: readonly [number, number, number]; children: ReactNode }) {
@@ -21,16 +21,19 @@ export function FirstPersonSword({ item, side }: { item: SwordId; side: -1 | 1 }
 }
 
 export function FirstPersonShield({ item, side }: { item: ItemId; side: -1 | 1 }) {
-  const back = shieldBack(item === "wooden_shield"), looks = useMemo(() => shieldLooks()[item], [item]), mats = gearMats();
+  const round = item === "wooden_shield", back = shieldBack(round), looks = useMemo(() => shieldLooks()[item], [item]), mats = gearMats();
   const inlay = item === "fire_shield" ? mats.fireBlade : item === "lightning_shield" ? mats.lightningBlade : null;
   return <Gripped side={side}>
-    <group rotation-y={Math.PI / 2 + side * 0.12}>
-      {looks?.map(([geometry, material]) => <mesh key={geometry.uuid} position-z={KNUCKLES} geometry={geometry} material={material} />)}
-      <mesh geometry={back.boards} material={mats.planks} />
+    <group rotation-y={Math.PI / 2 + side * 0.32}>
+      <group position={hang(round, side)}>
+        {looks?.map(([geometry, material]) => <mesh key={geometry.uuid} geometry={geometry} material={material} />)}
+        <mesh geometry={back.boards} material={mats.planks} />
+        <mesh geometry={back.nails} material={mats.iron} />
+        {inlay && <mesh geometry={back.inlay} material={inlay} />}
+      </group>
       <mesh geometry={back.battens} material={mats.timber} />
       <mesh geometry={back.iron} material={mats.iron} />
       <mesh geometry={back.grip} material={mats.wrap} />
-      {inlay && <mesh geometry={back.inlay} material={inlay} />}
     </group>
   </Gripped>;
 }
@@ -46,7 +49,7 @@ export function FirstPersonPotion({ item }: { item: ItemId | null }) {
   if (!backGlass) {
     backGlass = mats.glass.clone();
     backGlass.side = BackSide;
-    backGlass.opacity = 0.42;
+    backGlass.opacity = 0.6;
   }
   return <Gripped side={1} at={FLASK_AT}>
     <mesh geometry={potion} material={tonic} />

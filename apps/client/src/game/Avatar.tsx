@@ -664,6 +664,7 @@ function evalPunchPhases(at: number, kind: PunchKind) {
   return out;
 }
 
+const MIRROR = [-1, 1, 1] as const;
 const Avatar = memo(function Avatar({
   appearance,
   equipment,
@@ -878,6 +879,7 @@ const Avatar = memo(function Avatar({
     out.getWorldQuaternion(w.q);
     w.invQ.copy(w.q).invert();
     const lv = w.lv.copy(s.vel).applyQuaternion(w.invQ);
+    lv.x = -lv.x; // into the mirrored rig, like `turn` below
 
     // ---- target pose (reuses scratch object — zero GC) ----
     const t = w.poseScratch;
@@ -1255,7 +1257,7 @@ const Avatar = memo(function Avatar({
     // Lean into turns
     const fw = world.current.tmp.set(0, 0, 1).applyQuaternion(world.current.q),
       yaw = Math.atan2(fw.x, fw.z),
-      turn = Number.isNaN(s.yaw) ? 0 : Math.atan2(Math.sin(yaw - s.yaw), Math.cos(yaw - s.yaw)) / Math.max(dt, 1e-3);
+      turn = Number.isNaN(s.yaw) ? 0 : Math.atan2(Math.sin(s.yaw - yaw), Math.cos(s.yaw - yaw)) / Math.max(dt, 1e-3);
     s.yaw = yaw;
     s.bank += ((moving ? Math.max(-0.22, Math.min(0.22, turn * 0.035)) : 0) - s.bank) * Math.min(1, dt * 6);
     R.pivot.rotation.z = -s.bank;
@@ -1787,7 +1789,7 @@ const Avatar = memo(function Avatar({
         }
         const airborne = a === "Jump" ? 1 : 0;
         w.airflow.set(
-          Math.sin(s.time * 1.7) * 0.65 - Math.max(-4, Math.min(4, lv.x * 0.8 + turn * 0.45)),
+          Math.sin(s.time * 1.7) * 0.65 + Math.max(-4, Math.min(4, lv.x * 0.8 + turn * 0.45)),
           speed * 0.8 + sp * 0.75,
           -(1 + speed * speed * 7 + sp * 5.5 + airborne * 2),
         ).applyQuaternion(w.q);
@@ -1843,7 +1845,8 @@ const Avatar = memo(function Avatar({
   });
 
   return (
-    <group ref={outer}>
+    // the rig is built with its sword arm on +x, which is the left of someone who faces +z: this mirror makes it the right
+    <group ref={outer} scale={MIRROR}>
       {isShield(equipment?.offhand) && <ShieldBarrier meshRef={barrier} shield={equipment?.offhand}
         stamina={shieldStamina} reducedMotion={reducedMotion} />}
     </group>

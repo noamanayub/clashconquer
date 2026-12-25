@@ -4,18 +4,22 @@
 import {
   type BufferGeometry,
   Color,
+  CustomBlending,
   CylinderGeometry,
-  ExtrudeGeometry,
+  DoubleSide,
   MeshStandardMaterial,
-  Shape,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
   SphereGeometry,
   TorusGeometry,
   BoxGeometry,
   Vector3,
 } from "three";
-import { ELEMENT_COLORS, type ItemId } from "@clash/shared";
-import { G, PI, bump, clamp, colorize, merged, mix, smoothPath, tube, type V3 } from "./avatar-geo";
+import { type ItemId } from "@clash/shared";
+import { G, PI, TAU, bump, clamp, colorize, merged, mix, type V3 } from "./avatar-geo";
 import { nrm, tex } from "./avatar-textures";
+import { beam, plate, turned, type PlateRing, type Point } from "./gear-geo";
+import { fireBlade, fireFace, forgedTile, gemBlade, ironBlade, ironFace, lightningBlade, lightningFace, planks, stoneBlade, timberTile, woodBlade } from "./gear-textures";
 
 const v3 = (x: number, y: number, z: number) => new Vector3(x, y, z);
 
@@ -26,36 +30,71 @@ const v3 = (x: number, y: number, z: number) => new Vector3(x, y, z);
 type Surface = Parameters<typeof tex>[0];
 const std = (color: string, surface: Surface | null, roughness: number, extra: object = {}) =>
   new MeshStandardMaterial({ color, roughness, vertexColors: true, ...(surface ? { map: tex(surface), normalMap: nrm(surface) } : {}), ...extra });
-const glow = (color: string, intensity: number, metalness = 0.6) =>
-  std(color, "metal", 0.28, { metalness, emissive: new Color(color), emissiveIntensity: intensity });
+
+// Light mirrored by glass is added in full, however clear the glass is; only what lies behind it is dimmed.
+const GLASS = { transparent: true, opacity: 0.16, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor };
 
 let MATS: ReturnType<typeof makeMats> | null = null;
 function makeMats() {
+  const iron = forgedTile(), smithed = (hex: string, gain: number) => {
+    const m = iron.clone();
+    m.color.set(hex).multiplyScalar(gain);
+    return m;
+  };
+  const cork = std("#a07a52", "leather", 0.9);
+  for (const slot of ["map", "normalMap"] as const) {
+    const fine = cork[slot] = cork[slot]!.clone();
+    fine.repeat.setScalar(34);
+    fine.needsUpdate = true;
+  }
   return {
-    wood: std("#946238", "leather", 0.8),
-    darkWood: std("#5e3c22", "leather", 0.82),
-    stone: std("#8b9189", "leather", 0.92),
+    iron,
+    paleIron: smithed("#c6d0de", 2.3),
+    oldBrass: smithed("#cf9a55", 3.4),
+    timber: timberTile(),
+    planks: planks(),
+    ironFace: ironFace(), fireFace: fireFace(), lightningFace: lightningFace(),
+    ironBlade: ironBlade(), fireBlade: fireBlade(), lightningBlade: lightningBlade(), gemBlade: gemBlade(), stoneBlade: stoneBlade(), woodBlade: woodBlade(),
     steel: std("#b8bec6", "metal", 0.3, { metalness: 0.9 }),
     darkSteel: std("#7d848c", "metal", 0.42, { metalness: 0.85 }),
     brass: std("#b48a48", "metal", 0.32, { metalness: 0.92 }),
-    blade: std("#cfd4dc", "metal", 0.2, { metalness: 0.96 }),
-    wrap: std("#3b2a1f", "wrap", 0.72),
-    gem: glow("#3be8b0", 0.9, 0.35),
-    fire: glow(ELEMENT_COLORS.fire, 0.45),
-    lightning: glow(ELEMENT_COLORS.lightning, 0.45),
+    wrap: std("#4a3020", "leather", 0.6),
     leather: std("#6e4527", "leather", 0.62),
     tan: std("#8a5a34", "leather", 0.6),
     red: std("#8f2a2a", "wool", 0.9),
-    cork: std("#a07a52", "leather", 0.9),
-    glass: std("#ffffff", null, 0.12, { transparent: true, opacity: 0.55, metalness: 0.1 }),
+    cork,
+    glass: std("#0c120f", null, 0.1, GLASS),
   };
 }
 export type GearMats = ReturnType<typeof makeMats>;
 export const gearMats = () => (MATS ??= makeMats());
 
-/** the potion inside the flask takes the potion's element colour */
-export function tonicMaterial() {
-  return std("#be343b", null, 0.2, { emissive: new Color("#be343b"), emissiveIntensity: 0.25 });
+/**
+ * Potion in a bottle: it takes the element's colour, stays level however the bottle is tilted, and lets the
+ * sky shine through. `level` is the height of its surface in the bottle's own space.
+ */
+export function tonicMaterial(level = 0.0125, color = "#be343b") {
+  const m = std(color, null, 0.12, { emissive: new Color(color), emissiveIntensity: 0.12, side: DoubleSide });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying float vOver;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>\nvOver = (modelMatrix * vec4(position - vec3(0.0, ${level.toFixed(4)}, 0.0), 0.0)).y;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vOver;")
+      .replace("#include <clipping_planes_fragment>", "if (vOver > 0.0) discard;")
+      // cut open, the far wall shows: that is the surface of the potion, lying flat
+      .replace("#include <normal_fragment_maps>", "if (!gl_FrontFacing) normal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);")
+      .replace("#include <opaque_fragment>", `
+        float deep = gl_FrontFacing ? exp(vOver * 26.0) : 1.0;
+        #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_PMREM)
+          vec3 through = transformDirectionByInverseViewMatrix(refract(-geometryViewDir, normal, 0.75), viewMatrix);
+          outgoingLight += diffuseColor.rgb * textureLod(envMap, envMapRotation * through, 2.0).rgb * envMapIntensity * (0.25 + 0.9 * deep);
+        #endif
+        outgoingLight *= (0.4 + 0.6 * deep) * (gl_FrontFacing ? 0.55 + 0.45 * abs(dot(normal, geometryViewDir)) + 0.8 * smoothstep(-0.0016, -0.0004, vOver) : 0.8);
+        #include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => `tonic${level}`;
+  return m;
 }
 
 // [blade, hilt, grip] materials for each sword the inventory knows
@@ -65,106 +104,78 @@ export const isSword = (id: ItemId | null | undefined): id is SwordId => !!id &&
 export function swordMaterials(id: SwordId): [MeshStandardMaterial, MeshStandardMaterial, MeshStandardMaterial] {
   const m = gearMats();
   switch (id) {
-    case "wooden_sword": return [m.wood, m.darkWood, m.leather];
-    case "stone_sword": return [m.stone, m.darkWood, m.wrap];
-    case "gem_sword": return [m.gem, m.brass, m.wrap];
-    case "fire_sword": return [m.fire, m.darkSteel, m.wrap];
-    case "lightning_sword": return [m.lightning, m.steel, m.wrap];
-    default: return [m.blade, m.brass, m.wrap];
+    case "wooden_sword": return [m.woodBlade, m.timber, m.leather];
+    case "stone_sword": return [m.stoneBlade, m.timber, m.wrap];
+    case "gem_sword": return [m.gemBlade, m.oldBrass, m.wrap];
+    case "fire_sword": return [m.fireBlade, m.iron, m.wrap];
+    case "lightning_sword": return [m.lightningBlade, m.paleIron, m.wrap];
+    default: return [m.ironBlade, m.oldBrass, m.wrap];
   }
 }
 
 // =============================================================================================
 // Geometry
 // =============================================================================================
-/** a closed outline extruded along z, centred on z = 0 */
-function slab(outline: [number, number][], depth: number, bevel: number) {
-  const shape = new Shape();
-  outline.forEach(([x, y], i) => (i ? shape.lineTo(x, y) : shape.moveTo(x, y)));
-  const geo = new ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, curveSegments: 12 });
-  geo.translate(0, 0, -depth / 2);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 // Shields are built facing +z with the grip at the origin; the rig turns them to face outward.
-export interface ShieldParts { face: BufferGeometry; trim: BufferGeometry }
-let SHIELDS: { round: ShieldParts; heater: ShieldParts } | null = null;
-export function shieldParts() {
-  if (SHIELDS) return SHIELDS;
-  const R = 0.24;
-  // round shield: vertical planks with dark seams, an iron rim and a domed boss
-  const disc = G(new CylinderGeometry(R, R, 0.022, 40, 1), [0, 0, 0], [PI / 2, 0, 0]);
-  colorize(disc, (x, _y, z) => {
-    const seam = bump(((x + R) % 0.08) - 0.04, 0.004);
-    return (0.92 + 0.08 * Math.sin(x * 31)) * (1 - 0.5 * seam) * (z < 0 ? 0.75 : 1);
-  });
-  // heater shield: flat top, sides drawing in to a point
-  const heater: [number, number][] = [];
-  for (let i = 0; i <= 16; i++) {
-    const t = i / 16, y = mix(0.23, -0.27, t), w = 0.18 * Math.sqrt(Math.max(0, 1 - Math.max(0, (0.05 - y) / 0.32) ** 2.2));
-    heater.push([w, y]);
-  }
-  const outline = [...heater, ...heater.slice(0, -1).reverse().map(([x, y]) => [-x, y] as [number, number])];
-  const plate = slab(outline, 0.018, 0.006);
-  colorize(plate, (x, y) => 0.88 + 0.12 * clamp(1 - Math.hypot(x / 0.18, (y + 0.02) / 0.25)));
-  return (SHIELDS = {
-    round: {
-      face: disc,
-      trim: merged([
-        G(new TorusGeometry(R, 0.012, 8, 48)),
-        G(new SphereGeometry(0.055, 16, 10, 0, PI * 2, 0, PI / 2), [0, 0, 0.011], [PI / 2, 0, 0], [1, 0.55, 1]),
-        ...[-1, 1].map((s) => G(new BoxGeometry(0.42, 0.018, 0.006), [0, s * 0.09, 0.013])),
-      ]),
-    },
-    heater: {
-      face: plate,
-      trim: merged([
-        G(new BoxGeometry(0.04, 0.44, 0.012), [0, -0.02, 0.016]),
-        G(new BoxGeometry(0.3, 0.04, 0.012), [0, 0.09, 0.016]),
-        G(new SphereGeometry(0.04, 14, 8, 0, PI * 2, 0, PI / 2), [0, 0.09, 0.02], [PI / 2, 0, 0], [1, 0.6, 1]),
-      ]),
-    },
-  });
-}
+const heaterWidth = (y: number) => 0.18 * (1 - clamp((0.05 - y) / 0.32) ** 2.1);
+const heaterSide: Point[] = Array.from({ length: 13 }, (_, i) => { const y = mix(0.2, -0.27, i / 12); return [heaterWidth(y), y]; });
+export const HEATER: Point[] = [
+  [0, 0.23], [-0.06, 0.23], [-0.12, 0.23], [-0.169, 0.23], [-0.177, 0.227], [-0.18, 0.219],
+  ...heaterSide.map(([x, y]): Point => [-x, y]), ...heaterSide.slice(0, -1).reverse(),
+  [0.18, 0.219], [0.177, 0.227], [0.169, 0.23], [0.12, 0.23], [0.06, 0.23],
+];
+export const ROUND: Point[] = Array.from({ length: 40 }, (_, i) => [Math.cos(i / 40 * TAU) * 0.24, Math.sin(i / 40 * TAU) * 0.24]);
+/** plates are not flat: the heater wraps round the body, the round shield is a shallow dish */
+export const heaterBend = (x: number, _y: number) => -1.1 * x * x;
+export const roundBend = (x: number, y: number) => -0.4 * (x * x + y * y);
+type Bend = typeof roundBend;
 
-export function shieldLooks(): Record<string, [BufferGeometry, MeshStandardMaterial][]> {
-  const { round, heater } = shieldParts(), mats = gearMats();
+// a band folded over the edge, bevelled and worn bright along its corners
+const RIM: PlateRing[] = [
+  [0.021, -0.006, 0.4], [0.0195, -0.0095, 1.5], [0.0195, -0.0095, 0.95], [0.0045, -0.0105, 0.95], [0.0045, -0.0105, 1.6], [0, -0.0065, 1.6], [0, -0.0065, 0.9],
+  [0, 0.0065, 0.9], [0, 0.0065, 1.6], [0.0045, 0.0105, 1.6], [0.0045, 0.0105, 0.95], [0.0195, 0.0095, 0.95], [0.0195, 0.0095, 1.5], [0.021, 0.006, 0.4],
+];
+/** a hammered nail head lying on the plate; `out` -1 puts it on the back */
+export const nail = (x: number, y: number, z: number, r = 0.005, out = 1) =>
+  G(turned([[r, 0], [r * 0.9, r * 0.4], [r * 0.5, r * 0.75], [0, r * 0.85]], 7), [x, y, z], [out * PI / 2, 0, 0], [1, 1, 1], 1.35);
+const nails = (outline: Point[], bend: Bend, every: number) =>
+  outline.filter((_, i) => i % every === 0).map(([x, y]) => [x * 0.945, y * 0.945] as const).map(([x, y]) => nail(x, y, 0.0095 + bend(x, y)));
+/** a strap across the plate that follows its curve */
+export const across = (from: Point, to: Point, bend: Bend, z: number, width: number, depth: number, n = 6) =>
+  beam(Array.from({ length: n + 1 }, (_, i) => { const x = mix(from[0], to[0], i / n), y = mix(from[1], to[1], i / n); return v3(x, y, z + bend(x, y)); }), width, depth, v3(0, 0, 1));
+
+let SHIELDS: ReturnType<typeof makeShields> | null = null;
+function makeShields() {
+  const FRONT: PlateRing[] = [[0.012, 0.0065, 0.55], [0.012, 0.0065, 1, 0.86], [0.012, 0.0065, 1, 0.45], [0.012, 0.0065, 1, 0]],
+    // sunk a little towards the middle, where a first-person lining lies over it
+    BACK: PlateRing[] = [[0.012, -0.002, 0.8, 0], [0.012, -0.002, 0.8, 0.5], [0.012, -0.006, 0.6]];
+  const boss = (r: number, z: number) => G(turned([[r * 1.5, 0], [r * 1.48, 0.003], [r * 1.05, 0.003], [r, 0.006], [r * 0.82, r * 0.42], [r * 0.45, r * 0.62], [0, r * 0.68]], 16), [0, 0, z], [PI / 2, 0, 0]);
+  // the back belongs to the rim: an emblem glows on the front only
+  const heaterRim = merged([plate(HEATER, RIM, heaterBend), plate(HEATER, BACK, heaterBend), ...nails(HEATER, heaterBend, 3)]);
   return {
-    wooden_shield: [[round.face, mats.wood], [round.trim, mats.darkSteel]],
-    iron_shield: [[heater.face, mats.steel], [heater.trim, mats.brass]],
-    fire_shield: [[heater.face, mats.fire], [heater.trim, mats.darkSteel]],
-    lightning_shield: [[heater.face, mats.lightning], [heater.trim, mats.steel]],
+    round: merged([plate(ROUND, BACK, roundBend), plate(ROUND, FRONT, roundBend)]),
+    roundTrim: merged([
+      plate(ROUND, RIM, roundBend), ...nails(ROUND, roundBend, 4), boss(0.052, 0.006),
+      ...[-0.115, 0.115].map((y) => across([-0.2, y], [0.2, y], roundBend, 0.0075, 0.02, 0.005)),
+      ...[-0.115, 0.115].flatMap((y) => [-0.15, -0.05, 0.05, 0.15].map((x) => nail(x, y, 0.0095 + roundBend(x, y), 0.004))),
+    ]),
+    heater: plate(HEATER, FRONT, heaterBend, (x, y) => [(x + 0.19) / 0.38, (y + 0.28) / 0.52]),
+    heaterRim,
+    heaterCross: merged([
+      heaterRim, across([0, -0.245], [0, 0.215], heaterBend, 0.0085, 0.034, 0.006), across([-0.165, 0.075], [0.165, 0.075], heaterBend, 0.0085, 0.034, 0.006),
+      boss(0.032, 0.0115).translate(0, 0.075, 0),
+    ]),
   };
 }
 
-const shieldInteriors = new Map<boolean, ReturnType<typeof buildShieldInterior>>();
-function buildShieldInterior(round: boolean) {
-  const { face } = round ? shieldParts().round : shieldParts().heater;
-  const lining = face.clone().scale(0.94, 0.94, 0.34).translate(0, 0, -0.013);
-  const braces = [], straps = [], rivets = [];
-  for (const y of [-0.11, 0.11]) {
-    braces.push(G(new BoxGeometry(round ? 0.32 : 0.25, 0.025, 0.012), [0, y, -0.019]));
-  }
-  for (const [x, depth, width] of [[-0.07, 0.057, 0.016], [0.076, 0.083, 0.019]]) {
-    const path = [-1, -0.78, -0.45, 0, 0.45, 0.78, 1].map((t) =>
-      v3(x, t * 0.12, -0.028 - depth * (1 - Math.abs(t) ** 3)));
-    straps.push(tube(smoothPath(path, 3), {
-      seg: 8, up: v3(1, 0, 0), uRep: 2, vRep: 5, radius: () => [width, 0.005],
-    }));
-    for (const y of [-0.112, 0.112]) {
-      rivets.push(G(new SphereGeometry(0.006, 12, 8), [x, y, -0.038], [0, 0, 0], [1, 1, 0.52]));
-    }
-  }
-  return { lining, braces: merged(braces), straps: merged(straps), rivets: merged(rivets) };
-}
-
-export function shieldInterior(round: boolean) {
-  const cached = shieldInteriors.get(round);
-  if (cached) return cached;
-  const interior = buildShieldInterior(round);
-  shieldInteriors.set(round, interior);
-  return interior;
+export function shieldLooks(): Record<string, [BufferGeometry, MeshStandardMaterial][]> {
+  const s = (SHIELDS ??= makeShields()), m = gearMats();
+  return {
+    wooden_shield: [[s.round, m.planks], [s.roundTrim, m.iron]],
+    iron_shield: [[s.heater, m.ironFace], [s.heaterCross, m.iron]],
+    fire_shield: [[s.heater, m.fireFace], [s.heaterRim, m.iron]],
+    lightning_shield: [[s.heater, m.lightningFace], [s.heaterRim, m.paleIron]],
+  };
 }
 
 // Helmets in head space: the skull is centred near y 0.13, the brow sits at y 0.15.
@@ -266,14 +277,10 @@ export function bagParts() {
 
 let FLASK: { glass: BufferGeometry; tonic: BufferGeometry; cork: BufferGeometry } | null = null;
 export function flaskParts() {
-  if (FLASK) return FLASK;
-  const neck = [v3(0, 0.035, 0), v3(0, 0.075, 0)];
-  return (FLASK = {
-    glass: merged([
-      G(new SphereGeometry(0.046, 18, 12), [0, 0, 0], [0, 0, 0], [1, 0.95, 1]),
-      tube(neck, { seg: 12, radius: (t) => [mix(0.016, 0.013, t), mix(0.016, 0.013, t)], caps: false }),
-    ]),
-    tonic: G(new SphereGeometry(0.041, 16, 10, 0, PI * 2, PI * 0.3, PI * 0.7)),
-    cork: G(new CylinderGeometry(0.014, 0.012, 0.022, 10), [0, 0.083, 0]),
+  return (FLASK ??= {
+    glass: turned([[0.001, -0.044], [0.022, -0.044], [0.028, -0.04], [0.041, -0.022], [0.046, -0.002], [0.042, 0.016], [0.028, 0.03], [0.016, 0.038], [0.0135, 0.05], [0.0135, 0.07], [0.0185, 0.073], [0.0185, 0.078], [0.013, 0.08]], 16),
+    // filled to the shoulder; the last rings are the meniscus and the level surface
+    tonic: turned([[0.001, -0.04, 0.4], [0.021, -0.039, 0.4], [0.037, -0.021, 0.6], [0.0425, -0.002, 0.9], [0.0395, 0.014, 1.15], [0.0395, 0.014, 1.5], [0.036, 0.0125, 1.3], [0, 0.0125, 1.2]], 14),
+    cork: turned([[0.0115, 0.066, 0.7], [0.0125, 0.08, 1], [0.0145, 0.094, 1], [0.0145, 0.094, 1.15], [0, 0.095, 1.15]], 10),
   });
 }

@@ -37,8 +37,8 @@ class Kameez {
     this.geometry.setIndex(index);
     this.geometry.boundingSphere = new Sphere(new Vector3(0, -0.2, 0), 1.2);
   }
-  /** `wind` makes the cloth stream and snap: the pull of the portal */
-  update(bones: readonly Bone[], time: number, wind: number) {
+  /** `wind` makes the cloth stream and snap: the pull of the portal. `settle` below 1 lets it follow late, so it slides off a knee instead of springing. */
+  update(bones: readonly Bone[], time: number, wind: number, settle: number) {
     const hips = bones[0]!, pivot = hips.parent!, up = this.up.set(0, 1, 0).applyQuaternion(this.turn.copy(pivot.quaternion).multiply(hips.quaternion).invert());
     // how far each thigh swings ahead and out, and how far cloth that touches nothing hangs ahead of the hips
     for (let i = 0; i < 2; i++) this.down[i]!.set(0, -1, 0).applyQuaternion(bones[9 + i * 3]!.quaternion);
@@ -58,7 +58,7 @@ class Kameez {
         const px = rx + out * fall, py = Math.max(0.115 - down * this.long, 0.115 - HIP) - fall * c + rz * s * loose, pz = fall * s + rz * (1 + (c - 1) * loose) + flap;
         // the edge slips off a lifted thigh; nothing goes through the ground
         const height = pivot.position.y + px * up.x + py * up.y + pz * up.z, under = Math.max(0.014 - height, -loose * (0.13 * x ** 6 + sag) * Math.min(1, Math.abs(swing - hang)) * down);
-        this.at[k] = px + up.x * under; this.at[k + 1] = py + up.y * under; this.at[k + 2] = pz + up.z * under;
+        this.at[k]! += (px + up.x * under - this.at[k]!) * settle; this.at[k + 1]! += (py + up.y * under - this.at[k + 1]!) * settle; this.at[k + 2]! += (pz + up.z * under - this.at[k + 2]!) * settle;
       }
     }
     this.geometry.attributes.position!.needsUpdate = true;
@@ -127,7 +127,8 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
     const r = rig.current ??= rigOf(bones.current), p = last.current;
     keep(r);
     const k = 1 - Math.exp(-delta * 7), l = look.current;
-    l[0]! += (actor.gaze[0] - l[0]!) * k; l[1]! += (actor.gaze[1] - l[1]!) * k;
+    // the avatar is mirrored, so left and right change places on the way in
+    l[0]! += (-actor.gaze[0] - l[0]!) * k; l[1]! += (actor.gaze[1] - l[1]!) * k;
     head.rotation.y += l[0]!; head.rotation.x -= l[1]!;
     const [out, lift] = actor.reach;
     if (out > 0) for (const [arm, side] of [[3, 1], [6, -1]] as const) {
@@ -145,14 +146,14 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
     const sword = actor.pose === "sheathe" && actor.t >= 0.8 ? "back" : actor.sword;
     wearSword(r, sword);
     if (p.pose && p.weight > 0) {
-      applyPose(r, p.pose, p.t, actor.side, p.weight * p.weight * (3 - 2 * p.weight), sword === "hand");
+      applyPose(r, p.pose, p.t, -actor.side, p.weight * p.weight * (3 - 2 * p.weight), sword === "hand");
       // the avatar's soft foot shadows know nothing of this pose
       for (const shadow of r.shadows) shadow.visible = false;
     }
     if (!skirt) carryCloth(r);
     if (skirt && hang.current) {
       if (hang.current.parent !== hips) hips.add(hang.current);
-      skirt.update(bones.current, clock.elapsedTime, p.pose === "flight" ? p.weight : 0);
+      skirt.update(bones.current, clock.elapsedTime, p.pose === "flight" ? p.weight : 0, p.pose === "getup" && p.weight > 0 ? 1 - Math.exp(-delta * 9) : 1);
     }
   }, 0.5);
   return <group ref={group}>

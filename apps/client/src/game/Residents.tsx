@@ -27,6 +27,8 @@ function getProxyMat(color: string) {
 }
 // Global mount throttle: max 1 NPC upgrades to a full <Avatar> per 80ms so entering the village never spikes!
 let lastNpcDetailUpgradeMs = 0;
+// Whose turn is next: the nearest one still waiting, so the person beside the player is never dressed last.
+let nextUpgrade = { id: "", distance: Infinity, at: 0 };
 
 const Resident = memo(function Resident({
   npc,
@@ -115,9 +117,14 @@ const Resident = memo(function Resident({
     const shouldDetail = planarDistance <= detailRange + (detailed ? 10 : 0);
     if (shouldDetail && !detailed) {
       const nowMs = performance.now();
-      if (nowMs - lastNpcDetailUpgradeMs >= 80) {
+      const mine = nextUpgrade.id === npc.id;
+      if (mine && nowMs - lastNpcDetailUpgradeMs >= 80) {
         lastNpcDetailUpgradeMs = nowMs;
+        nextUpgrade = { id: "", distance: Infinity, at: nowMs };
         setDetailed(true);
+      } else if (mine || planarDistance < nextUpgrade.distance || nowMs - nextUpgrade.at > 1000) {
+        // the 1 s limit frees the turn of someone who left while waiting
+        nextUpgrade = { id: npc.id, distance: planarDistance, at: nowMs };
       }
     } else if (!shouldDetail && detailed) {
       setDetailed(false);

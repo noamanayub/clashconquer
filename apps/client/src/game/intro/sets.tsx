@@ -309,7 +309,7 @@ function trunkGeometry() {
 export interface HouseState { /** 0 closed, 1 open */ door: number; /** the old clothes, thrown over the screen */ drape: number; /** the sword is still on its stand */ sword: boolean }
 export const HOUSE_TABLE: V = [1.6, 0.8, -0.85];
 /** the middle of the grip; the blade points to +x, along the north wall */
-export const SWORD_STAND: V = [0.062, 1.05, -2.434];
+export const SWORD_STAND: V = [0.642, 1.05, -2.434];
 /** One room: a door, a sunny window, a table with folded clothes, a screen to change behind and a sword on its stand. */
 export function House({ state }: { state: HouseState }) {
   const door = useRef<Object3D>(null), drape = useRef<Object3D>(null), blade = useRef<Object3D>(null);
@@ -344,12 +344,12 @@ export function House({ state }: { state: HouseState }) {
       for (const y of [0.14, 1.56]) kit.add(beam, place([0.86, 0.06, 0.045], 0, y));
     }
     // a low cupboard with a red cloth, and on it the stand: two forked uprights the sword lies across
-    const [sx, sy, sz] = SWORD_STAND, mid = sx + 0.29;
+    const [sx, sy, sz] = SWORD_STAND, mid = sx - 0.29;
     kit.box(plank, [1.16, 0.7, 0.36], [mid, 0.35, sz - 0.05]).box(beam, [1.24, 0.05, 0.42], [mid, 0.725, sz - 0.05]).box(rug, [0.86, 0.012, 0.424], [mid, 0.756, sz - 0.05]).box(rug, [0.86, 0.22, 0.008], [mid, 0.65, sz + 0.166]);
     kit.box(beam, [0.72, 0.035, 0.17], [mid, 0.78, sz]).box(beam, [0.5, 0.035, 0.03], [mid, 0.9, sz]);
-    for (const x of [sx + 0.12, sx + 0.52]) kit.box(beam, [0.035, sy - 0.81, 0.05], [x, (sy + 0.77) / 2, sz]).box(beam, [0.035, 0.055, 0.016], [x, sy, sz + 0.02]).box(beam, [0.035, 0.055, 0.016], [x, sy, sz - 0.02]);
+    for (const x of [sx - 0.12, sx - 0.52]) kit.box(beam, [0.035, sy - 0.81, 0.05], [x, (sy + 0.77) / 2, sz]).box(beam, [0.035, 0.055, 0.016], [x, sy, sz + 0.02]).box(beam, [0.035, 0.055, 0.016], [x, sy, sz - 0.02]);
     const rest = new Kit(), { blade, hilt, grip } = sword();
-    for (const [material, part] of [[plain("#dfe6ea", 0.22, 0.95), blade], [plain("#a9823f", 0.32, 0.9), hilt], [plain("#3a2118", 0.75), grip]] as const) rest.add(material, part.clone(), [0, 0, 0], [0, 0, -Math.PI / 2]);
+    for (const [material, part] of [[plain("#dfe6ea", 0.22, 0.95), blade], [plain("#a9823f", 0.32, 0.9), hilt], [plain("#3a2118", 0.75), grip]] as const) rest.add(material, part.clone(), [0, 0, 0], [0, 0, Math.PI / 2]);
     const leaf = new Kit();
     for (let i = 0; i < 5; i++) leaf.box(plank, [0.185, 2.1, 0.05], [0.1 + i * 0.19, 1.09, 0]);
     for (const y of [0.45, 1.75]) leaf.box(iron, [0.86, 0.07, 0.07], [0.45, y, 0]);
@@ -410,7 +410,7 @@ export function windowParts() {
     g.lineWidth = 2; g.strokeRect(26, 26, 972, 526);
     g.textAlign = "center"; g.fillStyle = "#eafdff"; g.shadowColor = "#39e6ff"; g.shadowBlur = 22;
     g.font = "700 82px Georgia, serif"; g.fillText("CLASH & CONQUER", 512, 122);
-    g.font = "600 32px Consolas, monospace"; g.fillStyle = "#8ff6ff"; g.fillText("PLAYER ONE  —  FOUND", 512, 176);
+    g.font = "600 32px Consolas, monospace"; g.fillStyle = "#8ff6ff"; g.fillText("SEARCHING FOR PLAYER ONE", 512, 176);
     g.font = "600 25px Consolas, monospace"; g.fillText("ENTERING WORLD", 512, 470);
     g.shadowBlur = 0; g.strokeStyle = "#8ff6ff"; g.lineWidth = 3; g.strokeRect(262, 492, 500, 26);
   });

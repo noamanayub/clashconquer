@@ -23,6 +23,7 @@ import type { RealmConnection } from "./network/connection";
 import type { WorldSnapshot } from "@clash/shared/multiplayer";
 import { combat } from "./game/doors";
 import { FirstPersonArm } from "./game/FirstPersonArm";
+import { FirstPersonPotion } from "./game/FirstPersonGear";
 import { cinematicFor, drawInFront } from "./game/cinematic";
 const quality = (new URLSearchParams(location.search).get("quality") ?? "high") as "low" | "medium" | "high";
 function Cinema() { useFrame(({ gl, scene, camera }, delta) => cinematicFor(gl, quality).render(gl, scene, camera as import("three").PerspectiveCamera, delta), 1); return null; }
@@ -128,11 +129,21 @@ function InventoryPreview() {
   const items: InventorySnapshot["items"] = ["sword", "fire_sword", "lightning_sword", "fire_shield", "lightning_shield", "healing_potion", "poison_potion", "fire_potion", "lightning_potion", "fire_stone", "lightning_stone", "venom_stone"].map((definitionId, slot) => ({ id: `preview-${slot}`, definitionId: definitionId as ItemId, slot, quantity: 1 }));
   return <InventoryPanel inventory={{containerId:"preview",scope:"PUBLIC",scopeId:"public",revision:0,capacity:24,locked:false,items,equipment:EMPTY_EQUIPPED_ITEMS,publicEquipment:EMPTY_PUBLIC_EQUIPMENT,stats:{attack:10,defense:0}}} vitals={INITIAL_VITALS} pending={false} actions={{onMove:()=>{},onEquip:()=>{},onConsume:()=>{},onCraft:()=>{}}} />;
 }
+// first-person hands as in Player: `r` and `l` name the held items (empty = bare), pose `block` raises the shield, `drink` lifts the flask; window.__hold(r, l, pose) swaps them without a reload
 function Hands() {
   const all = useRef<Group>(null), right = useRef<Group>(null), left = useRef<Group>(null);
-  useEffect(() => { if (all.current) drawInFront(all.current); right.current?.position.set(0.26, -0.22, -0.62); right.current?.rotation.set(-0.37, 0.19, 0.15); left.current?.position.set(-0.26, -0.23, -0.62); left.current?.rotation.set(-0.31, -0.22, -0.15); }, []);
+  const [[r, l, pose], hold] = useState([q.get("r") ?? "sword", q.get("l") ?? "iron_shield", q.get("pose") ?? ""] as [ItemId, ItemId, string]);
+  useEffect(() => { Object.assign(window, { __hold: (...next: [ItemId, ItemId, string]) => hold(next) }); }, []);
+  useEffect(() => {
+    if (all.current) drawInFront(all.current);
+    const block = pose === "block" ? 1 : 0, drink = pose === "drink" ? 1 : 0;
+    if (r) { right.current?.position.set(0.26, -0.22, -0.62); right.current?.rotation.set(-0.37, 0.19, 0.15); }
+    else { right.current?.position.set(0.24, -0.235, -0.58); right.current?.rotation.set(-0.1, 0.2, 0.15); }
+    if (l) { left.current?.position.set(-0.26 + block * 0.05 + drink * 0.18, -0.23 + block * 0.09 + drink * 0.22, -0.62 - block * 0.025 + drink * 0.31); left.current?.rotation.set(-0.31 + block * 0.23 + drink * 1.2, -0.22 + block * 0.46, -0.15 - drink * 0.4); }
+    else { left.current?.position.set(-0.24, -0.235, -0.58); left.current?.rotation.set(-0.1, -0.2, -0.15); }
+  }, [r, l, pose]);
   useFrame(({ camera }) => { all.current?.position.copy(camera.position); all.current?.quaternion.copy(camera.quaternion); });
-  return <group ref={all}><FirstPersonArm armRef={right} side={1} appearance={DEFAULT_APPEARANCE} item="sword" reducedMotion /><FirstPersonArm armRef={left} side={-1} appearance={DEFAULT_APPEARANCE} item="iron_shield" reducedMotion /></group>;
+  return <group ref={all}><FirstPersonArm armRef={right} side={1} appearance={DEFAULT_APPEARANCE} item={r || null} reducedMotion /><FirstPersonArm armRef={left} side={-1} appearance={DEFAULT_APPEARANCE} item={l || null} reducedMotion>{l.includes("potion") && <FirstPersonPotion item={l} />}</FirstPersonArm></group>;
 }
 const storyClock: StoryClock = { time: n("t", 0), hold: q.has("hold") };
 Object.assign(window, { __intro: storyClock });

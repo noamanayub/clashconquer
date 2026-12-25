@@ -1,32 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
-  ArrowRightLeft,
+  ArrowDown,
+  ArrowUp,
   Backpack,
+  Check,
+  Coins,
   CookingPot,
   Eraser,
-  FlaskConical,
   Hammer,
-  Heart,
   Lock,
   Shield,
-  Sparkles,
   Swords,
-  Unlock,
-  Wind,
+  Trash2,
   Wheat,
+  X,
 } from "lucide-react";
 import {
   CRAFTING_CELL_COUNT,
   canEquipInSlot,
   JAIL_KEY_STYLES,
-  CRAFTING_GRID_SIZE,
   CRAFTING_RECIPES,
   DEFAULT_APPEARANCE,
   ITEM_DEFINITIONS,
   ELEMENT_COLORS,
   buildPatternGrid,
-  effectiveItemStats,
-  equipmentVitalBonus,
   getRecipeIngredients,
   isArtisanGear,
   matchCraftingGrid,
@@ -36,13 +33,15 @@ import {
   type EquipmentSlotName,
   type InventorySlotItem,
   type InventorySnapshot,
+  type ItemCategory,
   type ItemDefinition,
   type ItemId,
   type PlayerVitals,
 } from "@clash/shared";
-import { Notice } from "../components/ui";
+import { Modal, Notice } from "../components/ui";
 import type { InventoryNotice } from "../network/connection";
 import CharacterPreview from "./CharacterPreview";
+import { arrowTarget, statRows, visibleSlots } from "./inventory-view";
 
 const artisanIcons: Record<ArtisanGearId, { color: string; shape: string }> = {
   quickstep_knife: { color: "#d1dce5", shape: "M7 30l7-8m-4-4l8 8m-5-5 5-9 12-7-6 13-8 6" },
@@ -54,13 +53,6 @@ const artisanIcons: Record<ArtisanGearId, { color: string; shape: string }> = {
   wayfarer_flute: { color: "#8bcee1", shape: "M5 27l22-22 5 5-22 22zM10 23l4 4m9-17 4 4m-11 7h1m2-4h1m2-4h1" },
   ironbeat_drum: { color: "#d5ab80", shape: "M5 13c0-6 26-6 26 0s-26 6-26 0zm0 0v13c0 6 26 6 26 0V13M6 19l5 8 7-8 7 8 5-8" },
 };
-
-function recipeMaterials(ingredients: ReturnType<typeof getRecipeIngredients>, output: ItemId, separator: string) {
-  return Object.entries(ingredients).map(([id, quantity]) => {
-    const name = ITEM_DEFINITIONS[id as ItemId].name;
-    return `${quantity}× ${isArtisanGear(output) ? name : name.split(" ")[0]}`;
-  }).join(separator);
-}
 
 export function ItemArtwork({ id }: { id: ItemId }) {
   const def = ITEM_DEFINITIONS[id];
@@ -479,17 +471,80 @@ export interface InventoryActions {
   onDrop?: (stackId: string, quantity: number) => void;
 }
 
-const EQUIP_SLOT_META: Record<
-  EquipmentSlotName,
-  { label: string; short: string }
-> = {
-  helmet: { label: "Helmet", short: "HEAD" },
-  chest: { label: "Chest / Cloth", short: "CHEST" },
-  pants: { label: "Pants", short: "LEGS" },
-  weapon: { label: "Right Hand", short: "R-HAND" },
-  offhand: { label: "Left Hand", short: "L-HAND" },
-  bag: { label: "Bag Upgrade", short: "BAG" },
+/** `ghost` is the faded drawing in the empty slot. */
+const EQUIP_SLOT_META: Record<EquipmentSlotName, { label: string; ghost: ItemId }> = {
+  helmet: { label: "Head", ghost: "leather_helmet" },
+  chest: { label: "Chest", ghost: "leather_tunic" },
+  pants: { label: "Legs", ghost: "leather_pants" },
+  weapon: { label: "Right hand", ghost: "sword" },
+  offhand: { label: "Left hand", ghost: "iron_shield" },
+  bag: { label: "Bag", ghost: "leather_satchel" },
 };
+const CATEGORY_LABEL: Record<ItemCategory, string> = {
+  resource: "material", weapon: "weapon", armor: "armor", consumable: "consumable", bag: "bag", instrument: "instrument",
+};
+const FILTERS = [
+  ["all", "All"], ["weapon", "Weapons"], ["armor", "Armor"], ["consumable", "Consumables"], ["material", "Materials"],
+] as const;
+const BRUSHES: ItemId[] = ["wood", "stone", "iron", "rare_gem"];
+const emptyGrid = (): (ItemId | null)[] => Array.from({ length: CRAFTING_CELL_COUNT }, () => null);
+const itemKind = (def: ItemDefinition) => `${def.rarity[0].toUpperCase()}${def.rarity.slice(1)} ${CATEGORY_LABEL[def.category]}`;
+
+/** Moves the focus through a grid of buttons with the arrow keys; returns the button it went to. */
+function moveGridFocus(event: React.KeyboardEvent<HTMLButtonElement>) {
+  const cell = event.currentTarget, grid = cell.parentElement!;
+  const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+  const next = arrowTarget(event.key, [...grid.children].indexOf(cell), columns, grid.children.length);
+  if (next === null) return null;
+  event.preventDefault();
+  const target = grid.children[next] as HTMLButtonElement;
+  if (target.disabled) return null;
+  target.focus();
+  return next;
+}
+
+type Piece = { def: ItemDefinition; level: number };
+function ItemSummary({ def, level, quantity, worn }: Piece & { quantity?: number; worn?: Piece | null }) {
+  const rows = statRows(def, level, worn);
+  return (
+    <div className="inv-summary">
+      <div className="inv-summary-head">
+        <span className={`inv-tile rarity-${def.rarity}`}><ItemArtwork id={def.id} /></span>
+        <div>
+          <h3>{def.name}</h3>
+          <span className={`inv-kind rarity-${def.rarity}`}>{itemKind(def)}</span>
+          <small>
+            {level > 1 && `Level ${level}`}
+            {quantity !== undefined && def.maxStack > 1 && `${quantity} of ${def.maxStack}`}
+          </small>
+        </div>
+      </div>
+      <p>{def.description}</p>
+      {rows.length > 0 && (
+        <dl>
+          {rows.map(({ label, value, delta }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              {!!delta && (
+                <dd className={delta > 0 ? "better" : "worse"}>
+                  {delta > 0 ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />}
+                  {delta > 0 ? `+${delta}` : delta}
+                </dd>
+              )}
+              <dd>{label === "Bag slots" ? value : `+${value}`}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {worn && (
+        <div className="inv-worn">
+          <ItemArtwork id={worn.def.id} />
+          <span>Compared with your {worn.def.name}{worn.level > 1 ? `, level ${worn.level}` : ""}</span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function InventoryPanel({
   appearance = DEFAULT_APPEARANCE,
@@ -509,15 +564,14 @@ export default function InventoryPanel({
   onClose?: () => void;
 }) {
   const [tab, setTab] = useState<"bag" | "craft">("bag");
-  const [bagFilter, setBagFilter] = useState<"all" | "weapon" | "armor" | "consumable" | "material">("all");
+  const [bagFilter, setBagFilter] = useState<(typeof FILTERS)[number][0]>("all");
   const [selectedSlot, setSelectedSlot] = useState<number>(0);
   const [moveSourceSlot, setMoveSourceSlot] = useState<number | null>(null);
   const [splitHalf, setSplitHalf] = useState(false);
 
   // 8x8 crafting grid state
-  const [craftCells, setCraftCells] = useState<(ItemId | null)[]>(() =>
-    Array.from({ length: CRAFTING_CELL_COUNT }, () => null),
-  );
+  const [craftCells, setCraftCells] = useState(emptyGrid);
+  const [craftFocus, setCraftFocus] = useState(0);
   const [brushItem, setBrushItem] = useState<ItemId>("wood");
   const [dragPayload, setDragPayload] = useState<
     | { kind: "bag"; slot: number; item: InventorySlotItem }
@@ -526,49 +580,34 @@ export default function InventoryPanel({
   >(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [localTip, setLocalTip] = useState<string | null>(null);
-  const [hoveredItem, setHoveredItem] = useState<{
-    def: ItemDefinition;
-    level: number;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [hovered, setHovered] = useState<(Piece & { style: CSSProperties }) | null>(null);
+  const bagGrid = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLElement>(null);
 
-  const showHover = (def: ItemDefinition, level: number, e: React.MouseEvent) =>
-    setHoveredItem({ def, level, x: e.clientX, y: e.clientY });
-  const moveHover = (e: React.MouseEvent) =>
-    setHoveredItem((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
-  const hideHover = () => setHoveredItem(null);
-
-  const formatStatTags = (def: ItemDefinition, level = 1): string[] => {
-    const eff = effectiveItemStats(def, level);
-    const vital = equipmentVitalBonus(def, level);
-    const step = upgradeStepForItem(def);
-    const tags: string[] = [];
-    if (eff.attack > 0) tags.push(`STR (ATK) +${eff.attack}`);
-    if (eff.defense > 0) tags.push(`END (DEF) +${eff.defense}`);
-    if (vital.health) tags.push(`HEALTH +${vital.health}`);
-    if (vital.stamina) tags.push(`STAMINA +${vital.stamina}`);
-    if (def.stats.healHp > 0) tags.push(`HEAL +${def.stats.healHp} HP`);
-    if ((def.stats.bagSlots ?? 0) > 0) tags.push(`BAG +${def.stats.bagSlots} slots`);
-    if (step > 0) tags.push(`Combine +${step}/lv`);
-    return tags;
-  };
-
-  const slotRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const hideHover = () => setHovered(null);
+  /** The tip stands beside the slot, on the side with room. A finger gets none: a tap shows the details. */
+  const hoverTip = (def: ItemDefinition | null, level = 1) => ({
+    onPointerEnter: (event: React.PointerEvent) => {
+      if (!def || event.pointerType !== "mouse") return;
+      const box = event.currentTarget.getBoundingClientRect(), fits = box.right + 264 < window.innerWidth;
+      setHovered({ def, level, style: {
+        top: Math.max(8, Math.min(box.top, window.innerHeight - 300)),
+        left: fits ? box.right + 8 : Math.max(8, box.left - 256),
+      } });
+    },
+    onPointerLeave: hideHover,
+    onPointerDown: hideHover,
+  });
 
   const itemBySlot = new Map<number, InventorySlotItem>();
   for (const item of inventory.items) itemBySlot.set(item.slot, item);
+  const itemById = (id: string | null) => (id ? inventory.items.find((item) => item.id === id) : undefined);
 
   const selectedItem = itemBySlot.get(selectedSlot) ?? null;
-  const selectedDef = selectedItem
-    ? ITEM_DEFINITIONS[selectedItem.definitionId]
-    : null;
   const equippedStackIds = new Set(
     Object.values(inventory.equipment).filter((id): id is string => id !== null),
   );
-  const selectedEquipped =
-    !!selectedItem && equippedStackIds.has(selectedItem.id);
-  const selectedEquipmentSlot = selectedItem ? (Object.keys(inventory.equipment) as EquipmentSlotName[]).find((slot) => inventory.equipment[slot] === selectedItem.id) : undefined;
+  const idle = !!actions && !pending && !inventory.locked;
 
   // Bag counts per ItemId for crafting affordability checks
   const itemCounts = useMemo(() => {
@@ -579,22 +618,17 @@ export default function InventoryPanel({
     }
     return counts;
   }, [inventory.items]);
+  const canAfford = (needs: Partial<Record<ItemId, number>>) =>
+    Object.entries(needs).every(([id, quantity]) => (itemCounts[id as ItemId] ?? 0) >= quantity);
 
-  const matchedRecipe = useMemo(
-    () => matchCraftingGrid(craftCells),
-    [craftCells],
-  );
-  const matchedIngredients = useMemo(
-    () => (matchedRecipe ? getRecipeIngredients(matchedRecipe) : {}),
-    [matchedRecipe],
-  );
-  const canAffordMatched = useMemo(() => {
-    if (!matchedRecipe) return false;
-    return Object.entries(matchedIngredients).every(
-      ([id, qty]) => (itemCounts[id as ItemId] ?? 0) >= (qty ?? 0),
-    );
-  }, [matchedRecipe, matchedIngredients, itemCounts]);
+  const matchedRecipe = useMemo(() => matchCraftingGrid(craftCells), [craftCells]);
+  const matchedIngredients = matchedRecipe ? getRecipeIngredients(matchedRecipe) : {};
+  const canAffordMatched = !!matchedRecipe && canAfford(matchedIngredients);
 
+  // Open on the selected item, so that the keyboard starts in the bag and not on the close button.
+  useEffect(() => {
+    bagGrid.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     if (
       moveSourceSlot !== null &&
@@ -604,1277 +638,468 @@ export default function InventoryPanel({
     }
   }, [inventory.revision, inventory.items, moveSourceSlot]);
 
+  const amount = (item: InventorySlotItem) =>
+    splitHalf && item.quantity > 1 ? Math.floor(item.quantity / 2) : item.quantity;
+
   function handleSlotActivate(slot: number) {
     if (slot >= inventory.capacity) return;
     setSelectedSlot(slot);
-    if (pending || inventory.locked) return;
-    const targetItem = itemBySlot.get(slot);
-    if (moveSourceSlot !== null) {
-      if (moveSourceSlot === slot) {
-        setMoveSourceSlot(null);
-        return;
-      }
-      const source = itemBySlot.get(moveSourceSlot);
-      if (source && actions) {
-        const qty =
-          splitHalf && source.quantity > 1
-            ? Math.floor(source.quantity / 2)
-            : source.quantity;
-        actions.onMove(moveSourceSlot, slot, qty);
-      }
-      setMoveSourceSlot(null);
-      setSplitHalf(false);
-      return;
-    }
-    if (!targetItem) return;
+    details.current?.scrollIntoView({ block: "nearest" });
+    if (!idle || moveSourceSlot === null) return;
+    const source = itemBySlot.get(moveSourceSlot);
+    setMoveSourceSlot(null);
+    if (moveSourceSlot === slot) return;
+    if (source) actions?.onMove(moveSourceSlot, slot, amount(source));
+    setSplitHalf(false);
   }
 
-  function handleQuickMove() {
-    if (!selectedItem || !actions || pending || inventory.locked) return;
+  function handleQuickMove(item: InventorySlotItem) {
     const firstEmpty = Array.from(
       { length: inventory.capacity },
       (_, idx) => idx,
     ).find((idx) => idx !== selectedSlot && !itemBySlot.has(idx));
     const dest =
       firstEmpty ?? (selectedSlot + 1) % Math.max(1, inventory.capacity);
-    const qty =
-      splitHalf && selectedItem.quantity > 1
-        ? Math.floor(selectedItem.quantity / 2)
-        : selectedItem.quantity;
-    actions.onMove(selectedSlot, dest, qty);
+    actions?.onMove(selectedSlot, dest, amount(item));
   }
 
-  function handleGridKeyDown(
-    event: React.KeyboardEvent<HTMLButtonElement>,
-    slot: number,
-  ) {
-    const cols = 5;
-    const cap = inventory.capacity;
-    let next: number | null = null;
-    if (event.key === "ArrowRight") next = (slot + 1) % cap;
-    else if (event.key === "ArrowLeft") next = (slot - 1 + cap) % cap;
-    else if (event.key === "ArrowDown") next = (slot + cols) % cap;
-    else if (event.key === "ArrowUp") next = (slot - cols + cap) % cap;
-    if (next !== null) {
-      event.preventDefault();
-      setSelectedSlot(next);
-      slotRefs.current[next]?.focus();
+  function dropOnEquip(slotName: EquipmentSlotName) {
+    setDragOverKey(null);
+    setDragPayload(null);
+    if (!dragPayload || !actions) return;
+    const dropped = dragPayload.kind === "bag" ? dragPayload.item : itemById(inventory.equipment[dragPayload.slotName]);
+    if (!dropped) return;
+    const def = ITEM_DEFINITIONS[dropped.definitionId];
+    if (!canEquipInSlot(def, slotName)) {
+      setLocalTip(`${def.name} belongs in ${def.equipmentSlot ? `the ${EQUIP_SLOT_META[def.equipmentSlot].label.toLowerCase()} slot` : "your bag"}.`);
+      return;
     }
+    setLocalTip(null);
+    actions.onEquip(slotName, dropped.id);
   }
 
-  const full = inventory.items.length >= inventory.capacity;
+  function dropOnBag(slot: number) {
+    setDragOverKey(null);
+    setDragPayload(null);
+    if (slot >= inventory.capacity || !dragPayload || !actions) return;
+    if (dragPayload.kind === "equip") {
+      actions.onEquip(dragPayload.slotName, null);
+      return;
+    }
+    if (dragPayload.slot === slot) return;
+    const target = itemBySlot.get(slot), dragged = dragPayload.item;
+    if (
+      target &&
+      actions.onCombine &&
+      upgradeStepForItem(ITEM_DEFINITIONS[target.definitionId]) > 0 &&
+      dragged.definitionId === target.definitionId &&
+      (dragged.upgradeLevel ?? 1) === (target.upgradeLevel ?? 1)
+    )
+      actions.onCombine(target.id, dragged.id);
+    else actions.onMove(dragPayload.slot, slot, amount(dragged));
+    setSplitHalf(false);
+  }
+
+  /** What a bag slot and an equipment slot share as a place to drop an item on. */
+  const dropTarget = (key: string, onDrop: () => void) => ({
+    onDragOver: (event: React.DragEvent) => {
+      if (!dragPayload || !actions) return;
+      event.preventDefault();
+      setDragOverKey(key);
+    },
+    onDragLeave: () => setDragOverKey((over) => (over === key ? null : over)),
+    onDrop: (event: React.DragEvent) => {
+      event.preventDefault();
+      onDrop();
+    },
+  });
+  const startDrag = (payload: NonNullable<typeof dragPayload>) => {
+    hideHover();
+    setLocalTip(null);
+    setDragPayload(payload);
+  };
+  const endDrag = () => {
+    setDragPayload(null);
+    setDragOverKey(null);
+  };
 
   const renderEquipSlot = (slotName: EquipmentSlotName) => {
-    const meta = EQUIP_SLOT_META[slotName];
-    const stackId = inventory.equipment[slotName];
-    const stack = stackId
-      ? inventory.items.find((i) => i.id === stackId) ?? null
-      : null;
+    const { label, ghost } = EQUIP_SLOT_META[slotName];
+    const stack = itemById(inventory.equipment[slotName]);
     const def = stack ? ITEM_DEFINITIONS[stack.definitionId] : null;
-    const isDragTarget = dragOverKey === `equip:${slotName}`;
+    const over = dragOverKey === `equip:${slotName}` ? "over" : "";
     return (
-      <div
-        key={slotName}
-        className="equip-slot-card"
-        draggable={!!stack && !!actions && !pending && !inventory.locked}
-        onMouseEnter={(e) => {
-          if (def && stack) showHover(def, stack.upgradeLevel ?? 1, e);
-        }}
-        onMouseMove={moveHover}
-        onMouseLeave={hideHover}
-        onDragStart={() => {
-          if (!stack || !actions) return;
-          setDragPayload({ kind: "equip", slotName });
-          setLocalTip(null);
-        }}
-        onDragEnd={() => {
-          setDragPayload(null);
-          setDragOverKey(null);
-        }}
-        onDragOver={(e) => {
-          if (!dragPayload || !actions) return;
-          e.preventDefault();
-          setDragOverKey(`equip:${slotName}`);
-        }}
-        onDragLeave={() => {
-          if (dragOverKey === `equip:${slotName}`) setDragOverKey(null);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOverKey(null);
-          if (!dragPayload || !actions) return;
-          const dropped = dragPayload.kind === "bag" ? dragPayload.item : inventory.items.find((item) => item.id === inventory.equipment[dragPayload.slotName]);
-          if (!dropped) return;
-          const droppedDef = ITEM_DEFINITIONS[dropped.definitionId];
-          if (!canEquipInSlot(droppedDef, slotName)) {
-            setLocalTip(
-              `${droppedDef.name} belongs in ${droppedDef.equipmentSlot ? EQUIP_SLOT_META[droppedDef.equipmentSlot].label : "your backpack"}, not ${meta.label}.`,
-            );
-            setDragPayload(null);
-            return;
-          }
-          setLocalTip(null);
-          actions.onEquip(slotName, dropped.id);
-          setDragPayload(null);
-        }}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: 4,
-          padding: 8,
-          borderRadius: 8,
-          border: isDragTarget
-            ? "2px solid #ff9f1c"
-            : stack
-              ? "1px solid rgba(255,140,40,0.65)"
-              : "1px solid rgba(255,255,255,0.14)",
-          background: isDragTarget
-            ? "rgba(255,140,40,0.16)"
-            : "rgba(18,16,14,0.88)",
-          minWidth: 80,
-          transition: "border-color 120ms, background 120ms",
-        }}
-      >
-        <span style={{ fontSize: 10, opacity: 0.72, letterSpacing: 0.5 }}>
-          {meta.short}
-        </span>
+      <div key={slotName} className={`inv-gear gear-${slotName}`} {...dropTarget(`equip:${slotName}`, () => dropOnEquip(slotName))}>
         {stack && def ? (
           <button
             type="button"
-            disabled={!actions || pending || inventory.locked}
-            title={`Unequip ${def.name}`}
-            onClick={() => actions?.onEquip(slotName, null)}
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 2,
-              background: "transparent",
-              border: "none",
-              color: "#f6efe2",
-              cursor: "pointer",
-              padding: 0,
+            className={`inv-tile rarity-${def.rarity} ${over} ${selectedItem === stack ? "selected" : ""}`}
+            aria-label={`${label}: ${def.name}`}
+            aria-pressed={selectedItem === stack}
+            draggable={idle}
+            onDragStart={() => startDrag({ kind: "equip", slotName })}
+            onDragEnd={endDrag}
+            {...hoverTip(def, stack.upgradeLevel)}
+            onClick={() => {
+              setMoveSourceSlot(null);
+              setSelectedSlot(stack.slot);
+              details.current?.scrollIntoView({ block: "nearest" });
             }}
+            onDoubleClick={() => idle && actions?.onEquip(slotName, null)}
           >
             <ItemArtwork id={stack.definitionId} />
-            <span style={{ fontSize: 10, maxWidth: 68, textAlign: "center" }}>
-              {def.name.split(" ").slice(-1)[0]}
-            </span>
           </button>
         ) : (
-          <div
-            style={{
-              width: 28,
-              height: 36,
-              display: "grid",
-              placeItems: "center",
-              opacity: 0.35,
-              fontSize: 10,
+          <span className={`inv-tile empty ${over}`} role="img" aria-label={`${label}: empty`}>
+            <ItemArtwork id={ghost} />
+          </span>
+        )}
+        <span aria-hidden="true">{label}</span>
+      </div>
+    );
+  };
+
+  const renderBagSlot = (slot: number) => {
+    const locked = slot >= inventory.capacity;
+    const item = itemBySlot.get(slot);
+    const def = item ? ITEM_DEFINITIONS[item.definitionId] : null;
+    const equipped = !!item && equippedStackIds.has(item.id);
+    const matchesFilter =
+      bagFilter === "all" ||
+      !def ||
+      def.category === bagFilter ||
+      (bagFilter === "material" && !["weapon", "armor", "consumable"].includes(def.category));
+    const state = [
+      def ? `rarity-${def.rarity}` : "empty",
+      selectedSlot === slot && "selected",
+      moveSourceSlot === slot && "moving",
+      dragOverKey === `bag:${slot}` && "over",
+      !matchesFilter && "dimmed",
+    ].filter(Boolean).join(" ");
+    return (
+      <button
+        key={slot}
+        type="button"
+        className={`inv-tile ${state}`}
+        disabled={locked}
+        tabIndex={selectedSlot === slot ? 0 : -1}
+        aria-pressed={selectedSlot === slot}
+        aria-label={`Slot ${slot + 1}: ${
+          locked
+            ? "locked, needs a larger bag"
+            : item && def
+              ? `${def.name}, ${itemKind(def)}${item.quantity > 1 ? `, ${item.quantity}` : ""}${equipped ? ", equipped" : ""}`
+              : "empty"
+        }`}
+        draggable={!locked && !!item && idle}
+        onDragStart={() => {
+          if (!item) return;
+          startDrag({ kind: "bag", slot, item });
+          setSelectedSlot(slot);
+        }}
+        onDragEnd={endDrag}
+        {...(locked ? {} : dropTarget(`bag:${slot}`, () => dropOnBag(slot)))}
+        {...hoverTip(def, item?.upgradeLevel)}
+        onClick={() => handleSlotActivate(slot)}
+        onKeyDown={(event) => {
+          const next = moveGridFocus(event);
+          if (next !== null) setSelectedSlot(next);
+        }}
+      >
+        {locked ? <Lock aria-hidden="true" /> : item && <ItemArtwork id={item.definitionId} />}
+        {item && item.quantity > 1 && <span className="inv-count">{item.quantity}</span>}
+        {equipped && <span className="inv-equipped"><Check size={12} strokeWidth={3} aria-hidden="true" /></span>}
+      </button>
+    );
+  };
+
+  const renderActions = (item: InventorySlotItem, def: ItemDefinition) => {
+    const level = item.upgradeLevel ?? 1;
+    const wornIn = (Object.keys(inventory.equipment) as EquipmentSlotName[]).find((slot) => inventory.equipment[slot] === item.id);
+    const fits = (Object.keys(EQUIP_SLOT_META) as EquipmentSlotName[]).filter((slot) => slot !== wornIn && canEquipInSlot(def, slot));
+    const equipLabel = (slot: EquipmentSlotName) =>
+      slot !== "weapon" && slot !== "offhand" ? "Equip" : `${wornIn ? "Move to" : "Equip in"} ${EQUIP_SLOT_META[slot].label.toLowerCase()}`;
+    const heals = def.category === "consumable" && def.stats.healHp > 0;
+    const step = upgradeStepForItem(def);
+    const partner = step > 0 && actions?.onCombine
+      ? inventory.items.find((other) => other.id !== item.id && other.definitionId === item.definitionId && (other.upgradeLevel ?? 1) === level)
+      : null;
+    // One main action: use it, take it off, or put it on. Everything else is quiet.
+    const others = heals || wornIn ? fits : fits.slice(1);
+    return (
+      <div className="inv-actions">
+        {heals ? (
+          <button type="button" className="button button-primary" disabled={!idle || vitals.hp >= vitals.maxHp} onClick={() => actions?.onConsume(item.id)}>
+            {vitals.hp >= vitals.maxHp ? "Health is full" : `Use, +${def.stats.healHp} health`}
+          </button>
+        ) : wornIn ? (
+          <button type="button" className="button button-primary" disabled={!idle} onClick={() => actions?.onEquip(wornIn, null)}>
+            Unequip
+          </button>
+        ) : fits.length > 0 && (
+          <button type="button" className="button button-primary" disabled={!idle} onClick={() => actions?.onEquip(fits[0], item.id)}>
+            {equipLabel(fits[0])}
+          </button>
+        )}
+        {others.map((slot) => (
+          <button key={slot} type="button" className="button button-secondary wide" disabled={!idle} onClick={() => actions?.onEquip(slot, item.id)}>
+            {equipLabel(slot)}
+          </button>
+        ))}
+        {partner && (
+          <button type="button" className="button button-secondary wide" disabled={!idle} onClick={() => actions?.onCombine?.(item.id, partner.id)}>
+            Combine to level {level + 1}, +{step} {def.stats.attack > 0 ? "attack" : "defense"}
+          </button>
+        )}
+        {item.quantity > 1 && (
+          <label>
+            <input type="checkbox" checked={splitHalf} onChange={(event) => setSplitHalf(event.target.checked)} />
+            Move or drop only half ({Math.floor(item.quantity / 2)})
+          </label>
+        )}
+        <button
+          type="button"
+          className="button button-secondary"
+          aria-pressed={moveSourceSlot === selectedSlot}
+          disabled={!idle}
+          onClick={() => setMoveSourceSlot(moveSourceSlot === selectedSlot ? null : selectedSlot)}
+        >
+          {moveSourceSlot === selectedSlot ? "Cancel move" : "Move to slot"}
+        </button>
+        <button type="button" className="button button-secondary" disabled={!idle} onClick={() => handleQuickMove(item)}>
+          Quick move
+        </button>
+        {moveSourceSlot === selectedSlot && <p role="status">Choose the slot to move it to.</p>}
+        {actions?.onDrop && (
+          <button
+            type="button"
+            className="button inv-drop"
+            disabled={!idle}
+            onClick={() => {
+              actions.onDrop?.(item.id, amount(item));
+              setSplitHalf(false);
             }}
           >
-            Empty
-          </div>
+            <Trash2 size={16} aria-hidden="true" />
+            Drop on ground{item.quantity > 1 ? ` (${amount(item)})` : ""}
+          </button>
         )}
       </div>
     );
   };
 
-  const panelContent = (
-    <section
-      className={onClose ? "inventory-fullscreen" : "inventory-inline"}
-      role={onClose ? "dialog" : "region"}
-      aria-modal={onClose ? "true" : undefined}
-      aria-label="Backpack & 8x8 Crafting"
-      style={
-        onClose
-          ? {
-              width: "100%",
-              height: "100%",
-              maxWidth: 1280,
-              margin: "0 auto",
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-              padding: "20px 28px",
-              boxSizing: "border-box",
-              overflowY: "auto",
-              overflowX: "hidden",
-            }
-          : {
-              width: "100%",
-              display: "flex",
-              flexDirection: "column",
-              gap: 14,
-            }
-      }
-    >
-      <header
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          paddingBottom: 10,
-          borderBottom: "1px solid rgba(255,255,255,0.1)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <button
-            type="button"
-            className={`button ${tab === "bag" ? "button-primary" : "button-quiet"}`}
-            onClick={() => setTab("bag")}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-          >
-            <Backpack size={16} />
-            Bag ({inventory.items.length}/{inventory.capacity})
-          </button>
-          <button
-            type="button"
-            className={`button ${tab === "craft" ? "button-primary" : "button-quiet"}`}
-            onClick={() => setTab("craft")}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-          >
-            <Hammer size={16} />
-            Craft (8×8)
-          </button>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 5,
-              fontSize: 11,
-              padding: "4px 10px",
-              borderRadius: 999,
-              background: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.12)",
-            }}
-          >
-            {inventory.locked ? (
-              <>
-                <Lock size={12} /> LOCKED
-              </>
-            ) : (
-              <>
-                <Unlock size={12} /> REV {inventory.revision}
-              </>
-            )}
-          </span>
-        </div>
-        {onClose && (
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={onClose}
-            aria-label="Close"
-          >
-            Close (I)
-          </button>
-        )}
-      </header>
-
-      {(notice || localTip) && (
-        <Notice kind={notice?.kind === "error" ? "error" : "info"}>
-          {localTip ?? notice?.text}
-        </Notice>
-      )}
-      {full && tab === "bag" && (
-        <Notice kind="info">
-          Backpack full ({inventory.capacity}/{inventory.capacity} slots).
-          Craft a Bag Upgrade or free a slot.
-        </Notice>
-      )}
-
-        {tab === "bag" ? (
-          <div
-            className="inventory-layout"
-            style={{ display: "grid", gridTemplateColumns: "1.15fr 1fr", gap: 14 }}
-          >
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {/* Minecraft-style standing character + Left/Right hand + Armor/Cloth slots */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "auto 1fr auto",
-                  gap: 10,
-                  alignItems: "center",
-                  padding: 10,
-                  borderRadius: 10,
-                  background: "rgba(12,14,13,0.72)",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                }}
-              >
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {renderEquipSlot("helmet")}
-                  {renderEquipSlot("chest")}
-                  {renderEquipSlot("pants")}
-                </div>
-
-                <div
-                  style={{
-                    height: 210,
-                    borderRadius: 8,
-                    overflow: "hidden",
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    position: "relative",
-                  }}
-                >
-                  <CharacterPreview
-                    appearance={appearance}
-                    equipment={inventory.publicEquipment}
-                  />
-                  <div
-                    style={{
-                      position: "absolute",
-                      bottom: 6,
-                      left: 8,
-                      right: 8,
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 11,
-                      background: "rgba(12,14,13,0.75)",
-                      padding: "3px 8px",
-                      borderRadius: 6,
-                    }}
-                  >
-                    <span>
-                      <Swords size={11} />{" "}
-                      DMG {inventory.stats.attack}
-                    </span>
-                    <span>
-                      <Shield size={11} /> DEF {inventory.stats.defense}
-                    </span>
-                    <span>HP +{inventory.stats.healthBonus ?? 0}</span>
-                    <span>STA +{inventory.stats.staminaBonus ?? 0}</span>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {renderEquipSlot("weapon")}
-                  {renderEquipSlot("offhand")}
-                  {renderEquipSlot("bag")}
-                </div>
-              </div>
-
-              {/* Category Filter Bar */}
-              <div
-                style={{
-                  display: "flex",
-                  gap: 6,
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                }}
-              >
-                {(
-                  [
-                    ["all", "All"],
-                    ["weapon", "Weapons"],
-                    ["armor", "Armor"],
-                    ["consumable", "Potions & Food"],
-                    ["material", "Materials"],
-                  ] as const
-                ).map(([key, label]) => {
-                  const active = bagFilter === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setBagFilter(key)}
-                      style={{
-                        padding: "5px 11px",
-                        borderRadius: 999,
-                        fontSize: 11,
-                        fontWeight: active ? 700 : 500,
-                        letterSpacing: "0.04em",
-                        border: active
-                          ? "1px solid #f0c36a"
-                          : "1px solid rgba(255,255,255,0.12)",
-                        background: active
-                          ? "linear-gradient(180deg, rgba(240,195,106,0.22), rgba(180,120,40,0.14))"
-                          : "rgba(255,255,255,0.04)",
-                        color: active ? "#ffe8b3" : "#b8beae",
-                      }}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Bag Slots Grid (10 starting, expands up to 24 with Bag Upgrades) */}
-              <div
-                className="inventory-grid"
-                role="grid"
-                aria-label="Backpack slots"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
-                  gap: 6,
-                  maxHeight: 330,
-                  overflowY: "auto",
-                  paddingRight: 4,
-                }}
-              >
-                {Array.from({ length: Math.max(24, inventory.capacity) }, (_, slot) => {
-                  const lockedByCapacity = slot >= inventory.capacity;
-                  const item = itemBySlot.get(slot);
-                  const def = item
-                    ? ITEM_DEFINITIONS[item.definitionId]
-                    : null;
-                  const isSelected = selectedSlot === slot;
-                  const isMoveSource = moveSourceSlot === slot;
-                  const isEquipped = !!item && equippedStackIds.has(item.id);
-                  const matchesFilter =
-                    bagFilter === "all" ||
-                    !def ||
-                    def.category === bagFilter ||
-                    (bagFilter === "material" && def.category !== "weapon" && def.category !== "armor" && def.category !== "consumable");
-                  const isDragOver = dragOverKey === `bag:${slot}`;
-                  return (
-                    <button
-                      key={slot}
-                      ref={(el) => {
-                        slotRefs.current[slot] = el;
-                      }}
-                      type="button"
-                      disabled={lockedByCapacity}
-                      draggable={
-                        !lockedByCapacity &&
-                        !!item &&
-                        !!actions &&
-                        !pending &&
-                        !inventory.locked
-                      }
-                      onDragStart={() => {
-                        if (!item || lockedByCapacity || !actions) return;
-                        setDragPayload({ kind: "bag", slot, item });
-                        setSelectedSlot(slot);
-                        setLocalTip(null);
-                      }}
-                      onDragEnd={() => {
-                        setDragPayload(null);
-                        setDragOverKey(null);
-                      }}
-                      onDragOver={(e) => {
-                        if (lockedByCapacity || !dragPayload || !actions) return;
-                        e.preventDefault();
-                        setDragOverKey(`bag:${slot}`);
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverKey === `bag:${slot}`) setDragOverKey(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        setDragOverKey(null);
-                        if (lockedByCapacity || !dragPayload || !actions) return;
-                        if (dragPayload.kind === "equip") {
-                          actions.onEquip(dragPayload.slotName, null);
-                          setDragPayload(null);
-                          return;
-                        }
-                        if (dragPayload.slot !== slot) {
-                          const targetDef = item ? ITEM_DEFINITIONS[item.definitionId] : null;
-                          if (
-                            item &&
-                            targetDef &&
-                            actions.onCombine &&
-                            upgradeStepForItem(targetDef) > 0 &&
-                            dragPayload.item.definitionId === item.definitionId &&
-                            (dragPayload.item.upgradeLevel ?? 1) === (item.upgradeLevel ?? 1)
-                          ) {
-                            actions.onCombine(item.id, dragPayload.item.id);
-                            setSplitHalf(false);
-                            setDragPayload(null);
-                            return;
-                          }
-                          const qty =
-                            splitHalf && dragPayload.item.quantity > 1
-                              ? Math.floor(dragPayload.item.quantity / 2)
-                              : dragPayload.item.quantity;
-                          actions.onMove(dragPayload.slot, slot, qty);
-                          setSplitHalf(false);
-                        }
-                        setDragPayload(null);
-                      }}
-                      className={`inv-slot ${isSelected ? "selected" : ""} ${isMoveSource ? "moving" : ""} ${isEquipped ? "equipped" : ""}`}
-                      onMouseEnter={(e) => {
-                        if (def && item) showHover(def, item.upgradeLevel ?? 1, e);
-                      }}
-                      onMouseMove={moveHover}
-                      onMouseLeave={hideHover}
-                      onClick={() => handleSlotActivate(slot)}
-                      onKeyDown={(e) => handleGridKeyDown(e, slot)}
-                      aria-label={
-                        lockedByCapacity
-                          ? `Slot ${slot + 1}: Locked (Upgrade Bag)`
-                          : item && def
-                            ? `Slot ${slot + 1}: ${def.name} x${item.quantity}${isEquipped ? " (Equipped)" : ""}`
-                            : `Slot ${slot + 1}: Empty`
-                      }
-                      style={{
-                        position: "relative",
-                        height: 64,
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 8,
-                        border: isDragOver
-                          ? "2px solid #ff9f1c"
-                          : isSelected
-                            ? "2px solid #f0c36a"
-                            : isMoveSource
-                              ? "2px dashed #5cd088"
-                              : "1px solid rgba(255,255,255,0.14)",
-                        background: isDragOver
-                          ? "rgba(255,140,40,0.18)"
-                          : item
-                            ? "rgba(28,25,22,0.9)"
-                            : "rgba(14,16,15,0.65)",
-                        color: "#f6efe2",
-                        cursor: lockedByCapacity
-                          ? "not-allowed"
-                          : item
-                            ? "grab"
-                            : "pointer",
-                        opacity: lockedByCapacity ? 0.28 : matchesFilter ? 1 : 0.26,
-                        padding: 4,
-                      }}
-                    >
-                      {lockedByCapacity ? (
-                        <Lock size={14} style={{ opacity: 0.7 }} />
-                      ) : item && def ? (
-                        <>
-                          <ItemArtwork id={item.definitionId} />
-                          {item.quantity > 1 && (
-                            <span
-                              style={{
-                                position: "absolute",
-                                bottom: 3,
-                                right: 6,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                color: "#f6efe2",
-                                textShadow: "0 1px 2px #000",
-                              }}
-                            >
-                              {item.quantity}
-                            </span>
-                          )}
-                          {isEquipped && (
-                            <span
-                              style={{
-                                position: "absolute",
-                                top: 3,
-                                left: 5,
-                                fontSize: 9,
-                                fontWeight: 700,
-                                padding: "1px 4px",
-                                borderRadius: 4,
-                                background: "#ff8c28",
-                                color: "#14100c",
-                              }}
-                            >
-                              EQ
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span style={{ fontSize: 11, opacity: 0.35 }}>
-                          {slot + 1}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <aside
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 12,
-              }}
-            >
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, 1fr)",
-                  gap: 8,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    background: "rgba(255,255,255,0.04)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    fontSize: 12,
-                  }}
-                >
-                  <Heart size={14} color="#e5534b" /> HP {vitals.hp}/
-                  {vitals.maxHp}
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    background: "rgba(255,255,255,0.04)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    fontSize: 12,
-                  }}
-                >
-                  <Wind size={14} color="#6be596" /> STA{" "}
-                  {Math.round(vitals.stamina)}/{vitals.maxStamina}
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    background: "rgba(255,255,255,0.04)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                    fontSize: 12,
-                  }}
-                >
-                  <Sparkles size={14} color="#f0c36a" /> ENG{" "}
-                  {Math.round(vitals.energy)}/{vitals.maxEnergy}
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: 16,
-                  borderRadius: 10,
-                  background: "rgba(16,18,17,0.88)",
-                  border: "1px solid rgba(255,255,255,0.12)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 12,
-                }}
-              >
-                {selectedItem && selectedDef ? (
-                  <>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 12,
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: 44,
-                          height: 44,
-                          borderRadius: 8,
-                          background: "rgba(255,255,255,0.05)",
-                          border: "1px solid rgba(255,255,255,0.12)",
-                          display: "grid",
-                          placeItems: "center",
-                        }}
-                      >
-                        <ItemArtwork id={selectedItem.definitionId} />
-                      </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                        <strong style={{ fontSize: 16 }}>
-                          {selectedDef.name}
-                          {(selectedItem.upgradeLevel ?? 1) > 1
-                            ? ` · Lv.${selectedItem.upgradeLevel}`
-                            : ""}
-                        </strong>
-                        <span style={{ fontSize: 11, opacity: 0.72 }}>
-                          {selectedDef.category.toUpperCase()} ·{" "}
-                          {selectedDef.rarity.toUpperCase()} · QTY{" "}
-                          {selectedItem.quantity}/{selectedDef.maxStack}
-                          {upgradeStepForItem(selectedDef) > 0 && (() => {
-                            const eff = effectiveItemStats(
-                              selectedDef,
-                              selectedItem.upgradeLevel ?? 1,
-                            );
-                            const step = upgradeStepForItem(selectedDef);
-                            return eff.attack > 0
-                              ? ` · +${eff.attack} ATK (+${step}/combine)`
-                              : ` · +${eff.defense} DEF (+${step}/combine)`;
-                          })()}
-                        </span>
-                      </div>
-                    </div>
-                    <p style={{ margin: 0, fontSize: 13, opacity: 0.88, lineHeight: 1.45 }}>
-                      {selectedDef.description}
-                    </p>
-                    {/* Visual Stat Bars & Equipped Comparison */}
-                    {(() => {
-                      const selEff = effectiveItemStats(selectedDef, selectedItem.upgradeLevel ?? 1);
-                      const compareSlot = selectedDef.equipmentSlot;
-                      const eqStackId = compareSlot ? inventory.equipment[compareSlot] : null;
-                      const eqStack = eqStackId && eqStackId !== selectedItem.id
-                        ? inventory.items.find((i) => i.id === eqStackId) ?? null
-                        : null;
-                      const eqDef = eqStack ? ITEM_DEFINITIONS[eqStack.definitionId] : null;
-                      const eqEff = eqDef && eqStack ? effectiveItemStats(eqDef, eqStack.upgradeLevel ?? 1) : null;
-                      const statRows = [
-                        { label: "ATTACK", val: selEff.attack, eq: eqEff?.attack ?? 0, max: 180, color: "#ef5350" },
-                        { label: "DEFENSE", val: selEff.defense, eq: eqEff?.defense ?? 0, max: 180, color: "#60a5fa" },
-                        { label: "VITALITY", val: (selEff.healthBonus ?? 0) + (selEff.healHp ?? 0) + (selEff.staminaBonus ?? 0), eq: (eqEff?.healthBonus ?? 0) + (eqEff?.staminaBonus ?? 0), max: 250, color: "#4ade80" },
-                        { label: "POWER LV", val: selectedItem.upgradeLevel ?? 1, eq: eqStack?.upgradeLevel ?? 0, max: 20, color: "#fbbf24" },
-                      ].filter((r) => r.val > 0 || r.eq > 0);
-                      return (
-                        <div style={{ display: "grid", gap: 8 }}>
-                          {statRows.length > 0 && (
-                            <div style={{ display: "grid", gap: 6, padding: "10px 12px", borderRadius: 8, background: "rgba(0,0,0,0.28)", border: "1px solid rgba(255,255,255,0.07)" }}>
-                              {statRows.map((row) => {
-                                const pct = Math.min(100, Math.round((row.val / row.max) * 100));
-                                const delta = eqEff ? row.val - row.eq : 0;
-                                return (
-                                  <div key={row.label} style={{ display: "grid", gridTemplateColumns: "74px 1fr 64px", alignItems: "center", gap: 8, fontSize: 11 }}>
-                                    <span style={{ color: "#9ea695", letterSpacing: "0.06em", fontWeight: 600 }}>{row.label}</span>
-                                    <div style={{ height: 7, borderRadius: 999, background: "rgba(255,255,255,0.08)", overflow: "hidden" }}>
-                                      <div style={{ width: `${pct}%`, height: "100%", borderRadius: 999, background: row.color, boxShadow: `0 0 8px ${row.color}66` }} />
-                                    </div>
-                                    <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 700, color: "#f5efe0" }}>
-                                      {row.val}
-                                      {delta !== 0 && (
-                                        <span style={{ marginLeft: 4, fontSize: 10, color: delta > 0 ? "#4ade80" : "#f87171" }}>
-                                          {delta > 0 ? `+${delta}` : delta}
-                                        </span>
-                                      )}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                          {eqDef && eqStack && (
-                            <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(255,255,255,0.03)", border: "1px solid rgba(215,183,120,0.22)" }}>
-                              <div style={{ width: 32, height: 32, borderRadius: 6, background: "rgba(0,0,0,0.35)", display: "grid", placeItems: "center", flexShrink: 0 }}>
-                                <ItemArtwork id={eqStack.definitionId} />
-                              </div>
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontSize: 10, letterSpacing: "0.08em", color: "#d7b778", fontWeight: 700 }}>CURRENTLY EQUIPPED</div>
-                                <div style={{ fontSize: 12, fontWeight: 600, color: "#ece4d0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                  {eqDef.name} (Lv.{eqStack.upgradeLevel ?? 1})
-                                </div>
-                              </div>
-                              <div style={{ fontSize: 11, fontWeight: 700, color: "#c9cfb8", fontVariantNumeric: "tabular-nums" }}>
-                                {eqEff && eqEff.attack > 0 ? `${eqEff.attack} ATK` : `${eqEff?.defense ?? 0} DEF`}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                    <div
-                      style={{
-                        display: "flex",
-                        flexWrap: "wrap",
-                        gap: 8,
-                        alignItems: "center",
-                      }}
-                    >
-                      {selectedDef.equipmentSlot && (selectedEquipped || !["weapon", "offhand"].includes(selectedDef.equipmentSlot)) && (
-                        <button
-                          type="button"
-                          className="button button-primary"
-                          disabled={!actions || pending || inventory.locked}
-                          onClick={() =>
-                            actions?.onEquip(
-                              selectedEquipmentSlot ?? selectedDef.equipmentSlot!,
-                              selectedEquipped ? null : selectedItem.id,
-                            )
-                          }
-                        >
-                          {selectedEquipped
-                            ? `Unequip (${EQUIP_SLOT_META[selectedEquipmentSlot ?? selectedDef.equipmentSlot].label})`
-                            : `Move to ${EQUIP_SLOT_META[selectedDef.equipmentSlot].label}`}
-                        </button>
-                      )}
-                      {(selectedDef.equipmentSlot === "weapon" || selectedDef.equipmentSlot === "offhand") && (["weapon", "offhand"] as const).filter((hand) => canEquipInSlot(selectedDef, hand)).map((hand) => <button key={hand} type="button" className="button button-quiet" disabled={!actions || pending || inventory.locked || selectedEquipmentSlot === hand} onClick={() => actions?.onEquip(hand, selectedItem.id)}>{selectedEquipmentSlot === hand ? "Equipped in" : "Move to"} {EQUIP_SLOT_META[hand].label}</button>)}
-                      {(() => {
-                        const step = upgradeStepForItem(selectedDef);
-                        const lv = selectedItem.upgradeLevel ?? 1;
-                        const partner =
-                          step > 0 && actions?.onCombine
-                            ? inventory.items.find(
-                                (other) =>
-                                  other.id !== selectedItem.id &&
-                                  other.definitionId === selectedItem.definitionId &&
-                                  (other.upgradeLevel ?? 1) === lv,
-                              )
-                            : null;
-                        if (!partner) return null;
-                        const statLabel = selectedDef.stats.attack > 0 ? "ATK" : "DEF";
-                        return (
-                          <button
-                            type="button"
-                            className="button button-primary"
-                            disabled={pending || inventory.locked}
-                            onClick={() => actions?.onCombine?.(selectedItem.id, partner.id)}
-                          >
-                            Combine → Lv.{lv + 1} (+{step} {statLabel})
-                          </button>
-                        );
-                      })()}
-                      {selectedDef.category === "consumable" && selectedDef.stats.healHp > 0 && (
-                        <button
-                          type="button"
-                          className="button button-primary"
-                          disabled={
-                            !actions ||
-                            pending ||
-                            inventory.locked ||
-                            vitals.hp >= vitals.maxHp
-                          }
-                          onClick={() => actions?.onConsume(selectedItem.id)}
-                        >
-                          <FlaskConical size={14} /> Consume (+
-                          {selectedDef.stats.healHp} HP)
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        disabled={!actions || pending || inventory.locked}
-                        onClick={() =>
-                          setMoveSourceSlot(
-                            moveSourceSlot === selectedSlot
-                              ? null
-                              : selectedSlot,
-                          )
-                        }
-                      >
-                        <ArrowRightLeft size={14} />
-                        {moveSourceSlot === selectedSlot
-                          ? "Cancel Move"
-                          : "Move to Slot…"}
-                      </button>
-                      {actions?.onDrop && (
-                        <button
-                          type="button"
-                          className="button button-quiet"
-                          disabled={pending || inventory.locked}
-                          onClick={() => {
-                            const dropQty =
-                              splitHalf && selectedItem.quantity > 1
-                                ? Math.floor(selectedItem.quantity / 2)
-                                : selectedItem.quantity;
-                            actions.onDrop?.(selectedItem.id, dropQty);
-                            setSplitHalf(false);
-                          }}
-                          style={{
-                            borderColor: "rgba(255, 110, 90, 0.45)",
-                            color: "#ffb4a8",
-                          }}
-                        >
-                          Drop on Ground
-                          {splitHalf && selectedItem.quantity > 1
-                            ? ` (${Math.floor(selectedItem.quantity / 2)})`
-                            : selectedItem.quantity > 1
-                              ? ` (${selectedItem.quantity})`
-                              : ""}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        disabled={!actions || pending || inventory.locked}
-                        onClick={handleQuickMove}
-                      >
-                        Quick Move
-                      </button>
-                      {selectedItem.quantity > 1 && (
-                        <label
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 6,
-                            fontSize: 12,
-                            cursor: "pointer",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={splitHalf}
-                            onChange={(e) => setSplitHalf(e.target.checked)}
-                          />
-                          Split half ({Math.floor(selectedItem.quantity / 2)})
-                        </label>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <p style={{ margin: 0, fontSize: 13, opacity: 0.78, lineHeight: 1.5 }}>
-                    <strong>Drag and drop</strong> items between slots, onto{" "}
-                    <strong>R-HAND / L-HAND / HEAD / CHEST / LEGS / BAG</strong>{" "}
-                    to equip, or switch to <strong>Craft (8x8)</strong> to forge
-                    gear.
-                  </p>
-                )}
-              </div>
-
-              {/* Player Stats Vertical Bar Chart */}
-              <div
-                style={{
-                  padding: "12px 14px",
-                  borderRadius: 10,
-                  background: "rgba(16,18,17,0.88)",
-                  border: "1px solid rgba(255,255,255,0.12)",
-                }}
-              >
-                <div style={{ fontSize: 10, letterSpacing: "0.1em", color: "#d7b778", fontWeight: 700, marginBottom: 10 }}>
-                  PLAYER STATS
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, alignItems: "end" }}>
-                  {[
-                    { label: "HP", val: Math.round(vitals.hp), max: Math.max(100, vitals.maxHp), color: "#e55b44", icon: <Heart size={12} color="#e55b44" /> },
-                    { label: "ATK", val: inventory.stats.attack, max: 200, color: "#f59e0b", icon: <Swords size={12} color="#f59e0b" /> },
-                    { label: "DEF", val: inventory.stats.defense, max: 600, color: "#60a5fa", icon: <Shield size={12} color="#60a5fa" /> },
-                    { label: "STA", val: Math.round(vitals.stamina), max: Math.max(100, vitals.maxStamina), color: "#4ade80", icon: <Wind size={12} color="#4ade80" /> },
-                    { label: "ENG", val: Math.round(vitals.energy), max: Math.max(100, vitals.maxEnergy), color: "#c084fc", icon: <Sparkles size={12} color="#c084fc" /> },
-                  ].map((s) => {
-                    const pct = Math.min(100, Math.max(12, Math.round((s.val / s.max) * 100)));
-                    return (
-                      <div key={s.label} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
-                        <div style={{ width: 16, height: 48, borderRadius: 4, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "flex-end", overflow: "hidden" }}>
-                          <div style={{ width: "100%", height: `${pct}%`, background: s.color, boxShadow: `0 0 8px ${s.color}55` }} />
-                        </div>
-                        {s.icon}
-                        <span style={{ fontSize: 10, fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#e8e2d0" }}>{s.val}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </aside>
+  const renderBag = () => {
+    const { attack, defense, healthBonus = 0, staminaBonus = 0 } = inventory.stats;
+    const selectedDef = selectedItem && ITEM_DEFINITIONS[selectedItem.definitionId];
+    const wornStack = selectedDef?.equipmentSlot ? itemById(inventory.equipment[selectedDef.equipmentSlot]) : undefined;
+    const worn = wornStack && wornStack !== selectedItem
+      ? { def: ITEM_DEFINITIONS[wornStack.definitionId], level: wornStack.upgradeLevel ?? 1 }
+      : null;
+    return (
+      <>
+        <section className="inv-hero" aria-label="Equipment">
+          <div className="inv-stage">
+            <CharacterPreview appearance={appearance} equipment={inventory.publicEquipment} framed />
+            {(["helmet", "chest", "weapon", "offhand", "pants", "bag"] as const).map(renderEquipSlot)}
           </div>
-        ) : (
-          /* 8x8 Minecraft-style Crafting View */
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "auto 1fr",
-              gap: 16,
-              alignItems: "start",
-            }}
-          >
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {/* Material Brush Selector */}
-              <div
-                style={{
-                  display: "flex",
-                  gap: 6,
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                }}
-              >
-                {(["wood", "stone", "iron", "rare_gem"] as ItemId[]).map(
-                  (matId) => {
-                    const owned = itemCounts[matId] ?? 0;
-                    const active = brushItem === matId;
-                    return (
-                      <button
-                        key={matId}
-                        type="button"
-                        className={`button ${active ? "button-primary" : "button-quiet"}`}
-                        onClick={() => setBrushItem(matId)}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          padding: "4px 10px",
-                          fontSize: 12,
-                        }}
-                      >
-                        <ItemArtwork id={matId} />
-                        <span>
-                          {ITEM_DEFINITIONS[matId].name.split(" ")[0]} ({owned})
-                        </span>
-                      </button>
-                    );
-                  },
-                )}
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() =>
-                    setCraftCells(
-                      Array.from({ length: CRAFTING_CELL_COUNT }, () => null),
-                    )
-                  }
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "4px 8px",
-                    fontSize: 12,
-                  }}
-                >
-                  <Eraser size={14} /> Clear
-                </button>
+          <dl className="inv-totals">
+            <div><dt><Swords size={16} aria-hidden="true" /> Attack</dt><dd>{attack}</dd></div>
+            <div><dt><Shield size={16} aria-hidden="true" /> Defense</dt><dd>{defense}</dd></div>
+            {([
+              ["health", "Health", vitals.hp, vitals.maxHp],
+              ["stamina", "Stamina", vitals.stamina, vitals.maxStamina],
+              ["energy", "Energy", vitals.energy, vitals.maxEnergy],
+            ] as const).map(([kind, label, value, max]) => (
+              <div key={kind} className={`inv-vital ${kind}`}>
+                <dt>{label}</dt>
+                <dd>
+                  {Math.round(value)}<small> / {max}</small>
+                  <i aria-hidden="true"><b style={{ width: `${Math.min(100, (value / Math.max(1, max)) * 100)}%` }} /></i>
+                </dd>
               </div>
+            ))}
+          </dl>
+          {(healthBonus > 0 || staminaBonus > 0) && (
+            <p className="inv-bonus">Your gear adds {healthBonus} health and {staminaBonus} stamina.</p>
+          )}
+        </section>
 
-              {/* 8x8 Crafting Grid (8 rows x 8 columns = 64 blocks) */}
-              <div
-                role="grid"
-                aria-label="8x8 Crafting Grid"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: `repeat(${CRAFTING_GRID_SIZE}, 36px)`,
-                  gap: 3,
-                  padding: 8,
-                  borderRadius: 8,
-                  background: "rgba(12,14,13,0.85)",
-                  border: "1px solid rgba(255,255,255,0.12)",
-                }}
-              >
-                {craftCells.map((cell, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    aria-label={`Craft cell ${idx + 1}: ${cell ?? "Empty"}`}
-                    onClick={() =>
-                      setCraftCells((prev) => {
-                        const next = [...prev];
-                        next[idx] = next[idx] === brushItem ? null : brushItem;
-                        return next;
-                      })
-                    }
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setCraftCells((prev) => {
-                        const next = [...prev];
-                        next[idx] = null;
-                        return next;
-                      });
-                    }}
-                    style={{
-                      width: 36,
-                      height: 36,
-                      display: "grid",
-                      placeItems: "center",
-                      borderRadius: 4,
-                      border: cell
-                        ? "1px solid rgba(255,140,40,0.65)"
-                        : "1px solid rgba(255,255,255,0.1)",
-                      background: cell
-                        ? "rgba(42,35,28,0.9)"
-                        : "rgba(255,255,255,0.03)",
-                      padding: 0,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {cell ? <ItemArtwork id={cell} /> : null}
-                  </button>
-                ))}
-              </div>
+        <section className="inv-main" aria-label="Bag">
+          <div className="inv-tools" role="group" aria-label="Show">
+            {FILTERS.map(([key, label]) => (
+              <button key={key} type="button" className="inv-chip" aria-pressed={bagFilter === key} onClick={() => setBagFilter(key)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div ref={bagGrid} className="inv-grid" role="group" aria-label="Bag slots">
+            {Array.from({ length: visibleSlots(inventory) }, (_, slot) => renderBagSlot(slot))}
+          </div>
+        </section>
 
-              {/* Output Slot + Craft Action */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  padding: 10,
-                  borderRadius: 8,
-                  background: "rgba(22,20,18,0.85)",
-                  border: "1px solid rgba(255,255,255,0.12)",
-                }}
-              >
-                {matchedRecipe ? (
-                  <>
-                    <div
-                      style={{ display: "flex", alignItems: "center", gap: 10 }}
-                      onMouseEnter={(e) =>
-                        showHover(ITEM_DEFINITIONS[matchedRecipe.outputId], 1, e)
-                      }
-                      onMouseMove={moveHover}
-                      onMouseLeave={hideHover}
-                    >
-                      <ItemArtwork id={matchedRecipe.outputId} />
-                      <div>
-                        <strong style={{ display: "block", fontSize: 14 }}>
-                          {matchedRecipe.name} ×{matchedRecipe.outputQuantity}
-                        </strong>
-                        <span style={{ fontSize: 11, opacity: 0.78, display: "block" }}>
-                          {recipeMaterials(matchedIngredients, matchedRecipe.outputId, " + ")}
-                        </span>
-                        {(() => {
-                          const tags = formatStatTags(ITEM_DEFINITIONS[matchedRecipe.outputId], 1);
-                          return tags.length > 0 ? (
-                            <span style={{ fontSize: 11, color: "#7be4a0", fontWeight: 600 }}>
-                              {tags.join(" · ")}
-                            </span>
-                          ) : null;
-                        })()}
-                        {isArtisanGear(matchedRecipe.outputId) && <small>{ITEM_DEFINITIONS[matchedRecipe.outputId].description}</small>}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="button button-primary"
-                      disabled={
-                        !actions ||
-                        pending ||
-                        inventory.locked ||
-                        !canAffordMatched
-                      }
-                      onClick={() => actions?.onCraft(craftCells)}
-                    >
-                      {canAffordMatched ? "Craft" : "Need Materials"}
-                    </button>
-                  </>
-                ) : (
-                  <span style={{ fontSize: 12, opacity: 0.72 }}>
-                    Place materials on the 8×8 grid or pick a recipe on the
-                    right to auto-fill.
-                  </span>
-                )}
-              </div>
+        <aside ref={details} className="inv-details" aria-label="Item details">
+          {selectedItem && selectedDef ? (
+            <>
+              <ItemSummary def={selectedDef} level={selectedItem.upgradeLevel ?? 1} quantity={selectedItem.quantity} worn={worn} />
+              {renderActions(selectedItem, selectedDef)}
+            </>
+          ) : (
+            <div className="inv-blank">
+              <Backpack size={32} strokeWidth={1.5} aria-hidden="true" />
+              <h3>Empty slot</h3>
+              <p>Select an item to see what it does. Drag it onto a gear slot to equip it.</p>
             </div>
+          )}
+        </aside>
+      </>
+    );
+  };
 
-            {/* Recipe Book */}
-            <aside
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                maxHeight: 410,
-                overflowY: "auto",
-                paddingRight: 4,
+  const paintCell = (index: number, value: ItemId | null) =>
+    setCraftCells((cells) => cells.map((cell, i) => (i === index ? value : cell)));
+
+  const renderCraft = () => (
+    <>
+      <section className="inv-recipes" aria-label="Recipes">
+        {CRAFTING_RECIPES.map((recipe) => {
+          const needs = getRecipeIngredients(recipe), ready = canAfford(needs), def = ITEM_DEFINITIONS[recipe.outputId];
+          return (
+            <button
+              key={recipe.id}
+              type="button"
+              aria-pressed={matchedRecipe?.id === recipe.id}
+              aria-label={`${def.name}, needs ${Object.entries(needs).map(([id, quantity]) => `${quantity} ${ITEM_DEFINITIONS[id as ItemId].name}`).join(", ")}, ${ready ? "ready" : "missing materials"}`}
+              onClick={() => {
+                setCraftCells(buildPatternGrid(recipe));
+                details.current?.scrollIntoView({ block: "nearest" });
+              }}
+              {...hoverTip(def)}
+            >
+              <span className={`inv-tile rarity-${def.rarity}`}><ItemArtwork id={recipe.outputId} /></span>
+              <span className="inv-recipe-text">
+                <strong>{def.name}</strong>
+                <span>
+                  {Object.entries(needs).map(([id, quantity]) => (
+                    <span key={id}><ItemArtwork id={id as ItemId} />{quantity}</span>
+                  ))}
+                </span>
+              </span>
+              {ready && <span className="inv-ready"><Check size={12} strokeWidth={3} aria-hidden="true" /> Ready</span>}
+            </button>
+          );
+        })}
+      </section>
+
+      <section className="inv-main" aria-label="Crafting grid">
+        <div className="inv-tools" role="group" aria-label="Material to place">
+          {BRUSHES.map((id) => (
+            <button
+              key={id}
+              type="button"
+              className="inv-chip"
+              aria-pressed={brushItem === id}
+              aria-label={`${ITEM_DEFINITIONS[id].name}, you have ${itemCounts[id] ?? 0}`}
+              title={ITEM_DEFINITIONS[id].name}
+              onClick={() => setBrushItem(id)}
+            >
+              <ItemArtwork id={id} />
+              {itemCounts[id] ?? 0}
+            </button>
+          ))}
+          <button type="button" className="inv-chip" onClick={() => setCraftCells(emptyGrid())}>
+            <Eraser size={16} aria-hidden="true" /> Clear
+          </button>
+        </div>
+        <div className="inv-craft-grid" role="group" aria-label="8 by 8 crafting grid">
+          {craftCells.map((cell, index) => (
+            <button
+              key={index}
+              type="button"
+              className={`inv-tile ${cell ? "" : "empty"}`}
+              tabIndex={craftFocus === index ? 0 : -1}
+              aria-label={`Row ${Math.floor(index / 8) + 1}, column ${(index % 8) + 1}: ${cell ? ITEM_DEFINITIONS[cell].name : "empty"}`}
+              onFocus={() => setCraftFocus(index)}
+              onKeyDown={moveGridFocus}
+              onClick={() => paintCell(index, cell === brushItem ? null : brushItem)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                paintCell(index, null);
               }}
             >
-              <strong style={{ fontSize: 12, opacity: 0.85 }}>
-                RECIPES (CLICK TO FILL 8×8 GRID)
-              </strong>
-              {CRAFTING_RECIPES.map((recipe) => {
-                const reqs = getRecipeIngredients(recipe);
-                const affordable = Object.entries(reqs).every(
-                  ([id, qty]) => (itemCounts[id as ItemId] ?? 0) >= (qty ?? 0),
-                );
+              {cell && <ItemArtwork id={cell} />}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <aside ref={details} className="inv-details" aria-label="Result">
+        {matchedRecipe ? (
+          <>
+            <ItemSummary def={ITEM_DEFINITIONS[matchedRecipe.outputId]} level={1} />
+            <ul className="inv-needs" aria-label="Materials">
+              {Object.entries(matchedIngredients).map(([id, quantity]) => {
+                const owned = itemCounts[id as ItemId] ?? 0, enough = owned >= quantity;
                 return (
-                  <button
-                    key={recipe.id}
-                    type="button"
-                    className="button button-quiet"
-                    onClick={() => setCraftCells(buildPatternGrid(recipe))}
-                    onMouseEnter={(e) =>
-                      showHover(ITEM_DEFINITIONS[recipe.outputId], 1, e)
-                    }
-                    onMouseMove={moveHover}
-                    onMouseLeave={hideHover}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: "6px 8px",
-                      textAlign: "left",
-                      borderColor: affordable
-                        ? "rgba(92,208,136,0.45)"
-                        : "rgba(255,255,255,0.1)",
-                    }}
-                  >
-                    <div
-                      style={{ display: "flex", alignItems: "center", gap: 8 }}
-                    >
-                      <ItemArtwork id={recipe.outputId} />
-                      <div>
-                        <div style={{ fontSize: 12, fontWeight: 600 }}>
-                          {recipe.name}
-                        </div>
-                        <div style={{ fontSize: 10, opacity: 0.75 }}>
-                          {recipeMaterials(reqs, recipe.outputId, " · ")}
-                        </div>
-                        {(() => {
-                          const tags = formatStatTags(ITEM_DEFINITIONS[recipe.outputId], 1);
-                          return tags.length > 0 ? (
-                            <div style={{ fontSize: 10, color: "#7be4a0", fontWeight: 600 }}>
-                              {tags.join(" · ")}
-                            </div>
-                          ) : null;
-                        })()}
-                      </div>
-                    </div>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        color: affordable ? "#6be596" : "#a9a39a",
-                      }}
-                    >
-                      {affordable ? "READY" : "LOCKED"}
+                  <li key={id}>
+                    <ItemArtwork id={id as ItemId} />
+                    <span>{ITEM_DEFINITIONS[id as ItemId].name}</span>
+                    <span className={enough ? "better" : "worse"}>
+                      {owned} / {quantity}
+                      {enough ? <Check size={14} aria-label="enough" /> : <X size={14} aria-label="not enough" />}
                     </span>
-                  </button>
+                  </li>
                 );
               })}
-            </aside>
+            </ul>
+            <div className="inv-actions">
+              <button type="button" className="button button-primary" disabled={!idle || !canAffordMatched} onClick={() => actions?.onCraft(craftCells)}>
+                {canAffordMatched ? `Craft${matchedRecipe.outputQuantity > 1 ? ` ${matchedRecipe.outputQuantity}` : ""}` : "Missing materials"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="inv-blank">
+            <Hammer size={32} strokeWidth={1.5} aria-hidden="true" />
+            <h3>{craftCells.some(Boolean) ? "No recipe matches" : "Nothing to craft yet"}</h3>
+            <p>Pick a recipe to fill the grid, or place materials yourself.</p>
           </div>
         )}
-      {hoveredItem && (
-        <div
-          role="tooltip"
-          style={{
-            position: "fixed",
-            left: Math.min(window.innerWidth - 260, hoveredItem.x + 14),
-            top: Math.min(window.innerHeight - 150, hoveredItem.y + 14),
-            zIndex: 100,
-            pointerEvents: "none",
-            width: 245,
-            padding: "10px 12px",
-            borderRadius: 8,
-            background: "rgba(14, 17, 15, 0.96)",
-            border: "1px solid rgba(240, 195, 106, 0.45)",
-            boxShadow: "0 10px 28px rgba(0,0,0,0.55)",
-            color: "#f6efe2",
-            fontSize: 12,
-            lineHeight: 1.4,
-          }}
-        >
-          <strong style={{ display: "block", fontSize: 13, color: "#f5d790" }}>
-            {hoveredItem.def.name}
-            {hoveredItem.level > 1 ? ` · Lv.${hoveredItem.level}` : ""}
-          </strong>
-          <small style={{ display: "block", opacity: 0.72, marginBottom: 4 }}>
-            {hoveredItem.def.category.toUpperCase()} · {hoveredItem.def.rarity.toUpperCase()}
-          </small>
-          {(() => {
-            const tags = formatStatTags(hoveredItem.def, hoveredItem.level);
-            return tags.length > 0 ? (
-              <div style={{ color: "#7be4a0", fontWeight: 600, marginBottom: 4 }}>
-                {tags.join(" · ")}
-              </div>
-            ) : null;
-          })()}
-          <div style={{ opacity: 0.85, fontSize: 11 }}>{hoveredItem.def.description}</div>
-        </div>
-      )}
-    </section>
+      </aside>
+    </>
   );
 
-  if (!onClose) return panelContent;
+  const full = inventory.items.length >= inventory.capacity;
+  const message = localTip ?? notice?.text ?? (full && tab === "bag" ? "Your bag is full. Craft a larger bag or free a slot." : null);
   return (
-    <div
-      role="presentation"
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 60,
-        width: "100vw",
-        height: "100vh",
-        background: "rgba(10, 12, 11, 0.94)",
-        backdropFilter: "blur(8px)",
-        overflow: "hidden",
-      }}
-    >
-      {panelContent}
-    </div>
+    <Modal title="Inventory" className={`inventory ${onClose ? "" : "no-close"}`} onClose={() => onClose?.()}>
+      <div className="inv-bar">
+        <div className="inv-tabs" role="group" aria-label="Page">
+          <button type="button" aria-pressed={tab === "bag"} onClick={() => setTab("bag")}>
+            <Backpack size={16} aria-hidden="true" /> Bag
+          </button>
+          <button type="button" aria-pressed={tab === "craft"} onClick={() => setTab("craft")}>
+            <Hammer size={16} aria-hidden="true" /> Craft
+          </button>
+        </div>
+        {message && <Notice kind={!localTip && notice ? notice.kind : "info"}>{message}</Notice>}
+        <div className="inv-meta">
+          {inventory.locked && <span><Lock size={16} aria-hidden="true" /> Locked</span>}
+          <span aria-label={`${inventory.items.length} of ${inventory.capacity} slots used`}>
+            <Backpack size={16} aria-hidden="true" /> {inventory.items.length} / {inventory.capacity}
+          </span>
+          {inventory.shadow !== undefined && (
+            <span aria-label={`${inventory.shadow} Shadow`}>
+              <Coins size={16} aria-hidden="true" /> {inventory.shadow} <em>Shadow</em>
+            </span>
+          )}
+        </div>
+      </div>
+      <div key={tab} className="inv-body">{tab === "bag" ? renderBag() : renderCraft()}</div>
+      {hovered && (
+        <div role="tooltip" className="inv-tip" style={hovered.style}>
+          <ItemSummary def={hovered.def} level={hovered.level} />
+        </div>
+      )}
+    </Modal>
   );
 }

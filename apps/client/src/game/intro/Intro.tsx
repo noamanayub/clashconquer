@@ -230,7 +230,7 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     if (fill.current) fill.current.intensity = blend("fill");
 
     // ---- camera: keyframed eye and aim, thirds by shifting the lens, focus on the subject ----
-    const shotTime = reduced && !shot.follow ? shot.length : t, [bx, by, bz] = shot.follow ? [ox + hx, oy, oz + hz] : [ox, oy, oz];
+    const shotTime = reduced && !shot.follow ? shot.still ?? shot.length : t, [bx, by, bz] = shot.follow ? [ox + hx, oy, oz + hz] : [ox, oy, oz];
     vectorAt(shot.eye, shotTime, at3); camera.position.set(bx + at3[0]!, by + at3[1]!, bz + at3[2]!);
     vectorAt(shot.aim, shotTime, at3); aim.set(bx + at3[0]!, by + at3[1]!, bz + at3[2]!);
     const shake = shot.shake && !reduced ? valueAt(shot.shake, t) : 0;
@@ -285,7 +285,7 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
         one.color.set("#ff9f4a"); one.position.set(ox + HOUSE_TABLE[0] + 0.48, 1.06, oz + HOUSE_TABLE[2] - 0.12); one.intensity = indoors * (1.5 + Math.sin(now * 7.3) * 0.12 + Math.sin(now * 12.1) * 0.08); one.distance = 5;
         // daylight coming through the window and the doorway
         two.color.set("#cfe0ff"); two.position.set(ox + 2.8, 1.7, oz + 0.55); two.intensity = indoors * 9; two.distance = 7;
-        three.color.set("#ffe2b8"); three.position.set(ox - 1.2, 1.5, oz + 2.4); three.intensity = indoors * house.door * 5; three.distance = 5;
+        three.color.set("#ffe2b8"); three.position.set(ox - 1.2, 1.5, oz + 2.4); three.intensity = indoors * house.door * 3; three.distance = 5;
       }
     }
 
@@ -321,7 +321,7 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
       const beat = beats[s.beat]![1], p = deo.root.position;
       stage.sound.current?.play(beat, shot.act);
       if (beat === "splash") for (let i = 0; i < 3; i++) emitVfx("splash", p.x, SEA_LEVEL + waveHeight(p.x, p.z, now) + 0.4, p.z, 0, 1, 0);
-      if (beat === "crack") for (let i = -1; i <= 1; i++) emitVfx("rubble", ox + (shot.id === "plan" ? 40.6 : 42), 0.15, oz + i * 0.9, 0.5, 0.5, 0);
+      if (beat === "crack" && shot.id !== "plan") for (let i = -1; i <= 1; i++) emitVfx("rubble", ox + 42, 0.15, oz + i * 0.9, 0.5, 0.5, 0);
       if (beat === "bag") emitVfx("land", ox - 0.9, 0.08, oz - 4.6);
     }
     s.air += dt;
@@ -419,7 +419,7 @@ export default function Intro({ appearance, quality, volume, reducedMotion, onDo
     <div className="story-bars" aria-hidden />
     <p className="story-caption" aria-live="polite">{caption && <span key={caption}>{caption}</span>}</p>
     {title && <div className="story-title"><strong>Clash <i>&</i> Conquer</strong><span>Your story starts here</span></div>}
-    {!ready && <Spinner label="Once, in Lahore…" />}
+    {!ready && <Spinner label="Once, in Lahore..." />}
     <div className="story-controls">
       <button type="button" className="icon-button" onClick={() => setMuted((m) => !m)} aria-label={muted ? "Turn story sound on" : "Mute story"}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>
       <button type="button" className="button button-quiet" onClick={finish}>Skip story <kbd>Esc</kbd><SkipForward size={15} /></button>

@@ -1,6 +1,7 @@
 // Rigid pieces of the hero that ride on a single bone: hands (with a fist morph), boot feet, sword and scabbard.
-import { BoxGeometry, type BufferGeometry, Matrix4, Quaternion, SphereGeometry, Vector3 } from "three";
+import { type BufferGeometry, Matrix4, Quaternion, SphereGeometry, Vector3 } from "three";
 import { G, PI, TAU, clamp, grid, merged, mirrorX, mix, sm, smoothPath, tube, type RGB, type V3 } from "./avatar-geo";
+import { plate, turned } from "./gear-geo";
 
 const v3 = (x: number, y: number, z: number) => new Vector3(x, y, z);
 const pow = (v: number, e: number) => Math.sign(v) * Math.abs(v) ** e;
@@ -194,27 +195,46 @@ export interface SwordParts {
   scabbard: BufferGeometry;
   fittings: BufferGeometry;
 }
+/** ground bevels, a fuller that runs out into the ridge at two thirds, and a sharp point. uv: 0.2 m tiles along, edge to edge across */
+function blade() {
+  const FROM = 0.064, LENGTH = 0.611, TILE = 0.204, STATIONS = [0, 0.15, 0.35, 0.56, 0.62, 0.68, 0.76, 0.82, 0.87, 0.91, 0.945, 0.975, 0.992, 1],
+    // [across, thickness while fullered, thickness beyond, shade]; doubled where the metal has a corner
+    face = [
+      [-1, 0.05, 0.05, 1.2], [-0.66, 0.84, 0.72, 1.2], [-0.66, 0.84, 0.72, 0.98], [-0.32, 1, 0.92, 0.98], [-0.32, 1, 0.92, 0.7], [-0.19, 0.6, 0.98, 0.7], [0, 0.45, 1.06, 0.74],
+      [0.19, 0.6, 0.98, 0.7], [0.32, 1, 0.92, 0.7], [0.32, 1, 0.92, 0.98], [0.66, 0.84, 0.72, 0.98], [0.66, 0.84, 0.72, 1.2], [1, 0.05, 0.05, 1.2],
+    ] as const,
+    ring = [...face.map((p) => [...p, 1] as const), ...face.map(([x, a, b, c]) => [-x, a, b, c, -1] as const), [...face[0], 1] as const];
+  return grid(ring.length - 1, STATIONS.length - 1, (_u, _v, i, j) => {
+    const t = STATIONS[j]!, [x, full, plain, c, front] = ring[i]!, k = sm((t - 0.56) / 0.12),
+      w = t < 0.76 ? mix(1, 0.86, t / 0.76) : 0.86 * (1 - ((t - 0.76) / 0.24) ** 1.8), thick = 0.0036 * mix(1, 0.7, t) * (0.12 + 0.88 * Math.min(1, w / 0.6));
+    return { p: [x * Math.max(w, 0.006) * 0.0175, FROM + t * LENGTH, front * mix(full, plain, k) * thick], uv: [t * LENGTH / TILE, (x + 1) / 2], c: mix(c, Math.max(c, 0.95), k) };
+  });
+}
 let SWORD: SwordParts | null = null;
 export function sword(): SwordParts {
   if (SWORD) return SWORD;
   const along = (from: number, to: number, n = 2) => Array.from({ length: n + 1 }, (_, i) => v3(0, mix(from, to, i / n), 0)), X = v3(1, 0, 0);
   const guard = [-0.058, -0.03, 0, 0.03, 0.058].map((x) => v3(x, 0.061 + 0.0035 * (x / 0.058) ** 2 * 4, 0));
   return (SWORD = {
-    // lenticular blade with a darker fuller, drawing down to the point
-    blade: tube(along(0.064, 0.675, 14), {
-      seg: 10,
-      up: X,
-      radius: (t) => [0.0175 * (t < 0.82 ? mix(1, 0.86, t / 0.82) : 0.86 * Math.max(0.06, 1 - ((t - 0.82) / 0.18) ** 1.7)), 0.0032 * mix(1, 0.55, t)],
-      shade: (t, a) => (Math.abs(Math.sin(a)) > 0.8 && t < 0.7 ? 0.55 : Math.abs(Math.cos(a)) > 0.9 ? 1.25 : 1),
-    }),
+    blade: blade(),
     hilt: merged([
-      tube(smoothPath(guard, 3), { seg: 8, up: v3(0, 1, 0), radius: (t) => [0.0052 * (1 - 0.35 * Math.abs(t * 2 - 1)), 0.0068 * (1 - 0.25 * Math.abs(t * 2 - 1))] }),
-      ...[-1, 1].map((s) => G(new SphereGeometry(0.0062, 10, 8), [s * 0.06, 0.0648, 0])),
-      G(new BoxGeometry(0.026, 0.014, 0.017), [0, 0.06, 0]),
-      G(new SphereGeometry(0.016, 14, 10), [0, -0.068, 0], [0, 0, 0], [1, 0.72, 0.86]),
-      G(new SphereGeometry(0.006, 8, 6), [0, -0.081, 0]),
+      tube(smoothPath(guard, 3), { seg: 8, up: v3(0, 1, 0), radius: (t) => { const k = Math.abs(t * 2 - 1); return [0.0036 + 0.0022 * k * k, 0.0062 - 0.0012 * k]; }, shade: (t) => 0.8 + 0.6 * Math.abs(t * 2 - 1) }),
+      ...[-1, 1].map((s) => G(new SphereGeometry(0.0072, 10, 8), [s * 0.0605, 0.0755, 0], [0, 0, 0], [1, 1, 0.8], 1.3)),
+      // the block the guard grows out of, with a tongue lying over the blade
+      plate([[0, 0.052], [0.0125, 0.052], [0.015, 0.0585], [0.0125, 0.0675], [0.0045, 0.0705], [0, 0.082], [-0.0045, 0.0705], [-0.0125, 0.0675], [-0.015, 0.0585], [-0.0125, 0.052]],
+        [[0.0015, -0.0084, 0.9, 0], [0.0015, -0.0084, 1], [0.0015, -0.0084, 1.5], [0, -0.0068, 1.5], [0, -0.0068, 0.7], [0, 0.0068, 0.7], [0, 0.0068, 1.5], [0.0015, 0.0084, 1.5], [0.0015, 0.0084, 1], [0.0015, 0.0084, 0.9, 0]]),
+      // collars where the leather ends
+      ...[0.0485, -0.0555].map((y) => G(turned([[0.0125, 0], [0.0142, 0.0008], [0.0148, 0.0025], [0.0142, 0.0042], [0.0125, 0.005]], 12), [0, y, 0], [0, 0, 0], [1, 1, 0.88], 1.1)),
+      // a wheel pommel, sunk in the middle on both faces and riveted over at the end
+      turned([[0, -0.0078, 1.3], [0.0036, -0.0066, 1.1], [0.0044, -0.0056, 0.6], [0.0078, -0.0058, 0.6], [0.0088, -0.0082, 1.5], [0.0118, -0.0082, 1], [0.0165, -0.005, 1.45], [0.0165, 0.005, 1.45], [0.0118, 0.0082, 1], [0.0088, 0.0082, 1.5], [0.0078, 0.0058, 0.6], [0.0044, 0.0056, 0.6], [0.0036, 0.0066, 1.1], [0, 0.0078, 1.3]], 18).rotateX(PI / 2).translate(0, -0.0705, 0),
+      G(new SphereGeometry(0.0055, 8, 6), [0, -0.087, 0], [0, 0, 0], [1, 0.6, 1], 1.2),
     ]),
-    grip: tube(along(-0.056, 0.054, 6), { seg: 12, up: X, radius: (t) => [0.0128 * (1 + 0.1 * Math.sin(PI * t)), 0.0108 * (1 + 0.1 * Math.sin(PI * t))], uRep: 3, vRep: 5, caps: false }),
+    // a leather thong wound round the wood, each turn lapping over the last
+    grip: tube(along(-0.056, 0.054, 24), {
+      seg: 10, up: X, uRep: 2, vRep: 4, caps: false,
+      radius: (t) => [0.0128 * (1 + 0.06 * Math.sin(PI * t)), 0.0112 * (1 + 0.06 * Math.sin(PI * t))],
+      shade: (t, a) => 0.45 + 0.75 * sm((((t * 8 - a / TAU) % 1) + 1) % 1 * 2.4),
+    }),
     scabbard: merged([
       tube(along(0.069, 0.7, 8), { seg: 12, up: X, radius: (t) => [mix(0.0205, 0.015, t), mix(0.0088, 0.0072, t)], uRep: 2, vRep: 10 }),
       // the two bands the strap is sewn to
