@@ -18,6 +18,10 @@ An open-source multiplayer 3D fantasy RPG and combat world built with React Thre
 |---|---|
 | ![First-Person Combat and HUD](docs/screenshots/first-person-hud.jpg) | ![Inventory and Equipment UI](docs/screenshots/inventory-ui.jpg) |
 
+| First-Person Sword & Shield | Elemental Shields & Swords |
+|---|---|
+| ![First-Person Sword and Shield](docs/screenshots/first-person-weapons.jpg) | ![Elemental Shields and Swords](docs/screenshots/elemental-weapons.jpg) |
+
 ## Prerequisites
 
 - **Node.js** `22.18.0` or newer
