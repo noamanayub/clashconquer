@@ -10,7 +10,7 @@ import { applyEmissiveFlash, seedFromId, useHitAndDeath, type CreatureProps } fr
 interface Breed { crown: Crown; age: number; coat: Coat }
 const BREEDS: Record<string, Breed> = {
   // old blood: near black over oxblood, a bone belly, raked with scars, one horn snapped
-  elder: { crown: "broken", age: 1, coat: { back: "#141012", flank: "#3c1512", belly: "#857258", mark: "#0c0a0c", horn: "#7d7468", web: "#331413", glow: "#ff5a0e", eye: "#ffb12a", pattern: [0.25, 0, 0.7, 1], shine: 0.46 } },
+  elder: { crown: "broken", age: 1, coat: { back: "#2a2122", flank: "#4c251d", belly: "#93805f", mark: "#1c1619", horn: "#7d7468", web: "#331413", glow: "#ff5a0e", eye: "#ffb12a", pattern: [0.25, 0, 0.7, 1], shine: 0.46 } },
   // ash and bone, barred like a cat
   "wyrm-1": { crown: "swept", age: 0.35, coat: { back: "#343336", flank: "#64605b", belly: "#a0988a", mark: "#1b1a1e", horn: "#aaa292", web: "#4c423f", glow: "#ff6a30", eye: "#9fd0e6", pattern: [0.92, 0, 0.35, 0.15], shine: 0.55 } },
   // rust and ochre, blotched with soot

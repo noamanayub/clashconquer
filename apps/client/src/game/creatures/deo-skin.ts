@@ -49,10 +49,11 @@ export function stoneMaterial(heat: { value: number }, look: DeoLook) {
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.27, 0.25, 0.235) * (0.7 + 0.5 * fine.r) * vTone.y, ash * 0.8);
         roughnessFactor = mix(roughnessFactor, 1.0, ash);`)
       .replace("#include <emissivemap_fragment>", `
+        // rage makes him redder, not whiter
         // hottest where he is deepest open: chest, hands and mouth; elsewhere most cracks have gone cold
         float live = clamp(vTone.z * 1.35 - 0.22 + (cloud.g - 0.5) * 0.8, 0.0, 1.0) * isRock, wide = 0.009 + 0.017 * live * min(1.8, uHeat), deep = smoothstep(wide, 0.0, far) * live;
         float flow = 0.45 + 0.9 * fine.g, hot = deep * flow;
-        totalEmissiveRadiance += (uEmber * 1.7 * hot * hot + vec3(1.0, 0.5, 0.15) * 2.6 * smoothstep(0.5, 1.0, hot)) * uHeat;
+        totalEmissiveRadiance += uEmber * 1.7 * hot * hot * uHeat + vec3(1.0, 0.5, 0.15) * 2.6 * smoothstep(0.5, 1.0, hot) * min(1.0, uHeat);
         // the stone beside a live crack glows a dull red
         totalEmissiveRadiance += uEmber * 0.05 * live * live * smoothstep(0.1, 0.0, far) * uHeat;`)
       .replace("#include <lights_fragment_end>", "#include <lights_fragment_end>\nreflectedLight.indirectDiffuse *= vTone.y; reflectedLight.indirectSpecular *= vTone.y;");

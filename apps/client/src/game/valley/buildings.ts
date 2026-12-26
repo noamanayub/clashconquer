@@ -567,7 +567,9 @@ export function gateModel(): Model {
     for (let i = 0; i < 3; i++) rune(k, p + i * 2, (px, y) => at(px, 0.98 + i * 0.64 + y, 0.41 - (0.58 + i * 0.64) * 0.026), 0.42, p % 2 ? "#6f58d8" : "#25a7b8", 0.035);
     // claws round the crystal
     for (let c = 0; c < 4; c++) { const q = (c / 4) * TAU + 0.78, o = (r: number, y: number) => at(Math.sin(q) * r, y, Math.cos(q) * r); tube(k, "stone", [o(0.34, 3.2), o(0.4, 3.45), o(0.24, 3.72)], (t) => 0.07 * (1 - t * 0.75), 5, 5, WARD_DARK); }
-    k.lathe("glow", at(0, 3.62, 0), [0, 1, 0], [[0.01, -0.42], [0.2, -0.1], [0.23, 0.08], [0.01, 0.62]], 6, { tint: p % 2 ? "#7a62e0" : "#36b9c9" });
+    // a glowing thing takes no shade, so every facet of the crystal gets its own brightness
+    const cut = [[0.01, -0.42], [0.2, -0.1], [0.23, 0.08], [0.01, 0.62]] as const;
+    for (let f = 0; f < 6; f++) for (let r = 0; r < 3; r++) k.sheet("glow", 1, 1, (u, v) => { const q = ((f + u) / 6) * TAU, w = cut[r]![0] + (cut[r + 1]![0] - cut[r]![0]) * v; return at(Math.sin(q) * w, 3.62 + cut[r]![1] + (cut[r + 1]![1] - cut[r]![1]) * v, Math.cos(q) * w); }, { tint: p % 2 ? "#7a62e0" : "#36b9c9", k: () => 0.3 + 0.75 * rnd(p * 31 + f * 5 + r * 11) });
   }
   return join(k.finish(0) as Model, "stone", ...shafts);
 }

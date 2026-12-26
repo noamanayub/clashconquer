@@ -101,7 +101,7 @@ const BAKE_FRAGMENT = /* glsl */ `
     col = mix(col, vec3(0.05, 0.052, 0.12), smoothstep(0.06, 0.42, h));
     col = mix(col, vec3(0.012, 0.018, 0.048), smoothstep(0.3, 0.85, h));
     col += vec3(1.0, 0.46, 0.19) * (pow(s, 6.0) * 0.13 + pow(s, 28.0) * 0.5 + pow(s, 240.0) * 2.0 + pow(s, 1500.0) * 5.0);
-    float clear = 1.0, dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))* 0.6 + 0.2;
+    float clear = 1.0, dither = grain();
 
     // combed ice high above everything, still in full sun
     vec2 p = ray.xz * reach(h, 8.5), q = vec2(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6);

@@ -126,7 +126,7 @@ export function ReturnDungeonGate({ reducedMotion }: { reducedMotion: boolean })
   const mats = useMemo(() => ({
     rune: new MeshStandardMaterial({ color: "#5eead4", emissive: "#22d3ee", emissiveIntensity: 1.4, roughness: 0.2 }),
     runeViolet: new MeshStandardMaterial({ color: "#c4b5fd", emissive: "#8b5cf6", emissiveIntensity: 1.2, roughness: 0.2 }),
-    crystal: new MeshStandardMaterial({ color: "#99f6e4", emissive: "#38bdf8", emissiveIntensity: 1.5, roughness: 0.12, metalness: 0.15, flatShading: true }),
+    crystal: new MeshStandardMaterial({ color: "#5fd3cb", emissive: "#1583a8", emissiveIntensity: 0.35, roughness: 0.12, metalness: 0.15, flatShading: true }),
     beam: createGateBeamMaterial(noiseTexture()),
   }), []);
   const geos = useMemo(() => ({

@@ -13,6 +13,7 @@ import { faceLook, isWoman, shapeOf, warpHead, type FaceLook, type HairStyle } f
 import { outfitBody, type CutName } from "../outfit-cuts";
 import { clothMaterial, type Outfit } from "../outfits";
 import { startTopple, topple, type Topple } from "../topple";
+import { warmOutfits } from "../outfit-warm";
 import { warmFolk } from "./folk-models";
 import type { CreatureProps } from "./kit";
 
@@ -124,6 +125,7 @@ function dress(p: Person, done: () => void) {
 /** call it when the valley is entered: goblins, orcs and elves are then made before anybody walks up to them */
 export function warmValleyFolk() {
   warmFolk();
+  warmOutfits();
   for (const { id, name } of NPC_ROSTER) if (id in ELVES && !dressed.has(person(id, name))) dress(person(id, name), () => {});
 }
 
