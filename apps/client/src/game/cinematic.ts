@@ -1,5 +1,5 @@
 import {
-  DepthTexture, HalfFloatType, Matrix4, NoBlending, ShaderMaterial, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget,
+  DepthTexture, HalfFloatType, LinearFilter, Matrix4, NoBlending, RepeatWrapping, ShaderMaterial, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget,
   type Mesh, type Object3D, type PerspectiveCamera, type Scene, type Texture, type WebGLRenderer,
 } from "three";
 import { FullScreenQuad } from "three/examples/jsm/postprocessing/Pass.js";
@@ -14,7 +14,7 @@ export const cinematicSky = { sun: new Vector3(0, 1, 0), daylight: 1, outdoors: 
  * `focus` is the distance in metres that stays sharp and `aperture` how fast the rest goes soft (0: everything sharp).
  */
 export const cinematicLook = {
-  bloom: 1, contrast: 0, saturation: 1.07, vignette: 0.28, focus: 10, aperture: 0,
+  bloom: 1, contrast: 0.06, saturation: 0.9, vignette: 0.28, focus: 10, aperture: 0,
   shadows: new Vector3(-0.008, 0.002, 0.014), lights: new Vector3(0.016, 0.005, -0.014),
 };
 const GAME_LOOK = { ...cinematicLook, shadows: cinematicLook.shadows.clone(), lights: cinematicLook.lights.clone() };
@@ -23,6 +23,82 @@ export function resetCinematicLook() {
   Object.assign(cinematicLook, rest);
   cinematicLook.shadows.copy(shadows);
   cinematicLook.lights.copy(lights);
+}
+
+/** What a sky bake needs: `skyRay` is the direction of this texel and distances are kilometres. */
+export const CLOUD_GLSL = /* glsl */ `
+  varying vec2 vUv; uniform sampler2D uNoise;
+  // the ground curves away, so far clouds sink to the horizon
+  const float BEND = 1.0 / 2400.0;
+  vec3 skyRay() {
+    float up = vUv.y * vUv.y * 1.5708, around = (vUv.x - 0.5) * 6.28319;
+    return vec3(cos(up) * cos(around), sin(up), cos(up) * sin(around));
+  }
+  vec2 T(vec2 p) { return textureLod(uNoise, p, 0.0).rg; }
+  // slices of the flat noise stacked and blended: x soft, y round heads
+  vec2 N(vec3 p) {
+    float i = floor(p.y), f = p.y - i;
+    return mix(T(p.xz + i * vec2(0.371, 0.173)), T(p.xz + (i + 1.0) * vec2(0.371, 0.173)), f * f * (3.0 - 2.0 * f));
+  }
+  // two upright sets of slices: small heads that are as round from the side as from below
+  float curls(vec3 p) { return 0.5 * (N(p.yxz).y + N(vec3(p.x, p.z, p.y) + 0.37).y); }
+  float altitude(vec3 p) { return p.y + dot(p.xz, p.xz) * BEND; }
+  float reach(float y, float h) { return 2.0 * h / (y + sqrt(y * y + 4.0 * BEND * (1.0 - y * y) * h)); }
+`;
+/** Reads a baked sky: two copies slide downwind and take turns, so the banks keep moving without ever leaving. */
+export const SKY_PICTURE_GLSL = /* glsl */ `
+  uniform sampler2D uSky;
+  vec4 skyPicture(vec3 d) {
+    d = normalize(d);
+    return texture2D(uSky, vec2(atan(d.z, d.x) / 6.28319 + 0.5, sqrt(asin(clamp(d.y, 0.0, 1.0)) / 1.5708)));
+  }
+  vec4 drifting(vec3 dir, float seconds) {
+    float a = fract(seconds / 80.0), b = fract(seconds / 80.0 + 0.5);
+    const vec3 slide = vec3(0.0125, 0.0, 0.0016);
+    return mix(skyPicture(dir - slide * (a - 0.5)), skyPicture(dir - slide * (b - 0.5)), abs(a * 2.0 - 1.0));
+  }`;
+const BAKE: Record<RenderQuality, [number, number, number]> = { low: [1536, 512, 48], medium: [2048, 640, 48], high: [3072, 896, 64] };
+
+/**
+ * Marches through the clouds once and keeps the result as a picture of the whole sky: across is the compass, up is the
+ * square root of the height, so the horizon gets the most texels. `fragmentShader` starts with CLOUD_GLSL; the caller disposes the target.
+ */
+export function bakeSky(gl: WebGLRenderer, quality: RenderQuality, fragmentShader: string) {
+  const [width, height, steps] = BAKE[quality], strips = 8;
+  const target = new WebGLRenderTarget(width, height, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter, wrapS: RepeatWrapping });
+  const material = new ShaderMaterial({
+    defines: { STEPS: steps }, depthTest: false, depthWrite: false,
+    uniforms: { uNoise: { value: noiseTexture() } },
+    vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+    fragmentShader,
+  });
+  const quad = new FullScreenQuad(material), before = gl.getRenderTarget(), { autoClear } = gl;
+  gl.autoClear = false;
+  target.scissorTest = true;
+  // in strips, so that no single draw keeps a small graphics card busy for long
+  for (let i = 0; i < strips; i++) {
+    target.scissor.set(i * width / strips, 0, width / strips, height);
+    gl.setRenderTarget(target);
+    quad.render(gl);
+  }
+  gl.autoClear = autoClear;
+  material.dispose();
+  // one soft pass, five texels wide, takes the grain of the march away
+  const soft = target.clone(), blend = new ShaderMaterial({
+    depthTest: false, depthWrite: false, uniforms: { uFrom: { value: target.texture } }, vertexShader: material.vertexShader,
+    fragmentShader: `varying vec2 vUv; uniform sampler2D uFrom;
+      void main() { vec2 t = 1.5 / vec2(textureSize(uFrom, 0)); gl_FragColor = vec4(0.0);
+        for (int i = 0; i < 9; i++) gl_FragColor += texture2D(uFrom, vUv + t * (vec2(i % 3, i / 3) - 1.0)) / 9.0; }`,
+  });
+  soft.scissorTest = false;
+  quad.material = blend;
+  gl.setRenderTarget(soft);
+  quad.render(gl);
+  gl.setRenderTarget(before);
+  target.dispose();
+  blend.dispose();
+  quad.dispose();
+  return soft;
 }
 
 /** Front slice of the depth range kept for the first-person hands. */

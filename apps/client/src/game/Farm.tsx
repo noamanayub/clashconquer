@@ -3,9 +3,11 @@ import {
   BufferGeometry,
   Color,
   CylinderGeometry,
+  DoubleSide,
   Float32BufferAttribute,
   IcosahedronGeometry,
   InstancedMesh,
+  MeshStandardMaterial,
   ConeGeometry,
   Object3D,
   PlaneGeometry,
@@ -15,7 +17,8 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import { CROP_PLOTS, FARM, FENCES, type CropKind, type CropView, type LandmarkBox } from "@clash/shared";
 import { timberPartsGeometry } from "./camp-geometry";
 import { Lod } from "./lod";
-import { shared } from "./materials";
+import { getNormal, getTexture, rubbleMaterial, shared, timberMaterial } from "./materials";
+import { scarecrowGeometry, wellGeometry } from "./stall-geometry";
 
 const rnd = (n: number) => {
   const s = Math.sin(n * 12.9898 + 4.1) * 43758.5453;
@@ -43,30 +46,32 @@ function cropGeometry(crop: string): BufferGeometry {
       const ox = (rnd(i) - 0.5) * 0.16,
         oz = (rnd(i + 9) - 0.5) * 0.16,
         lean = (rnd(i + 4) - 0.5) * 0.25;
-      parts.push(paint(at(new CylinderGeometry(0.012, 0.02, 0.95, 4), ox, 0.47, oz, 0, lean), "#c9b45a"));
-      parts.push(paint(at(new ConeGeometry(0.05, 0.26, 5), ox + lean * -0.45, 1.02, oz, 0, lean), "#e6c65a"));
+      parts.push(paint(at(new CylinderGeometry(0.012, 0.02, 0.95, 4), ox, 0.47, oz, 0, lean), "#9d8a54"));
+      parts.push(paint(at(new ConeGeometry(0.024, 0.22, 5), ox + lean * -0.45, 1.02, oz, 0, lean), "#b09151"));
     }
   else if (crop === "corn") {
-    parts.push(paint(at(new CylinderGeometry(0.035, 0.05, 2.1, 6), 0, 1.05, 0), "#5f9a3a"));
+    parts.push(paint(at(new CylinderGeometry(0.035, 0.05, 2.1, 6), 0, 1.05, 0), "#66753c"));
     for (let i = 0; i < 6; i++) {
-      const g = new PlaneGeometry(0.62, 0.1);
-      g.rotateY((i * Math.PI) / 3);
-      g.translate(0, 0.5 + i * 0.28, 0);
-      parts.push(paint(at(g, 0.22 * Math.cos(i * 1.05), 0, 0.22 * Math.sin(i * 1.05), 0, i % 2 ? -0.5 : 0.5), "#6fb043"));
+      // a blade that rises from the stalk, bends over and ends in a point
+      const g = new PlaneGeometry(0.74, 0.1, 3, 1), p = g.getAttribute("position");
+      for (let k = 0; k < p.count; k++) { const x = p.getX(k) + 0.37, t = x / 0.74; p.setXYZ(k, x * 0.9, 0.62 * x - 1.15 * x * x, p.getY(k) * (1 - t ** 3 * 0.95)); }
+      g.computeVertexNormals();
+      g.rotateY(i * 2.6);
+      parts.push(paint(at(g, 0, 0.45 + i * 0.26, 0), i % 2 ? "#5c7336" : "#6b7f3e"));
     }
-    parts.push(paint(at(new CylinderGeometry(0.06, 0.05, 0.4, 6), 0.1, 1.35, 0, 0, -0.2), "#e8c850"));
+    parts.push(paint(at(new CylinderGeometry(0.02, 0.04, 0.27, 6), 0.09, 1.3, 0, 0, -0.35), "#93914f"));
   } else if (crop === "cabbage") {
     const a = new IcosahedronGeometry(0.26, 1);
     a.scale(1, 0.8, 1);
-    parts.push(paint(at(a, 0, 0.2, 0), "#7cb860"));
+    parts.push(paint(at(a, 0, 0.2, 0), "#7d9463"));
     const b = new IcosahedronGeometry(0.34, 1);
     b.scale(1, 0.38, 1);
-    parts.push(paint(at(b, 0, 0.14, 0), "#4f8a3c"));
+    parts.push(paint(at(b, 0, 0.14, 0), "#546b43"));
   } else {
     const a = new SphereGeometry(0.32, 10, 8);
     a.scale(1, 0.75, 1);
-    parts.push(paint(at(a, 0, 0.24, 0), "#e8801c"));
-    parts.push(paint(at(new CylinderGeometry(0.03, 0.04, 0.16, 5), 0, 0.5, 0), "#5a7a30"));
+    parts.push(paint(at(a, 0, 0.24, 0), "#a85f27"));
+    parts.push(paint(at(new CylinderGeometry(0.03, 0.04, 0.16, 5), 0, 0.5, 0), "#5b6537"));
   }
   return mergeGeometries(parts)!;
 }
@@ -136,12 +141,12 @@ function Field({ f, stage = 3 }: { f: FieldLayout; stage?: number }) {
 function FenceModel({ length, alongX, x, z, detailed = true }: { length: number; alongX: boolean; x: number; z: number; detailed?: boolean }) {
   const geometry = useMemo(() => {
     const count = Math.max(1, Math.round(length / (detailed ? 2.4 : 8)));
-    const boxes: LandmarkBox[] = [0.45, 0.9].map(y => ({ x: 0, y, z: 0, w: length, h: 0.09, d: 0.07, color: "#ffffff" }));
-    for (let i = 0; i <= count; i++) boxes.push({ x: -length / 2 + i * length / count, y: 0.6, z: 0, w: 0.14, h: 1.2, d: 0.14, color: "#ffffff" });
+    const boxes: LandmarkBox[] = [0.45, 0.9].map(y => ({ x: 0, y, z: 0, w: length, h: 0.09, d: 0.07, color: "#9a968f" }));
+    for (let i = 0; i <= count; i++) boxes.push({ x: -length / 2 + i * length / count, y: 0.6, z: 0, w: 0.14, h: 1.2, d: 0.14, color: "#9a968f" });
     return timberPartsGeometry(boxes, false);
   }, [length, detailed]);
   useEffect(() => () => geometry.dispose(), [geometry]);
-  return <mesh position={[x, 0, z]} rotation={[0, alongX ? 0 : -Math.PI / 2, 0]} geometry={geometry} material={shared("wood", 0.9, "#cdb894", 2)} castShadow={detailed} />;
+  return <mesh position={[x, 0, z]} rotation={[0, alongX ? 0 : -Math.PI / 2, 0]} geometry={geometry} material={timberMaterial()} castShadow={detailed} />;
 }
 function Fences() {
   return <>{FENCES.map((s, i) => {
@@ -152,19 +157,15 @@ function Fences() {
     </Lod>;
   })}</>;
 }
+let scarecrow: ReturnType<typeof scarecrowGeometry> | undefined, well: ReturnType<typeof wellGeometry> | undefined, cloth: MeshStandardMaterial | undefined;
 function Scarecrow({ x, z }: { x: number; z: number }) {
+  scarecrow ??= scarecrowGeometry();
+  cloth ??= new MeshStandardMaterial({ map: getTexture("canvas"), normalMap: getNormal("canvas"), vertexColors: true, side: DoubleSide, roughness: 1 });
   return (
     <Lod x={x} z={z} near={70}>
-      <group position={[x, 0, z]}>
-        <mesh position={[0, 1, 0]} castShadow><cylinderGeometry args={[0.05, 0.06, 2, 6]} /><meshStandardMaterial color="#6a4a2a" /></mesh>
-        <mesh position={[0, 1.55, 0]} castShadow><boxGeometry args={[1.5, 0.08, 0.08]} /><meshStandardMaterial color="#6a4a2a" /></mesh>
-        <mesh position={[0, 1.2, 0]} castShadow><boxGeometry args={[0.55, 0.8, 0.3]} /><meshStandardMaterial color="#8a5a3a" roughness={1} /></mesh>
-        <mesh position={[0, 1.85, 0]} castShadow><sphereGeometry args={[0.24, 10, 8]} /><meshStandardMaterial color="#d8c08a" roughness={1} /></mesh>
-        <mesh position={[0, 2.1, 0]} castShadow><coneGeometry args={[0.36, 0.34, 8]} /><meshStandardMaterial color="#4a3a2a" /></mesh>
-        <mesh position={[0, 2.0, 0]}><cylinderGeometry args={[0.38, 0.38, 0.05, 10]} /><meshStandardMaterial color="#4a3a2a" /></mesh>
-        {[-0.75, 0.75].map((s) => (
-          <mesh key={s} position={[s, 1.45, 0]} rotation={[0, 0, s > 0 ? 0.4 : -0.4]}><boxGeometry args={[0.08, 0.35, 0.05]} /><meshStandardMaterial color="#d6b45a" roughness={1} /></mesh>
-        ))}
+      <group position={[x, 0, z]} rotation={[0, Math.sin(x + z) * 0.6, 0]} dispose={null}>
+        <mesh geometry={scarecrow.timber} material={timberMaterial()} castShadow />
+        <mesh geometry={scarecrow.cloth} material={cloth} castShadow receiveShadow />
       </group>
     </Lod>
   );
@@ -182,18 +183,13 @@ function HayBale({ x, z, i }: { x: number; z: number; i: number }) {
   );
 }
 function Well({ x, z }: { x: number; z: number }) {
-  const stone = useMemo(() => shared("stone", 1.2, "#ffffff", 2), []);
+  well ??= wellGeometry();
   return (
     <Lod x={x} z={z} near={80}>
-      <group position={[x, 0, z]}>
-        <mesh position={[0, 0.5, 0]} material={stone} castShadow><cylinderGeometry args={[1, 1.08, 1, 14]} /></mesh>
-        <mesh position={[0, 0.78, 0]}><cylinderGeometry args={[0.8, 0.8, 0.05, 14]} /><meshStandardMaterial color="#3a7a9a" roughness={0.2} metalness={0.3} /></mesh>
-        {[-1, 1].map((s) => (
-          <mesh key={s} position={[s * 0.95, 1.5, 0]} castShadow><boxGeometry args={[0.12, 2, 0.12]} /><meshStandardMaterial color="#5a3a22" /></mesh>
-        ))}
-        <mesh position={[0, 2.5, 0]} rotation={[0, 0, 0]} castShadow><coneGeometry args={[1.6, 0.9, 4]} /><meshStandardMaterial color="#8a4a30" roughness={1} /></mesh>
-        <mesh position={[0, 1.9, 0]}><boxGeometry args={[1.9, 0.08, 0.08]} /><meshStandardMaterial color="#5a3a22" /></mesh>
-        <mesh position={[0.3, 1.5, 0]}><cylinderGeometry args={[0.18, 0.15, 0.26, 8]} /><meshStandardMaterial color="#6a4a2a" /></mesh>
+      <group position={[x, 0, z]} dispose={null}>
+        <mesh geometry={well.stone} material={rubbleMaterial()} castShadow receiveShadow />
+        <mesh geometry={well.timber} material={timberMaterial()} castShadow receiveShadow />
+        <mesh position={[0, 0.5, 0]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[0.72, 16]} /><meshStandardMaterial color="#10181a" roughness={0.08} metalness={0.2} /></mesh>
       </group>
     </Lod>
   );

@@ -1,12 +1,13 @@
 import { memo, useMemo } from "react";
-import { BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute, type MeshStandardMaterial } from "three";
+import { BoxGeometry, BufferGeometry, CircleGeometry, Color, DoubleSide, Float32BufferAttribute, type MeshStandardMaterial } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { ARENA_RING_RADIUS, BLACKGLASS_PIT, DISTRICTS, PORTAL, landmarkBoxes, type District } from "@clash/shared";
 import { FountainWater } from "./Water";
 import { DistrictSign } from "./DistrictSign";
 import { CampProps } from "./CampProps";
 import { Lod } from "./lod";
-import { shared, worldMaterial } from "./materials";
+import { coneRoof } from "./house-geometry";
+import { roofMaterial, shared, timberMaterial, worldMaterial } from "./materials";
 import { Lantern } from "./Props";
 import { clothMaterial } from "./wind";
 
@@ -46,6 +47,22 @@ function getLandmarkGeo(kind: District["kind"]) {
   return cached;
 }
 
+let tower: ReturnType<typeof coneRoof> | undefined;
+const towerRoof = () => (tower ??= coneRoof(7, 7, 16, "slate"));
+const plazas = new Map<number, BufferGeometry>();
+/** paved round whose outer stones end unevenly instead of along a drawn circle */
+function plazaGeometry(radius: number) {
+  let g = plazas.get(radius);
+  if (g) return g;
+  g = new CircleGeometry(radius, 240);
+  const p = g.getAttribute("position");
+  for (let i = 1; i < p.count; i++) {
+    const s = Math.sin((((i - 1) % 240) >> 1) * 127.1) * 43758.5453, k = 1 - ((s - Math.floor(s)) * 0.26) / radius;
+    p.setXY(i, p.getX(i) * k, p.getY(i) * k);
+  }
+  plazas.set(radius, g);
+  return g;
+}
 const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, reducedMotion = false }: { district: District; detailed?: boolean; reducedMotion?: boolean }) {
   const { x, z, kind, color } = district;
   const pit = district.id === BLACKGLASS_PIT.id;
@@ -57,7 +74,7 @@ const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, r
       <group position={[x, 0, z]} dispose={null}>
         {geometry.map((g, i) => g && <mesh key={i} geometry={g} material={materials[i]} castShadow={detailed} receiveShadow userData={{ cameraObstacle: true }} />)}
         <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]} material={shared(pit ? "dirt" : kind === "camp" ? "pavers" : "stone", kind === "camp" ? 3.6 : 2, pit ? "#856249" : kind === "arena" ? "#b6a17b" : kind === "camp" ? "#e0dcd1" : "#b3ad96", kind === "camp" ? 0.07 : 0.3)} receiveShadow>
-          <circleGeometry args={[kind === "arena" ? 23 : 12, 48]} />
+          <primitive object={plazaGeometry(kind === "arena" ? 23 : 12)} attach="geometry" />
         </mesh>
         {(kind === "fountain" || kind === "spring") && <>
           <FountainWater spring={kind === "spring"} detailed={detailed} reducedMotion={reducedMotion} />
@@ -70,7 +87,8 @@ const LandmarkModel = memo(function LandmarkModel({ district, detailed = true, r
           {[-1, 1].map((side) => <mesh key={side} position={[side * 6, 1.2, 3]}><octahedronGeometry args={[0.65]} /><meshStandardMaterial color="#9cd9e5" emissive="#7baee2" emissiveIntensity={1.2} /></mesh>)}
         </>}
         {kind === "tower" && <>
-          <mesh position={[0, 21, 0]}><coneGeometry args={[7, 7, 32]} /><meshStandardMaterial color="#59527a" roughness={0.75} /></mesh>
+          <mesh position={[0, 17.5, 0]} geometry={towerRoof().roof} material={roofMaterial("slate", "#aaa2cc", "#5a5c4c", ["#ffffff", "#ffffff", "#ffffff", "#ffffff"])} castShadow={detailed} />
+          <mesh position={[0, 17.5, 0]} geometry={towerRoof().timber} material={timberMaterial()} />
           <mesh position={[0, 25.8, 0]}><octahedronGeometry args={[1.3]} /><meshStandardMaterial color="#c3b1ee" emissive="#9f86d2" emissiveIntensity={1.2} /></mesh>
           {[4, 11, 15].flatMap((y) => [-1, 1].map((side) => <mesh key={`${y}-${side}`} position={[side * 2, y, 4.02]}><planeGeometry args={[0.8, 1.8]} /><meshStandardMaterial color="#b9d2db" emissive="#82a9cc" emissiveIntensity={0.55} /></mesh>))}
         </>}

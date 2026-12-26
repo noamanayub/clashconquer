@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  worker: { format: "es" }, // the creature workers import modules that use top-level await
   server: {
     port: 5173,
     strictPort: false,

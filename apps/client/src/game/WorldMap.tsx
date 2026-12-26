@@ -1,15 +1,32 @@
-﻿import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { LocateFixed, MapPin, Minus, Plus, Route, X } from "lucide-react";
 import {
-  BUILD_PROJECTS, BUILDINGS, DECOR, DISTRICTS, FARM, HUB_HALF, OUTLAW_CROSSING,
-  WORLD_HALF, WORLD_SHOPS, districtAt, inOutlawWard, type ConstructionView,
+  BIOME_SETTLEMENTS, BUILD_PROJECTS, BUILDINGS, DECOR, DISTRICTS, DUNGEON_GATE_VILLAGE,
+  FARM, HUB_HALF, OUTLAW_CROSSING, WORLD_HALF, WORLD_SHOPS, districtAt, inOutlawWard,
+  type ConstructionView,
 } from "@clash/shared";
 import { Modal } from "../components/ui";
 import { WorldMapArt, type WorldMapType } from "./world-map-art";
 import { mapDistance, type MapPoint as Point, type Waypoint, type WorldRoute } from "./world-route";
 
-type PlayerPosition = Point & { yaw: number };
-type Place = Waypoint & { color: string };
+export type PlayerPosition = Point & { yaw: number };
+export type Place = Waypoint & { color: string; note?: string };
+/** Everything that differs between one world's map and another's. */
+export type Atlas = {
+  title: string; world: string; home: string; homeSpan: number; gate: Place;
+  startSpan: (player: Point) => number;
+  types: Record<WorldMapType, string>;
+  places: { name: string; entries: readonly Place[] }[];
+  pins: (overview: boolean, detail: boolean) => readonly Place[];
+  regionNames: { x: number; z: number; name: string; color?: string }[];
+  /** Name of the spot the player stands on, and of the view when nothing is selected. */
+  areaName: (player: Point) => string;
+  viewName: (overview: boolean, player: Point) => string;
+  miniScale: number;
+  miniPlaces: readonly Place[];
+  Art: ComponentType<{ detail: boolean; overview: boolean; construction?: ConstructionView; type?: WorldMapType }>;
+  legend: ReactNode;
+};
 type Camera = Point & { span: number };
 type Pixel = { x: number; y: number };
 type Viewport = { width: number; height: number };
@@ -21,26 +38,40 @@ const placeSpan = 154;
 const minSpan = 64;
 const origin = { x: 0, z: 0 };
 const blue = "#287cf4";
+const DUNGEON_GATE_PLACE: Place = {
+  id: "dungeon-gate",
+  name: "Dungeon Gate (Monster Valley)",
+  x: DUNGEON_GATE_VILLAGE.x,
+  z: DUNGEON_GATE_VILLAGE.z,
+  color: "#06b6d4",
+};
+const weatherSettlements: Place[] = BIOME_SETTLEMENTS.map((settlement) => ({
+  id: settlement.id,
+  name: settlement.name,
+  x: settlement.x,
+  z: settlement.z,
+  color: settlement.color,
+}));
 const castle = BUILDINGS.find((building) => building.id === "castle")!;
 const landmarks: Place[] = [
   { id: "village", name: "Greenvalley Village", x: 0, z: 12, color: "#607f58" },
   { id: "castle", name: "Royal Castle", x: castle.x, z: castle.z, color: "#726c89" },
-  { id: "altar", name: "Crystal Altar", x: 0, z: -44, color: "#467d89" },
   { id: "village-farm", name: "Village Crop Fields", x: FARM.well[0] - 4.5, z: 19, color: "#8d793d" },
   { id: "windmill", name: "Greenvalley Windmill", x: DECOR.windmill[0], z: DECOR.windmill[1], color: "#89684f" },
   { id: "waterfall", name: "Greenvalley Waterfall", x: DECOR.waterfall[0], z: DECOR.waterfall[1], color: "#397f98" },
   { id: "crossing", name: "Blackglass Crossing", ...OUTLAW_CROSSING, color: "#8f644c" },
 ];
 const places = [
+  { name: "Dungeon Gate", entries: [DUNGEON_GATE_PLACE] },
+  { name: "Weather Settlements", entries: weatherSettlements },
   { name: "Districts", entries: DISTRICTS },
   { name: "Landmarks", entries: landmarks },
   { name: "Shops and stalls", entries: WORLD_SHOPS },
   { name: "Construction sites", entries: BUILD_PROJECTS },
 ];
 const directory = places.flatMap(({ entries }) => [...entries]);
-const placeById = new Map(directory.map((place) => [place.id, place]));
 const isValley = ({ x, z }: Point) => Math.abs(x) <= HUB_HALF && Math.abs(z) <= HUB_HALF;
-const outerPlaces = DISTRICTS.filter((district) => !isValley(district));
+const outerPlaces = [...weatherSettlements, ...DISTRICTS.filter((district) => !isValley(district))];
 const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
 const midpoint = (a: Pixel, b: Pixel): Pixel => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const gap = (a: Pixel, b: Pixel) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -50,6 +81,21 @@ const regionNames = [
   { x: 340, z: 169, name: "Eastern Highlands" },
   { x: -265, z: 426, name: "Southern Dunes" },
 ];
+const greenvalley: Atlas = {
+  title: "Greenvalley World Map", world: "Kingdom", home: "Greenvalley", homeSpan: regionSpan, gate: DUNGEON_GATE_PLACE,
+  startSpan: (player) => isValley(player) ? regionSpan : worldSpan,
+  types: { street: "Streets", terrain: "Terrain" },
+  places,
+  pins: (overview, detail) => overview ? [landmarks[0], ...outerPlaces] : detail ? directory : [...weatherSettlements, ...DISTRICTS, ...landmarks],
+  regionNames,
+  areaName: (player) => districtAt(player.x, player.z)?.name ??
+    (inOutlawWard(player) ? "Blackglass Ward" : Math.hypot(player.x, player.z) < 72 ? "Greenvalley Village" : "Kingdom roads"),
+  viewName: (overview) => overview ? "The kingdom" : "Greenvalley and surroundings",
+  miniScale: 1,
+  miniPlaces: DISTRICTS,
+  Art: WorldMapArt,
+  legend: <><i className="atlas-key-road" />Road <i className="atlas-key-water" />Water <i className="atlas-key-building" />Building <i className="atlas-key-fields" />Fields</>,
+};
 
 function unitsPerPixel(span: number, viewport: Viewport) {
   return span / Math.min(viewport.width, viewport.height);
@@ -62,6 +108,76 @@ function constrain(camera: Camera, viewport: Viewport) {
     x: clamp(camera.x, Math.max(0, WORLD_HALF - viewport.width * units / 2)),
     z: clamp(camera.z, Math.max(0, WORLD_HALF - viewport.height * units / 2)),
   };
+}
+
+function DungeonGateMarker({
+  place,
+  units,
+  compact = false,
+  selected = false,
+  interactive = false,
+}: {
+  place: Place;
+  units: number;
+  compact?: boolean;
+  selected?: boolean;
+  interactive?: boolean;
+}) {
+  const r = compact ? 7.4 : 8.6;
+  const halo = compact ? 13.5 : 15.2;
+  const label = compact ? "Dungeon" : "Dungeon Gate";
+  const pillW = compact ? 48 : 82;
+  const pillH = compact ? 13 : 16;
+  const pillY = compact ? 11.5 : 13.5;
+  return (
+    <g
+      transform={`translate(${place.x} ${place.z}) scale(${units})`}
+      pointerEvents={interactive ? "auto" : "none"}
+      data-map-place={interactive ? place.id : undefined}
+      style={interactive ? { cursor: "pointer" } : undefined}
+    >
+      {interactive && <title>{place.name}</title>}
+      {interactive && <circle r="16" fill="transparent" />}
+      <circle
+        r={halo}
+        fill="#22d3ee"
+        fillOpacity="0.24"
+        stroke="#06b6d4"
+        strokeOpacity="0.55"
+        strokeWidth={compact ? "1.1" : "1.3"}
+      />
+      {selected && <circle r={halo + 3} fill="none" stroke="#164e63" strokeWidth="1.8" />}
+      <polygon
+        points={`0,${-r} ${r},0 0,${r} ${-r},0`}
+        fill="#06b6d4"
+        stroke="#ffffff"
+        strokeWidth={compact ? "1.5" : "1.8"}
+      />
+      <circle r={compact ? 2.4 : 2.9} fill="#ecfeff" />
+      <g transform={`translate(0 ${pillY})`}>
+        <rect
+          x={-pillW / 2}
+          y={0}
+          width={pillW}
+          height={pillH}
+          rx={pillH / 2}
+          fill="rgba(8, 51, 68, 0.9)"
+          stroke="rgba(34, 211, 238, 0.78)"
+          strokeWidth={compact ? "0.8" : "1"}
+        />
+        <text
+          y={compact ? 9.4 : 11.5}
+          textAnchor="middle"
+          fill="#ecfeff"
+          fontSize={compact ? "8.5" : "10"}
+          fontWeight="700"
+          letterSpacing="0.02em"
+        >
+          {label}
+        </text>
+      </g>
+    </g>
+  );
 }
 
 function PlayerMarker({ player, units }: { player: PlayerPosition; units: number }) {
@@ -92,24 +208,28 @@ function RouteLine({ player, route, compact }: { player: Point; route: WorldRout
   </g>;
 }
 
-export function WorldMinimap({ player, onOpen, waypoint, route, routePending, onClear }: {
-  player: PlayerPosition; onOpen: () => void; waypoint: Waypoint | null; route: WorldRoute | null; routePending: boolean; onClear: () => void;
+export function WorldMinimap({ atlas = greenvalley, markers, player, onOpen, waypoint, route, routePending, onClear }: {
+  atlas?: Atlas; markers?: (units: number) => ReactNode; player: PlayerPosition; onOpen: () => void; waypoint: Waypoint | null; route: WorldRoute | null; routePending: boolean; onClear: () => void;
 }) {
-  const name = districtAt(player.x, player.z)?.name ??
-    (inOutlawWard(player) ? "Blackglass Ward" : Math.hypot(player.x, player.z) < 72 ? "Greenvalley Village" : "Kingdom roads");
-  const x = clamp(player.x, WORLD_HALF - 78), z = clamp(player.z, WORLD_HALF - 51);
+  const { Art, gate, miniScale: scale } = atlas;
+  const width = 156 * scale, height = 102 * scale;
+  const x = clamp(player.x, WORLD_HALF - width / 2), z = clamp(player.z, WORLD_HALF - height / 2);
   const remaining = route ? routeDistance(player, route) : null;
   return <aside className="minimap hud-panel" aria-label="Minimap">
     <button type="button" className="minimap-open" onClick={onOpen} aria-label="Open world map">
-      <span className="minimap-caption"><MapPin size={13} aria-hidden="true" /><span>{name}</span><kbd>M</kbd></span>
+      <span className="minimap-caption"><MapPin size={13} aria-hidden="true" /><span>{atlas.areaName(player)}</span><kbd>M</kbd></span>
       <span className="minimap-picture">
-        <svg viewBox={`${x - 78} ${z - 51} 156 102`} aria-hidden="true">
-          <WorldMapArt detail={false} overview={false} />
-          {DISTRICTS.filter((district) => Math.abs(district.x - x) <= 80 && Math.abs(district.z - z) <= 53).map((district) =>
-            <circle key={district.id} cx={district.x} cy={district.z} r="2.6" fill={district.color} stroke="#fffdf5" strokeWidth="1" />)}
+        <svg viewBox={`${x - width / 2} ${z - height / 2} ${width} ${height}`} aria-hidden="true">
+          <Art detail={false} overview={false} />
+          {atlas.miniPlaces.filter((place) => Math.abs(place.x - x) <= width / 2 + 2 && Math.abs(place.z - z) <= height / 2 + 2).map((place) =>
+            <circle key={place.id} cx={place.x} cy={place.z} r={2.6 * scale} fill={place.color} stroke="#fffdf5" strokeWidth={scale} />)}
+          {Math.abs(gate.x - x) <= width / 2 + 6 * scale && Math.abs(gate.z - z) <= height / 2 + 5 * scale && (
+            <DungeonGateMarker place={gate} units={0.72 * scale} compact />
+          )}
+          {markers?.(0.72 * scale)}
           {route && <RouteLine player={player} route={route} compact />}
-          {waypoint && <WaypointMarker point={route?.points.at(-1) ?? waypoint} units={0.72} />}
-          <PlayerMarker player={player} units={0.7} />
+          {waypoint && <WaypointMarker point={route?.points.at(-1) ?? waypoint} units={0.72 * scale} />}
+          <PlayerMarker player={player} units={0.7 * scale} />
         </svg>
         <span className="minimap-compass" aria-hidden="true">N</span>
       </span>
@@ -122,7 +242,7 @@ export function WorldMinimap({ player, onOpen, waypoint, route, routePending, on
   </aside>;
 }
 
-function placeLabels(candidates: Place[], camera: Camera, viewport: Viewport, scaleWidth: number, focusId?: string) {
+function placeLabels(candidates: Place[], camera: Camera, viewport: Viewport, scaleWidth: number, gate: Point, focusId?: string) {
   const units = unitsPerPixel(camera.span, viewport);
   const labels: { place: Place; dx: number; dy: number }[] = [];
   const boxes = [
@@ -130,6 +250,11 @@ function placeLabels(candidates: Place[], camera: Camera, viewport: Viewport, sc
     { x: viewport.width - 60, y: viewport.height - 104, w: 56, h: 100 },
     { x: 6, y: viewport.height - 42, w: scaleWidth + 14, h: 36 },
   ];
+  const gateX = (gate.x - camera.x) / units + viewport.width / 2;
+  const gateY = (gate.z - camera.z) / units + viewport.height / 2;
+  if (gateX >= -50 && gateX <= viewport.width + 50 && gateY >= -50 && gateY <= viewport.height + 50) {
+    boxes.push({ x: gateX - 44, y: gateY - 16, w: 88, h: 48 });
+  }
   for (const place of candidates) {
     const x = (place.x - camera.x) / units + viewport.width / 2;
     const y = (place.z - camera.z) / units + viewport.height / 2;
@@ -155,11 +280,12 @@ function fitWaypoint(player: Point, point: Point): Camera {
   };
 }
 
-export function WorldMap({ player, construction, onClose, waypoint, route, routePending, onWaypoint }: {
-  player: PlayerPosition; construction?: ConstructionView; onClose: () => void;
+export function WorldMap({ atlas = greenvalley, markers, player, construction, onClose, waypoint, route, routePending, onWaypoint }: {
+  atlas?: Atlas; markers?: (units: number) => ReactNode; player: PlayerPosition; construction?: ConstructionView; onClose: () => void;
   waypoint: Waypoint | null; route: WorldRoute | null; routePending: boolean; onWaypoint: (waypoint: Waypoint | null) => void;
 }) {
-  const [camera, setCamera] = useState<Camera>(() => waypoint ? fitWaypoint(player, waypoint) : { ...origin, span: isValley(player) ? regionSpan : worldSpan });
+  const { Art, gate } = atlas;
+  const [camera, setCamera] = useState<Camera>(() => waypoint ? fitWaypoint(player, waypoint) : { ...origin, span: atlas.startSpan(player) });
   const [focused, setFocused] = useState<Place | null>(() => waypoint ? { ...waypoint, color: blue } : null);
   const [mapType, setMapType] = useState<WorldMapType>("street");
   const [query, setQuery] = useState("");
@@ -176,12 +302,19 @@ export function WorldMap({ player, construction, onClose, waypoint, route, route
   const detail = camera.span <= 280;
   const selectedWaypoint = focused && focused.id !== "player" ? focused : null;
   const alreadyPinned = selectedWaypoint && waypoint && mapDistance(selectedWaypoint, waypoint) < 0.1;
-  const pins = overview ? [landmarks[0], ...outerPlaces] : detail ? directory : [...DISTRICTS, ...landmarks];
+  const pins = [gate, ...atlas.pins(overview, detail).filter((place) => place.id !== gate.id)];
   const ordered = focused && focused.id !== "player" ? [focused, ...pins.filter((place) => place.id !== focused.id)] : pins;
   const ruler = [10, 20, 50, 100, 200, 500].reduce((best, length) =>
     Math.abs(length / units - 82) < Math.abs(best / units - 82) ? length : best);
-  const labels = placeLabels(ordered, position, viewport, ruler / units, focused?.id);
-  const filtered = places.map(({ name, entries }) => ({ name, entries: entries.filter((place) => place.name.toLowerCase().includes(filter)) }));
+  const labels = placeLabels(
+    ordered.filter((place) => place.id !== gate.id),
+    position,
+    viewport,
+    ruler / units,
+    gate,
+    focused?.id,
+  );
+  const filtered = atlas.places.map(({ name, entries }) => ({ name, entries: entries.filter((place) => place.name.toLowerCase().includes(filter)) }));
 
   const focusPlace = (place: Place) => {
     setFocused(place);
@@ -260,7 +393,7 @@ export function WorldMap({ player, construction, onClose, waypoint, route, route
     const active = gesture.current;
     if (!active.pointers.delete(event.pointerId)) return;
     if (event.type !== "pointerup" || active.dragged) return;
-    const place = active.place && (placeById.get(active.place) ?? (focused?.id === active.place ? focused : undefined));
+    const place = active.place && (atlas.places.flatMap(({ entries }) => entries).find(({ id }) => id === active.place) ?? (focused?.id === active.place ? focused : undefined));
     if (place) { focusPlace(place); return; }
     const rect = event.currentTarget.getBoundingClientRect();
     const x = position.x + ((event.clientX - rect.left) / rect.width - 0.5) * width;
@@ -278,33 +411,41 @@ export function WorldMap({ player, construction, onClose, waypoint, route, route
     event.preventDefault();
   };
 
-  return <Modal title="Greenvalley World Map" onClose={onClose} className="atlas-dialog street-atlas">
+  return <Modal title={atlas.title} onClose={onClose} className="atlas-dialog street-atlas">
     <div className="atlas-layout">
       <section className="atlas-chart" aria-label="World map" data-map-type={mapType}>
         <div className="atlas-toolbar">
-          <button type="button" aria-pressed={camera.span === worldSpan} onClick={() => reset(worldSpan)}>Kingdom</button>
-          <button type="button" aria-pressed={camera.span === regionSpan} onClick={() => reset(regionSpan)}>Greenvalley</button>
+          <button type="button" aria-pressed={camera.span === worldSpan} onClick={() => reset(worldSpan)}>{atlas.world}</button>
+          <button type="button" aria-pressed={camera.span === atlas.homeSpan} onClick={() => reset(atlas.homeSpan)}>{atlas.home}</button>
           <div className="atlas-map-types" role="group" aria-label="Map type">
-            <button type="button" aria-pressed={mapType === "street"} onClick={() => setMapType("street")}>Streets</button>
-            <button type="button" aria-pressed={mapType === "terrain"} onClick={() => setMapType("terrain")}>Terrain</button>
+            <button type="button" aria-pressed={mapType === "street"} onClick={() => setMapType("street")}>{atlas.types.street}</button>
+            <button type="button" aria-pressed={mapType === "terrain"} onClick={() => setMapType("terrain")}>{atlas.types.terrain}</button>
           </div>
           <button type="button" className="atlas-locate" onClick={() => focusPlace({ ...player, id: "player", name: "Your position", color: "#216d80" })}>
             <LocateFixed size={15} /> Find me
           </button>
         </div>
         <div className="atlas-graphic street-atlas-graphic">
-          <svg ref={svgRef} viewBox={viewBox} tabIndex={0} role="img" aria-label={focused ? `Map near ${focused.name}` : "Greenvalley roads and landmarks"}
+          <svg ref={svgRef} viewBox={viewBox} tabIndex={0} role="img" aria-label={focused ? `Map near ${focused.name}` : `${atlas.home} roads and landmarks`}
             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd}
             onPointerCancel={onPointerEnd} onLostPointerCapture={onPointerEnd} onKeyDown={onMapKeyDown}>
-            <WorldMapArt overview={overview} detail={detail} construction={construction} type={mapType} />
+            <Art overview={overview} detail={detail} construction={construction} type={mapType} />
             {route && <RouteLine player={player} route={route} />}
-            {overview && regionNames.map(({ x, z, name }) => <text key={name} className="atlas-terrain-label" x={x} y={z} textAnchor="middle" fontSize={units * 10}>{name}</text>)}
-            {ordered.map((place) => <g key={place.id} data-map-place={place.id} transform={`translate(${place.x} ${place.z}) scale(${units})`}>
+            {overview && atlas.regionNames.map(({ x, z, name, color }) => <text key={name} className="atlas-terrain-label" x={x} y={z} textAnchor="middle" fontSize={units * 10}
+              style={color ? { fill: color, stroke: "#fff8ec", strokeWidth: units * 2.6, strokeLinejoin: "round", paintOrder: "stroke" } : undefined}>{name}</text>)}
+            {markers?.(units)}
+            {ordered.filter((place) => place.id !== gate.id).map((place) => <g key={place.id} data-map-place={place.id} transform={`translate(${place.x} ${place.z}) scale(${units})`}>
               <title>{place.name}</title>
               <circle r="10" fill="transparent" />
               {place.id === focused?.id && <circle r="9" fill="none" stroke="#216d80" strokeWidth="1.6" />}
               <circle r={place.id === focused?.id ? 5 : 4} fill={place.color} stroke="#fffdf7" strokeWidth="1.3" />
             </g>)}
+            <DungeonGateMarker
+              place={gate}
+              units={units}
+              selected={focused?.id === gate.id}
+              interactive
+            />
             {labels.map(({ place, dx, dy }) => <text key={place.id} className={`atlas-place-label${place.id === focused?.id ? " selected" : ""}`}
               x={place.x + dx * units} y={place.z + dy * units} textAnchor="middle" fontSize={units * 12} strokeWidth={units * 3}
               data-map-place={place.id}>{place.name}</text>)}
@@ -319,7 +460,7 @@ export function WorldMap({ player, construction, onClose, waypoint, route, route
           <div className="atlas-scale" style={{ width: ruler / units }} aria-label={`Map scale ${ruler} meters`}>{ruler} m</div>
         </div>
         <div className="atlas-caption">
-          <span aria-live="polite"><MapPin size={14} />{focused?.name ?? (overview ? "The kingdom" : "Greenvalley and surroundings")}
+          <span aria-live="polite"><MapPin size={14} />{focused?.name ?? atlas.viewName(overview, player)}{focused?.note ? ` · ${focused.note}` : ""}
             {focused && BUILD_PROJECTS.some((project) => project.id === focused.id) ? ` · ${construction?.[focused.id] ?? 0}/3 built` : ""}</span>
           <span className="atlas-route-actions">
             {selectedWaypoint && !alreadyPinned && <button type="button" className="atlas-pin-button" onClick={() => {
@@ -330,7 +471,13 @@ export function WorldMap({ player, construction, onClose, waypoint, route, route
             {!selectedWaypoint && !waypoint && <span>Select a place or click the map to set a waypoint</span>}
             {waypoint && !route && <span role="status">{routePending ? "Planning route…" : "No walkable route"}</span>}
           </span>
-          <span className="atlas-legend"><i className="atlas-key-road" />Road <i className="atlas-key-water" />Water <i className="atlas-key-building" />Building <i className="atlas-key-fields" />Fields</span>
+          <span className="atlas-legend">
+            <svg width="11" height="11" viewBox="-6 -6 12 12" aria-hidden="true" style={{ marginLeft: 4, flexShrink: 0 }}>
+              <polygon points="0,-5 5,0 0,5 -5,0" fill="#06b6d4" stroke="#ecfeff" strokeWidth="1.2" />
+              <circle r="1.5" fill="#ecfeff" />
+            </svg>
+            Dungeon Gate {atlas.legend}
+          </span>
         </div>
       </section>
       <section className="atlas-directory" aria-label="Location directory">

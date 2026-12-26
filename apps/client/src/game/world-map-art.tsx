@@ -1,6 +1,6 @@
 import { memo, useId } from "react";
 import {
-  ARENA_RING_RADIUS, BIOME_PROPS, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, DECOR,
+  ARENA_RING_RADIUS, BIOME_PROPS, BIOME_SETTLEMENT_HOUSES, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, DECOR,
   BLACKGLASS_STREETS, DISTRICTS, FARM, HUB_CROSSROADS, HUB_ROADS, OUTLAW_WARD, TREES, WORLD_HALF,
   WORLD_SHOPS, biomeMix, landmarkBoxes, projectBoxes, shopBoxes, type ConstructionView,
 } from "@clash/shared";
@@ -160,6 +160,20 @@ export const WorldMapArt = memo(function WorldMapArt({ detail, overview, constru
         const w = box?.w ?? 8, d = box?.d ?? 7;
         return <rect key={project.id} x={project.x - w / 2} y={project.z - d / 2} width={w} height={d}
           fill={stage > 0 ? colors.roof : colors.plaza} strokeDasharray={stage > 0 ? undefined : "1.8 1.25"} />;
+      })}
+      {BIOME_SETTLEMENT_HOUSES.map((house) => {
+        if (house.kind === "desert_oasis") {
+          return <circle key={house.id} cx={house.x} cy={house.z} r={house.w / 2}
+            fill="#2dd4bf" stroke={colors.bank} strokeWidth="0.65" />;
+        }
+        if (house.kind === "hearth_fire") {
+          return <circle key={house.id} cx={house.x} cy={house.z} r={Math.max(1.3, house.w / 2)}
+            fill="#f97316" stroke="#7c2d12" strokeWidth="0.45" />;
+        }
+        return <g key={house.id} transform={`translate(${house.x} ${house.z}) rotate(${-house.yaw * 180 / Math.PI})`}>
+          <rect x={-house.w / 2} y={-house.d / 2} width={house.w} height={house.d} />
+          {detail && <rect x={-house.w / 2} y={-house.d / 2} width={house.w} height={house.d} fill={texture("roof")} stroke="none" />}
+        </g>;
       })}
       <circle cx={DECOR.windmill[0]} cy={DECOR.windmill[1]} r="2.3" />
     </g>

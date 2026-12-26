@@ -1,5 +1,6 @@
 import { BUILDINGS } from "./buildings.ts";
 import { biomeAt, DISTRICTS, onHubRoad, WORLD_HALF, type Biome } from "./hub.ts";
+import { BIOME_SETTLEMENTS } from "./biome-settlements.ts";
 
 export type BiomePropKind = "pine" | "snowpine" | "oak" | "cactus" | "boulder" | "deadbush";
 export interface BiomeProp { kind: BiomePropKind; biome: Biome; x: number; z: number; scale: number; yaw: number }
@@ -31,6 +32,7 @@ export const BIOME_PROPS: readonly BiomeProp[] = (() => {
     const biome = biomeAt(x, z);
     if (biome === "meadow" || onHubRoad(x, z, 7) || (z > -42 && z < -16)) continue;
     if (DISTRICTS.some((d) => Math.hypot(x - d.x, z - d.z) < 32)) continue;
+    if (BIOME_SETTLEMENTS.some((s) => Math.hypot(x - s.x, z - s.z) < s.radius + 4)) continue;
     if (nearBuilding(x, z)) continue;
     const roll = hash(seed + 2), kind = TABLE[biome].find(([, p]) => roll < p)?.[0];
     if (kind) props.push({ kind, biome, x, z, scale: 0.75 + hash(seed + 3) * 0.6, yaw: hash(seed + 4) * Math.PI * 2 });
