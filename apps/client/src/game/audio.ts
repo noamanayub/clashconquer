@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { DRINK_TIME_MS, type PerformanceCue } from "@clash/shared";
 import { CORK_POP, MOUTHFULS, type UsingKind } from "./using";
-import { bindAudioEngine, getMasterBus, setAudioVolume } from "./sfx";
+import { bindAudioEngine, getMasterBus, getSharedNoiseBuffer, setAudioVolume } from "./sfx";
 
 function playInstrument(context: AudioContext, itemId: PerformanceCue["itemId"], volume: number) {
   const drum = itemId === "ironbeat_drum", flute = itemId === "wayfarer_flute";
@@ -23,22 +23,22 @@ function playInstrument(context: AudioContext, itemId: PerformanceCue["itemId"],
   });
 }
 
-/** a burst of filtered noise: breath, cloth, crust and glass */
+/** a burst of filtered noise reusing the shared AudioBuffer pool: breath, cloth, crust and glass */
 function hiss(context: BaseAudioContext, out: AudioNode, at: number, length: number, from: number, to: number, q: number, level: number, attack = 0.2) {
-  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * length), context.sampleRate), data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i++) {
-    const x = i / data.length;
-    data[i] = (Math.random() * 2 - 1) * Math.min(1, x / attack) * (1 - x) ** 1.5;
-  }
   const source = context.createBufferSource(), filter = context.createBiquadFilter(), gain = context.createGain();
-  source.buffer = buffer;
+  source.buffer = getSharedNoiseBuffer(context);
+  source.loop = length > source.buffer.duration;
   filter.type = "bandpass";
   filter.Q.value = q;
   filter.frequency.setValueAtTime(from, at);
   filter.frequency.exponentialRampToValueAtTime(to, at + length);
-  gain.gain.value = level;
+  const peak = Math.max(0.0001, level);
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.linearRampToValueAtTime(peak, at + Math.max(0.005, length * attack));
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
   source.connect(filter).connect(gain).connect(out);
-  source.start(at);
+  source.start(at, Math.random() * 0.2, length + 0.01);
+  source.onended = () => { source.disconnect(); filter.disconnect(); gain.disconnect(); };
 }
 /** a short ringing tone that slides in pitch: a bubble when it rises, a knock when it falls */
 function blip(context: BaseAudioContext, out: AudioNode, at: number, length: number, from: number, to: number, level: number) {

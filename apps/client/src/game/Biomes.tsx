@@ -9,6 +9,7 @@ import { BIOME_PROPS, WORLD_HALF, type BiomeProp, type BiomePropKind } from "@cl
 import { barkMaterial, boulderMaterial, leafMaterial, leafShadowMaterial } from "./materials";
 import { boulderGeometry } from "./rock-geometry";
 import { deadBushGeometry, Grove, pineGeometry, TREE_COLORS, TREE_RANGE, treeGeometry, type Planted, type TreeGeometry } from "./tree-geometry";
+import { isSphereVisible, syncFrustum } from "./perf-utils";
 import { WORLD_FOG, type RenderQuality } from "./lod-policy";
 
 const rnd = (n: number) => { const s = Math.sin(n * 12.9898 + 4.1414) * 43758.5453; return s - Math.floor(s); };
@@ -295,10 +296,10 @@ export function Biomes({ quality }: { quality: RenderQuality }) {
     };
   }, [looks]);
   useFrame(({ camera }, delta) => {
-    // Stream up to 6 wilderness chunks per frame until all chunks are ready (zero mount stall!)
+    // Stream up to 3 wilderness chunks per frame until all chunks are ready (smoother frame pacing)
     if (pending.current.length > 0 && root.current) {
       const parent = root.current;
-      const batch = Math.min(6, pending.current.length);
+      const batch = Math.min(3, pending.current.length);
       for (let b = 0; b < batch; b++) {
         const next = pending.current.shift()!;
         const group = new Group(), meshes: InstancedMesh[] = [], groves: Grove[] = [], swaps: Chunk["swaps"] = [];
@@ -309,8 +310,8 @@ export function Biomes({ quality }: { quality: RenderQuality }) {
           if ("trees" in look) {
             const planted = list.map((p, i): Planted => {
               const tall = 0.88 + rnd(p.x * 3) * 0.28;
-              // pines lean a little and stand slim or broad
-              const pine = kind !== "oak", wide = p.scale * (pine ? 0.82 + rnd(p.z * 5) * 0.34 : 1);
+              // pines lean a little and stand slim or broad; oaks spread more or less wide
+              const pine = kind !== "oak", wide = p.scale * (pine ? 0.82 + rnd(p.z * 5) * 0.34 : 0.95 + rnd(p.z * 5) * 0.3);
               scratchDummy.position.set(p.x, 0, p.z);
               scratchDummy.rotation.set(pine ? (rnd(p.x * 7) - 0.5) * 0.09 : 0, p.yaw, pine ? (rnd(p.z * 7) - 0.5) * 0.09 : 0);
               scratchDummy.scale.set(wide, p.scale * tall, wide);
@@ -319,7 +320,7 @@ export function Biomes({ quality }: { quality: RenderQuality }) {
             });
             const grove = new Grove(planted, look.trees[Math.abs(next.cx + next.cz) % look.trees.length], barkMaterial(), leafMaterial("#ffffff"), leafShadowMaterial());
             groves.push(grove);
-            group.add(...grove.meshes);
+            group.add(...grove.allMeshes);
             continue;
           }
           for (const part of look.parts) {
@@ -347,18 +348,19 @@ export function Biomes({ quality }: { quality: RenderQuality }) {
     }
     if ((tick.current += delta) < 0.25) return;
     tick.current = 0;
+    syncFrustum(camera);
     const view = WORLD_FOG[quality][1] + CHUNK * 0.55, detail = 48 + CHUNK * 0.55;
     const shadowRange = quality === "low" ? -1 : 32 + CHUNK * 0.55;
     for (const c of chunks.current) {
       const d = Math.hypot(c.x - camera.position.x, c.z - camera.position.z);
-      c.group.visible = d < view;
+      c.group.visible = d < view && (d < CHUNK * 0.85 || isSphereVisible(c.x, 8, c.z, CHUNK * 0.78));
       if (!c.group.visible) continue;
       const cast = d < shadowRange;
       for (let i = 0; i < c.meshes.length; i++) {
         c.meshes[i]!.castShadow = cast;
         c.meshes[i]!.receiveShadow = cast;
       }
-      for (const g of c.groves) { g.update(camera.position, TREE_RANGE[quality]); g.castShadow(cast); }
+      for (const g of c.groves) { g.update(camera, TREE_RANGE[quality]); g.castShadow(cast); }
       for (const s of c.swaps) s.mesh.geometry = d < detail ? s.near : s.far;
     }
   });

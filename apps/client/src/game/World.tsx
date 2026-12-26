@@ -34,12 +34,14 @@ import {
 } from "@clash/shared";
 import { Building, BuildingProxy, updateWindowGlassLighting } from "./Buildings";
 import { coneRoof, houseShell } from "./house-geometry";
+import { warmOutfits } from "./outfit-warm";
 import { barkMaterial, boulderMaterial, groundMaterial, leafMaterial, leafShadowMaterial, roofMaterial, shared, surfaceDetail, timberMaterial, worldDaylightFactor, worldMaterial } from "./materials";
 import { CLOUD_GLSL, SKY_PICTURE_GLSL, bakeSky, cinematicSky } from "./cinematic";
 import { Effects } from "./Effects";
 import { ConeGeometry, ShaderMaterial } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { doorHandles } from "./doors";
+import { quantizeGeometry } from "./perf-utils";
 import { WORLD_FOG, type RenderQuality } from "./lod-policy";
 import { boulderGeometry } from "./rock-geometry";
 import { crateGeometry, stallGeometry, tradeOf, type Trade } from "./stall-geometry";
@@ -183,14 +185,14 @@ function InstancedTrees({ castShadow, quality = "high" }: { castShadow: boolean;
   }, []);
   useEffect(() => () => groves.forEach((g) => g.dispose()), [groves]);
   useEffect(() => groves.forEach((g) => g.castShadow(castShadow)), [groves, castShadow]);
-  useFrame(({ camera }) => { for (const g of groves) g.update(camera.position, TREE_RANGE[quality]); });
-  return <group dispose={null}>{groves.flatMap((g, k) => g.meshes.map((mesh, i) => <primitive key={`${k}${i}`} object={mesh} />))}</group>;
+  useFrame(({ camera }) => { for (const g of groves) g.update(camera, TREE_RANGE[quality]); });
+  return <group dispose={null}>{groves.flatMap((g, k) => g.allMeshes.map((mesh, i) => <primitive key={`${k}${i}`} object={mesh} />))}</group>;
 }
 
 // every village rock is its own shape, all in one draw call
 let villageRocks: BufferGeometry | undefined;
-const rockGeometry = () => (villageRocks ??= mergeGeometries(ROCKS.map(([x, y, z, radius], i) =>
-  boulderGeometry(i + 1, 5, (0.02 - y * 0.6) / radius).rotateY(i * 1.3).scale(radius, radius, radius).translate(x, y * 0.6, z)))!);
+const rockGeometry = () => (villageRocks ??= quantizeGeometry(mergeGeometries(ROCKS.map(([x, y, z, radius], i) =>
+  boulderGeometry(i + 1, 5, (0.02 - y * 0.6) / radius).rotateY(i * 1.3).scale(radius, radius, radius).translate(x, y * 0.6, z)))!));
 function InstancedRocks({ castShadow }: { castShadow: boolean }) {
   return (
     <group dispose={null} userData={{ cameraRoot: true }}>
@@ -223,7 +225,7 @@ const CLOUD_BAKE = /* glsl */ `
     float h = ray.y, s = dot(ray, SUN), clear = 1.0, sun = 0.0, sky = 0.0;
     float silver = 0.85 + 1.2 * 0.64 / (12.57 * pow(1.36 - 1.2 * s, 1.5));
     float from = reach(h, LOW), to = min(reach(h, TOP), from + 13.0), stride = (to - from) / float(STEPS);
-    float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 0.6 + 0.2;
+    float dither = grain();
     for (int i = 0; i < STEPS && from < 70.0; i++) {
       vec3 p = ray * (from + stride * (float(i) + dither));
       float d = heap(p, true);
@@ -695,8 +697,27 @@ function World({
 }) {
   const detailed = quality !== "low";
   surfaceDetail.value = detailed ? 1 : 0;
-  // stones, courses and rafters are laid behind the loading screen, not when a house comes near
-  useMemo(() => { for (const def of BUILDINGS) houseShell(def, true); }, []);
+  // Time-sliced procedural houseShell warming: build the 8 closest buildings immediately, then 2 per frame.
+  useMemo(() => {
+    warmOutfits();
+    const nearest = [...BUILDINGS].sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z));
+    for (let i = 0; i < Math.min(8, nearest.length); i++) houseShell(nearest[i]!, true);
+  }, []);
+  useEffect(() => {
+    const rest = [...BUILDINGS]
+      .sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z))
+      .slice(8);
+    let idx = 0;
+    let raf = 0;
+    const step = () => {
+      for (let k = 0; k < 2 && idx < rest.length; k++, idx++) {
+        houseShell(rest[idx]!, true);
+      }
+      if (idx < rest.length) raf = requestAnimationFrame(step);
+    };
+    if (rest.length > 0) raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, []);
   const ground = useMemo(() => groundMaterial([DECOR.campfire[0], DECOR.campfire[1]], detailed), [detailed]);
   useEffect(() => () => ground.dispose(), [ground]);
   const sun = useRef<DirectionalLight>(null);

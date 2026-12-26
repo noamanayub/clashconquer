@@ -786,27 +786,59 @@ function synthShieldClang(state: EngineState, dest: AudioNode, gainScale: number
   }
 }
 
+/** Cached reusable procedural noise buffers keyed per AudioContext (zero per-event allocations). */
+const noiseBuffers = new WeakMap<BaseAudioContext, { white: AudioBuffer; fire: AudioBuffer; spark: AudioBuffer }>();
+function getNoiseSet(context: BaseAudioContext) {
+  let set = noiseBuffers.get(context);
+  if (set) return set;
+  const rate = context.sampleRate;
+  const whiteLen = Math.floor(rate * 0.5);
+  const white = context.createBuffer(1, whiteLen, rate);
+  const wData = white.getChannelData(0);
+  for (let i = 0; i < whiteLen; i++) wData[i] = Math.random() * 2 - 1;
+
+  const fireLen = Math.floor(rate * 0.45);
+  const fire = context.createBuffer(1, fireLen, rate);
+  const fData = fire.getChannelData(0);
+  for (let i = 0; i < fireLen; i++) {
+    const t = i / fireLen;
+    const crackle = Math.random() > 0.992 ? (Math.random() * 2 - 1) * 2.2 : 0;
+    fData[i] = ((Math.random() * 2 - 1) * 0.45 + crackle) * Math.min(1, t / 0.06) * (1 - t) ** 1.3;
+  }
+
+  const sparkLen = Math.floor(rate * 0.28);
+  const spark = context.createBuffer(1, sparkLen, rate);
+  const sData = spark.getChannelData(0);
+  for (let i = 0; i < sparkLen; i++) {
+    const t = i / sparkLen;
+    const spike = Math.random() > 0.96 ? (Math.random() * 2 - 1) * 2.8 : (Math.random() * 2 - 1) * 0.25;
+    sData[i] = spike * (1 - t) ** 1.6;
+  }
+  set = { white, fire, spark };
+  noiseBuffers.set(context, set);
+  return set;
+}
+/** Shared white noise buffer for Web Audio synthesis across sfx.ts and audio.ts. */
+export function getSharedNoiseBuffer(context: BaseAudioContext): AudioBuffer {
+  return getNoiseSet(context).white;
+}
+
 /** Adds subtle high-passed air shimmer to blade swings for crisp steel feel. */
 function synthBladeShimmer(state: EngineState, dest: AudioNode, pitch: number, gainScale: number) {
   const now = state.context.currentTime;
-  const len = Math.floor(state.context.sampleRate * 0.18);
-  const buf = state.context.createBuffer(1, len, state.context.sampleRate);
-  const data = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) {
-    const t = i / len;
-    data[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI) ** 1.4;
-  }
   const src = state.context.createBufferSource();
-  src.buffer = buf;
+  src.buffer = getNoiseSet(state.context).white;
   const hp = state.context.createBiquadFilter();
   hp.type = "bandpass";
   hp.Q.value = 1.6;
   hp.frequency.setValueAtTime(2100 * pitch, now);
   hp.frequency.exponentialRampToValueAtTime(720 * pitch, now + 0.17);
   const env = state.context.createGain();
-  env.gain.value = 0.09 * gainScale;
+  env.gain.setValueAtTime(0.0001, now);
+  env.gain.linearRampToValueAtTime(Math.max(0.0001, 0.09 * gainScale), now + 0.045);
+  env.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
   src.connect(hp).connect(env).connect(dest);
-  src.start(now);
+  src.start(now, Math.random() * 0.2, 0.19);
   src.onended = () => {
     src.disconnect();
     hp.disconnect();
@@ -817,16 +849,8 @@ function synthBladeShimmer(state: EngineState, dest: AudioNode, pitch: number, g
 /** Adds subtle warm sizzling crackle layered beneath fire pain and burst sounds. */
 function synthFireSizzle(state: EngineState, dest: AudioNode, gainScale: number) {
   const now = state.context.currentTime;
-  const len = Math.floor(state.context.sampleRate * 0.42);
-  const buf = state.context.createBuffer(1, len, state.context.sampleRate);
-  const data = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) {
-    const t = i / len;
-    const crackle = Math.random() > 0.992 ? (Math.random() * 2 - 1) * 2.2 : 0;
-    data[i] = ((Math.random() * 2 - 1) * 0.45 + crackle) * Math.min(1, t / 0.06) * (1 - t) ** 1.3;
-  }
   const src = state.context.createBufferSource();
-  src.buffer = buf;
+  src.buffer = getNoiseSet(state.context).fire;
   const bp = state.context.createBiquadFilter();
   bp.type = "bandpass";
   bp.Q.value = 1.1;
@@ -846,16 +870,8 @@ function synthFireSizzle(state: EngineState, dest: AudioNode, gainScale: number)
 /** Adds crisp electric spark crackle burst for lightning strikes and shocks. */
 function synthElectricCrackle(state: EngineState, dest: AudioNode, gainScale: number) {
   const now = state.context.currentTime;
-  const len = Math.floor(state.context.sampleRate * 0.26);
-  const buf = state.context.createBuffer(1, len, state.context.sampleRate);
-  const data = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) {
-    const t = i / len;
-    const spike = Math.random() > 0.96 ? (Math.random() * 2 - 1) * 2.8 : (Math.random() * 2 - 1) * 0.25;
-    data[i] = spike * (1 - t) ** 1.6;
-  }
   const src = state.context.createBufferSource();
-  src.buffer = buf;
+  src.buffer = getNoiseSet(state.context).spark;
   const hp = state.context.createBiquadFilter();
   hp.type = "highpass";
   hp.frequency.value = 1750;
@@ -868,6 +884,47 @@ function synthElectricCrackle(state: EngineState, dest: AudioNode, gainScale: nu
     hp.disconnect();
     env.disconnect();
   };
+}
+
+/** Instant zero-latency procedural Web Audio fallback when sample files are still loading or missing. */
+function synthFallback(state: EngineState, event: SfxEvent, dest: AudioNode, volScale: number) {
+  const now = state.context.currentTime;
+  if (event === "ui_error" || event === "equip" || event === "shop_buy" || event === "gold_drop") {
+    const osc = state.context.createOscillator();
+    const env = state.context.createGain();
+    osc.type = event === "ui_error" ? "sawtooth" : "triangle";
+    const startFreq = event === "ui_error" ? 210 : event === "gold_drop" ? 1320 : event === "shop_buy" ? 660 : 440;
+    const endFreq = event === "ui_error" ? 120 : startFreq * 1.25;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.11);
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(Math.max(0.0001, 0.16 * volScale), now + 0.008);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    osc.connect(env).connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.13);
+    osc.onended = () => { osc.disconnect(); env.disconnect(); };
+    return true;
+  }
+  if (event === "punch" || event === "jump" || event === "dodge" || event === "door_open" || event.startsWith("footstep")) {
+    const src = state.context.createBufferSource();
+    src.buffer = getNoiseSet(state.context).white;
+    const filter = state.context.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.Q.value = event === "door_open" ? 1.8 : 1.0;
+    const baseFreq = event.startsWith("footstep") ? 360 : event === "door_open" ? 240 : 620;
+    filter.frequency.setValueAtTime(baseFreq, now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(90, baseFreq * 0.45), now + 0.09);
+    const env = state.context.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(Math.max(0.0001, 0.14 * volScale), now + 0.01);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+    src.connect(filter).connect(env).connect(dest);
+    src.start(now, Math.random() * 0.2, 0.11);
+    src.onended = () => { src.disconnect(); filter.disconnect(); env.disconnect(); };
+    return true;
+  }
+  return false;
 }
 
 export interface PlaySfxOptions {
@@ -937,6 +994,7 @@ export function playSfx(event: SfxEvent, opts: PlaySfxOptions = {}) {
     }
 
     if (!buffer) {
+      synthFallback(state, event, outNode, volScale);
       if (panner) setTimeout(() => panner?.disconnect(), 350);
       return;
     }
@@ -981,7 +1039,9 @@ export function playSfx(event: SfxEvent, opts: PlaySfxOptions = {}) {
     dispatch(cached);
   } else {
     void loadBuffer(state, file).then((buf) => {
-      if (buf || event === "shield_clash") dispatch(buf);
+      if (buf || event === "shield_clash" || synthFallback(state, event, bus, volScale)) {
+        if (buf || event === "shield_clash") dispatch(buf);
+      }
     });
   }
 }

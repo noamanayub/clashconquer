@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useFrame } from "@react-three/fiber";
-import { Vector3, type Group } from "three";
+import { type Group } from "three";
 import { lodRanges, lodRepresentation } from "./lod-policy";
+import { isSphereVisible, syncFrustum } from "./perf-utils";
 
 // The main renderer draws either a nearby model or its lightweight 3D shell.
 // Never clone scenes, compile alternate lighting passes, or render offscreen from this ticker.
@@ -11,7 +12,6 @@ type LodItem = {
   mounted: boolean; full: boolean; setMounted: (mounted: boolean) => void;
 };
 const lods = new Set<LodItem>();
-const forward = new Vector3();
 function mount(item: LodItem, value: boolean) {
   if (item.mounted === value) return;
   item.mounted = value;
@@ -44,15 +44,14 @@ export function LodTicker({ quality, stay = 0 }: { quality: "low" | "medium" | "
     acc.current += delta;
     if (acc.current < 0.1) return;
     acc.current = 0;
-    camera.getWorldDirection(forward);
-    const length = Math.hypot(forward.x, forward.z) || 1;
+    syncFrustum(camera);
     let incoming: LodItem | null = null, incomingDistance = Infinity;
     for (const item of lods) {
       const dx = item.x - camera.position.x, dz = item.z - camera.position.z;
       const distance = Math.hypot(dx, dz);
-      const behind = (dx * forward.x + dz * forward.z) / length < -(item.r + 16) && distance > item.r + 16;
       const range = lodRanges(item.near, item.far, item.r, quality);
-      const visible = !behind && distance < range.distant;
+      const inFrustum = distance < item.r + 16 || isSphereVisible(item.x, 4, item.z, item.r + 14);
+      const visible = inFrustum && distance < range.distant;
       const full = visible && distance < range.detail + (item.full ? 6 : 0);
       item.full = full;
       const representation = lodRepresentation(visible, full, item.ready, item.hasProxy);

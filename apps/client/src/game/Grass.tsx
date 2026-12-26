@@ -4,6 +4,7 @@ import { BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Float32BufferAttri
 import { WIND_GLSL, foliageWindTime } from "./wind";
 import { grassTuftGeometry } from "./grass-geometry";
 import { DISTANT_GRASS_SETTINGS, GRASS_CELL, GRASS_SETTINGS, grassCellSamples, grassPatchSlots, grassRandom } from "./grass-layout";
+import { quantizeGeometry } from "./perf-utils";
 
 // Lush, graceful 2-triangle-per-blade curved grass tuft:
 // delivers 3x-4x fewer GPU triangles than 6-tri folded blades while looking even fuller & smoother!
@@ -35,7 +36,7 @@ function fastGrassTuftGeometry(blades: number) {
   geometry.setIndex(index);
   geometry.computeBoundingSphere();
   geometry.boundingSphere!.radius += 0.12;
-  return geometry;
+  return quantizeGeometry(geometry);
 }
 
 type SlotState = { slot: number; key: string; target: { gx: number; gz: number; key: string } | null };

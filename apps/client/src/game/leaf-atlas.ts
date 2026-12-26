@@ -1,5 +1,5 @@
 import { DataTexture, LinearFilter, LinearMipmapLinearFilter, SRGBColorSpace } from "three";
-import { LEAF_CELL, PINE_PICTURE, pineBranches } from "./tree-geometry";
+import { LEAF_CELL, PINE_PICTURE, pineGeometry } from "./tree-geometry";
 
 const hash = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
 const CELL = 256, W = CELL * 4, H = CELL * 2;
@@ -66,7 +66,7 @@ function pineSpray(g: G) {
     const [x, y, a, len] = twig, n = Math.round(len / 1.25);
     g.strokeStyle = "rgb(74,58,42)"; g.lineWidth = t ? 1.6 : 3.4; g.beginPath(); g.moveTo(x, y); g.lineTo(...along(twig, 1)); g.stroke();
     for (let i = 0; i < n; i++) {
-      const k = i / n, [px, py] = along(twig, k), s = t * 211 + i, b = a + (i % 2 ? 1 : -1) * (0.5 + hash(s) * 0.45), l = (6 + hash(s + 4) * 4.5) * (1 - k * 0.35), v = hash(s + 7);
+      const k = i / n, [px, py] = along(twig, k), s = t * 211 + i, b = a + (i % 2 ? 1 : -1) * (0.5 + hash(s) * 0.45), l = (6 + hash(s + 4) * 4.5) * (1 - k * 0.7), v = hash(s + 7);
       // old needles near the wood are dark, this year's at the tips are light
       g.strokeStyle = `rgb(${34 + v * 30 + k * 48},${48 + v * 34 + k * 48},${42 + v * 24 + k * 30})`; g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(px, py); g.lineTo(px + Math.cos(b) * l, py + Math.sin(b) * l); g.stroke();
@@ -88,34 +88,42 @@ function snowClumps(g: G) {
     }
   });
 }
-/** the whole pine from the side, put together from the boughs of the near one; this is what stands in the distance */
-function farPine(g: G, snow: boolean, left: number) {
-  const [high, wide] = PINE_PICTURE, w = CELL * 0.42, sx = w / wide, sy = CELL / high, middle = left + w / 2;
-  g.save(); g.beginPath(); g.rect(left, 0, w, CELL); g.clip();
-  g.fillStyle = "rgb(58,48,40)"; g.beginPath(); g.moveTo(middle - 0.26 * sx, CELL); g.lineTo(middle + 0.26 * sx, CELL); g.lineTo(middle, CELL - 8.3 * sy); g.fill();
-  const boughs = pineBranches(false).map((b) => ({ ...b, across: Math.cos(b.turn), front: Math.sin(b.turn) }));
-  const draw = (b: (typeof boughs)[number], cell: number, thin = 1, up = 0) => {
-    const reach = b.length * (0.35 + 0.65 * Math.abs(b.across)), half = (0.2 * b.length + 0.17) * 1.35 * thin;
-    g.save(); g.translate(middle, CELL - (b.y + up) * sy); g.scale(sx, sy);
-    g.rotate(Math.atan2(b.across, b.rise + (b.front > 0 ? -0.35 * b.front : 0)));
-    g.drawImage(g.canvas, (cell % 4) * CELL, Math.floor(cell / 4) * CELL, CELL, CELL, -half, -reach, half * 2, reach); g.restore();
-  };
-  // the boughs behind the trunk first, in shade; then the front from the bottom up
-  for (const b of boughs) if (b.front < 0) draw(b, LEAF_CELL.pine);
-  g.globalCompositeOperation = "source-atop"; g.fillStyle = "rgba(14,22,16,0.5)"; g.fillRect(left, 0, w, CELL); g.globalCompositeOperation = "source-over";
-  for (const b of boughs) if (b.front >= 0) {
-    // each bough throws a shadow on the ones under it
-    g.globalAlpha = 0.7; g.globalCompositeOperation = "source-atop"; g.fillStyle = "rgb(12,20,16)";
-    g.beginPath(); g.ellipse(middle + b.across * b.length * 0.5 * sx, CELL - (b.y - 0.28) * sy, (0.25 + b.length * 0.3) * sx, 0.2 * sy, 0, 0, 7); g.fill();
-    g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
-    draw(b, LEAF_CELL.pine); if (snow && hash(b.s) < 0.72) draw(b, LEAF_CELL.snow, 0.34, 0.1);
+/** The near pine seen from the side, written into the finished picture: this is what stands in the distance.
+ *  Drawn twice as large with a depth buffer, then halved, so its outline stays soft. */
+function farPine(data: Uint8Array, snow: boolean, left: number) {
+  const [high, wide] = PINE_PICTURE, w = Math.floor(CELL * 0.42), ww = w * 2, hh = CELL * 2, depth = new Float32Array(ww * hh).fill(-99), color = new Float32Array(ww * hh * 3), { trunk, crown } = pineGeometry(snow);
+  for (const g of [trunk, crown]) {
+    const p = g.getAttribute("position"), uv = g.getAttribute("uv"), c = g.getAttribute("color"), index = g.index!.array;
+    const X = (k: number) => (p.getX(k) / wide + 0.5) * ww, Y = (k: number) => (p.getY(k) / high) * hh;
+    for (let t = 0; t < index.length; t += 3) {
+      const [i, j, k] = [index[t]!, index[t + 1]!, index[t + 2]!], xi = X(i), yi = Y(i), xj = X(j) - xi, yj = Y(j) - yi, xk = X(k) - xi, yk = Y(k) - yi, area = xj * yk - xk * yj;
+      if (Math.abs(area) < 0.01) continue;
+      const mix = (get: (n: number) => number, b: number, d: number) => get(i) * (1 - b - d) + get(j) * b + get(k) * d;
+      for (let y = Math.max(0, Math.ceil(yi + Math.min(0, yj, yk))); y <= Math.min(hh - 1, yi + Math.max(0, yj, yk)); y++) for (let x = Math.max(0, Math.ceil(xi + Math.min(0, xj, xk))); x <= Math.min(ww - 1, xi + Math.max(0, xj, xk)); x++) {
+        const b = ((x - xi) * yk - xk * (y - yi)) / area, d = (xj * (y - yi) - (x - xi) * yj) / area, o = y * ww + x;
+        if (b < 0 || d < 0 || b + d > 1) continue;
+        const z = mix((n) => p.getZ(n), b, d);
+        if (z <= depth[o]!) continue;
+        const from = g === trunk ? -1 : (Math.floor(mix((n) => uv.getY(n), b, d) * H) * W + Math.floor(mix((n) => uv.getX(n), b, d) * W)) * 4;
+        if (from >= 0 && data[from + 3]! < 110) continue;
+        // boughs at the back stand in the shade of those in front; the square root turns light into picture values
+        const lit = Math.sqrt(mix((n) => c.getX(n), b, d) * (0.72 + 0.28 * Math.max(-1, Math.min(1, z))));
+        depth[o] = z;
+        for (let n = 0; n < 3; n++) color[o * 3 + n] = (from < 0 ? 58 - n * 9 : data[from + n]!) * lit;
+      }
+    }
   }
-  g.drawImage(g.canvas, 0, CELL, CELL, CELL, middle - 0.22 * sx, 0, 0.44 * sx, 1.4 * sy);
-  g.restore();
+  for (let y = 0; y < CELL; y++) for (let x = 0; x < w; x++) {
+    const to = (y * W + 3 * CELL + left + x) * 4, sum = [0, 0, 0];
+    let n = 0;
+    for (const o of [0, 1, ww, ww + 1]) { const q = y * 2 * ww + x * 2 + o; if (depth[q]! > -99) { n++; for (let c = 0; c < 3; c++) sum[c]! += color[q * 3 + c]!; } }
+    if (n) for (let c = 0; c < 3; c++) data[to + c] = Math.min(255, sum[c]! / n);
+    data[to + 3] = n * 63.75;
+  }
 }
 function barkCell(g: G) {
   g.save(); g.beginPath(); g.rect(CELL * 0.87, 0, CELL, CELL); g.clip(); g.fillStyle = "rgb(168,162,154)"; g.fillRect(0, 0, CELL, CELL);
-  for (let i = 0; i < 420; i++) { const v = 90 + hash(i) * 130, x = 220 + hash(i + 7) * 36, y = hash(i + 13) * 256; g.strokeStyle = `rgba(${v},${v * 0.97},${v * 0.92},0.6)`; g.lineWidth = 1 + hash(i + 3) * 4; g.beginPath(); g.moveTo(x, y); g.lineTo(x + (hash(i + 5) - 0.5) * 12, y + 20 + hash(i + 9) * 60); g.stroke(); }
+  for (let i = 0; i < 420; i++) { const v = 40 + hash(i) * 190, x = 220 + hash(i + 7) * 36, y = hash(i + 13) * 256; g.strokeStyle = `rgba(${v},${v * 0.97},${v * 0.92},0.6)`; g.lineWidth = 1 + hash(i + 3) * 4; g.beginPath(); g.moveTo(x, y); g.lineTo(x + (hash(i + 5) - 0.5) * 12, y + 20 + hash(i + 9) * 60); g.stroke(); }
   g.restore();
 }
 let atlas: DataTexture | undefined;
@@ -127,7 +135,7 @@ export function leafAtlas() {
   const cell = (at: number, paint: () => void) => { g.save(); g.translate((at % 4) * CELL, Math.floor(at / 4) * CELL); g.beginPath(); g.rect(0, 0, CELL, CELL); g.clip(); paint(); g.restore(); };
   cell(LEAF_CELL.oak, () => broadSpray(g, 3, true)); cell(LEAF_CELL.oak2, () => broadSpray(g, 71, true));
   cell(LEAF_CELL.lime, () => broadSpray(g, 140, false)); cell(LEAF_CELL.lime2, () => broadSpray(g, 209, false));
-  cell(LEAF_CELL.dense, () => denseSpray(g)); cell(LEAF_CELL.pine, () => pineSpray(g)); cell(LEAF_CELL.snow, () => snowClumps(g)); cell(LEAF_CELL.bark, () => { barkCell(g); farPine(g, false, 0); farPine(g, true, CELL * 0.43); });
+  cell(LEAF_CELL.dense, () => denseSpray(g)); cell(LEAF_CELL.pine, () => pineSpray(g)); cell(LEAF_CELL.snow, () => snowClumps(g)); cell(LEAF_CELL.bark, () => barkCell(g));
   const from = g.getImageData(0, 0, W, H).data, data = new Uint8Array(from.length);
   // empty pixels take the colour of their cell, or the smaller copies of the picture get black rims
   const empty = [[142, 146, 122], [142, 146, 122], [142, 146, 122], [142, 146, 122], [60, 76, 44], [192, 206, 230], [142, 146, 122], [168, 162, 154]];
@@ -136,6 +144,7 @@ export function leafAtlas() {
     for (let c = 0; c < 3; c++) data[o + c] = a > 8 ? from[i + c] : fill[c];
     data[o + 3] = a;
   }
+  farPine(data, false, 0); farPine(data, true, Math.floor(CELL * 0.43));
   atlas = new DataTexture(data, W, H);
   atlas.colorSpace = SRGBColorSpace; atlas.magFilter = LinearFilter; atlas.minFilter = LinearMipmapLinearFilter; atlas.generateMipmaps = true; atlas.anisotropy = 4; atlas.needsUpdate = true;
   return atlas;

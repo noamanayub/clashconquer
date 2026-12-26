@@ -1,4 +1,6 @@
-import { BufferGeometry, Color, Float32BufferAttribute, InstancedMesh, Matrix4, Vector3, type Material } from "three";
+import { BufferGeometry, Color, Float32BufferAttribute, InstancedMesh, Matrix4, Vector3, type Camera, type Material } from "three";
+import { treeImpostorGeometry, treeImpostorMaterial } from "./impostors";
+import { isSphereVisible, quantizeGeometry, syncFrustum } from "./perf-utils";
 
 // Trees grow from a skeleton: trunk, limbs that fork off it, and one uneven mass of leaf sprays at the end of each limb.
 // The far tree keeps the same masses, so its outline matches, and carries its trunk in the leaf atlas: one draw call.
@@ -23,7 +25,7 @@ class Mesh {
     g.setAttribute("color", new Float32BufferAttribute(this.c, 3));
     g.setIndex(this.i);
     g.computeBoundingSphere();
-    return g;
+    return quantizeGeometry(g);
   }
 }
 const atlas = (cell: number, u: number, v: number): [number, number] => [(cell % 4 + 0.012 + u * 0.976) / 4, (1 - Math.floor(cell / 4) + 0.012 + v * 0.976) / 2];
@@ -64,9 +66,9 @@ interface Shape {
 const SILVER = { farBark: [0.24, 0.3, 0.42], tint: "#648573" };
 const SHAPES: readonly Shape[] = [
   // an old oak: wide, forked low, with holes between its masses
-  { fork: 2.35, top: 6.6, bend: 0.24, core: [0, 5.9, 0, 1.25], cells: [LEAF_CELL.oak, LEAF_CELL.oak2], masses: [[0.3, 7.05, 0.2, 1.5], [-1.9, 5.9, 0.6, 1.4], [2.05, 6.15, -0.6, 1.45], [0.4, 5.4, -2.2, 1.3], [-0.3, 5.15, 2.15, 1.35], [-2.9, 4.5, -1, 1.05], [2.9, 4.55, 1.05, 1.1], [1.3, 7.3, 1.4, 1], [-1.2, 7.45, -1.05, 1.1], [1.5, 4, 2.4, 0.85], [-1.4, 3.95, -2.4, 0.85]] },
+  { fork: 2.35, top: 6.6, bend: 0.24, core: [0, 5.9, 0, 1.25], cells: [LEAF_CELL.oak, LEAF_CELL.oak2], masses: [[0.3, 7.05, 0.2, 1.5], [-1.9, 5.9, 0.6, 1.4], [2.05, 6.15, -0.6, 1.45], [0.4, 5.4, -2.2, 1.3], [-0.3, 5.15, 2.15, 1.35], [-3.05, 4.2, -1.1, 1.1], [3.1, 4.4, 1.2, 1.15], [1.3, 7.3, 1.4, 1], [-1.2, 7.45, -1.05, 1.1], [1.8, 3.55, 2.7, 1], [-1.6, 3.5, -2.75, 1]] },
   // a taller, narrower lime
-  { fork: 2.9, top: 8, bend: 0.14, cells: [LEAF_CELL.lime, LEAF_CELL.lime2], masses: [[0.1, 8.45, 0, 1.05], [-0.9, 7.4, 0.5, 1.2], [1.05, 7, -0.4, 1.25], [0, 6.2, -1.45, 1.25], [-0.2, 5.85, 1.5, 1.3], [-1.75, 5.4, -0.5, 1.2], [1.85, 5.1, 0.6, 1.2], [0.8, 4.35, -1.75, 0.95], [-0.9, 4.15, 1.75, 1], [-1.9, 3.75, -1.1, 0.7]] },
+  { fork: 2.9, top: 8, bend: 0.14, cells: [LEAF_CELL.lime, LEAF_CELL.lime2], masses: [[0.1, 8.45, 0, 1.05], [-0.9, 7.4, 0.5, 1.2], [1.05, 7, -0.4, 1.25], [0, 6.2, -1.45, 1.25], [-0.2, 5.85, 1.5, 1.3], [-1.75, 5.4, -0.5, 1.2], [1.85, 5.1, 0.6, 1.2], [1.1, 3.95, -2, 1.05], [-1.2, 3.75, 2, 1.05], [-2.2, 3.4, -1.3, 0.85]] },
   // an ancient silver tree: a tall bare bole under a wide, tiered crown
   { fork: 5, top: 11.8, bend: 0.34, girth: 0.62, leaf: 1.3, core: [0.2, 10.6, 0, 1.7], ...SILVER, cells: [LEAF_CELL.lime, LEAF_CELL.lime2], masses: [[0.3, 13, 0.2, 1.75], [-2.2, 11.6, 0.9, 1.75], [2.3, 11.9, -0.7, 1.7], [0.5, 11, -2.5, 1.65], [-0.4, 10.6, 2.6, 1.7], [-3.7, 9.6, -1.2, 1.45], [3.8, 9.8, 1.2, 1.5], [1.8, 8.6, 3.3, 1.2], [-1.9, 8.4, -3.2, 1.25], [3.1, 7.6, -2.6, 1], [-3.6, 7.3, 2, 1.05]] },
   // a younger one, slim and leaning
@@ -92,9 +94,9 @@ export function treeGeometry(variant = 0): TreeGeometry {
   const heights = shape.top < 2 ? [-0.1, 0.1, 0.4, shape.top] : [-0.12, 0.08, 0.3, 0.65, 1.2, ...[2, 2.9, 3.9, 5].map((h) => h * Math.max(1, shape.top / 8)), shape.top];
   limb(wood, heights.map(stem), heights.map(girth), 14, bark, -1, roots);
   // the leaf tint multiplies the far bark as well, so it is divided out here
-  const tint = new Color(shape.tint ?? "#5f7234"), [barkR, barkG, barkB] = shape.farBark ?? [0.075, 0.074, 0.072], farBark = [barkR / tint.r, barkG / tint.g, barkB / tint.b];
+  const tint = new Color(shape.tint ?? "#5f7234"), [barkR, barkG, barkB] = shape.farBark ?? [0.072, 0.078, 0.078], farBark = [barkR / tint.r, barkG / tint.g, barkB / tint.b];
   const stretch = shape.top / 6.6;
-  if (shape.top > 2) limb(far, [0, 1.2, 3, 5.4].map((h) => stem(h * stretch)), [0.5, 0.31, 0.24, 0.1].map((w) => w * (shape.girth ?? 0.34) / 0.34), 5, () => farBark, LEAF_CELL.bark);
+  if (shape.top > 2) limb(far, [0, 0.4, 1.3, 3, 5.4].map((h) => stem(h * stretch)), [0.66, 0.43, 0.31, 0.24, 0.1].map((w) => w * (shape.girth ?? 0.34) / 0.34), 5, () => farBark, LEAF_CELL.bark);
 
   const centre = V(0, Math.min(5.4, shape.top * 0.75) * Math.max(1, stretch * 0.9), 0), at = V(), out = V(), dir = V(), side = V(), face = V(), normal = V(), tip = V();
   [...shape.masses, ...(shape.core ? [shape.core] : [])].forEach(([x, y, z, r], k) => {
@@ -110,7 +112,7 @@ export function treeGeometry(variant = 0): TreeGeometry {
       limb(wood, [start, start.clone().lerp(end, 0.5).add(V(0, 0.14 * small, 0)), end], [thick * 0.42, thick * 0.26, 0.012], 3, bark);
     }
     for (const near of inner ? [false] : [true, false]) {
-      const target = near ? crown : far, count = Math.round(r * r * (near ? 35 : 4.3) / leaf ** 2);
+      const target = near ? crown : far, count = Math.round(r * r * (near ? 33 : 4) / leaf ** 2);
       for (let i = 0; i < count; i++) {
         const s = seed * 3 + i * 17 + (near ? 0 : 7), th = rnd(s + 1) * 6.283;
         // even spread over the ball; few sprays hang below it
@@ -118,7 +120,7 @@ export function treeGeometry(variant = 0): TreeGeometry {
         if (cy < -0.45) cy = -0.45 + rnd(s + 2) * 0.9;
         const sr = Math.sqrt(1 - cy * cy), size = leaf * (near ? 0.92 + rnd(s + 3) * 0.5 : 1.65 + rnd(s + 3) * 0.6);
         out.set(sr * Math.cos(th), cy, sr * Math.sin(th));
-        at.copy(out).multiplyScalar(r * (near ? 0.45 + 0.52 * Math.sqrt(rnd(s + 4)) : 0.72)); at.y *= 0.8; at.add(c);
+        at.copy(out).multiplyScalar(r * (near ? 0.45 + 0.52 * Math.sqrt(rnd(s + 4)) : 0.5 + 0.42 * rnd(s + 4))); at.y *= 0.8; at.add(c);
         dir.set(rnd(s + 5) - 0.5, rnd(s + 6) - 0.62, rnd(s + 7) - 0.5).multiplyScalar(near ? 1.7 : 2.4).add(out).normalize();
         face.set(rnd(s + 8) - 0.5, rnd(s + 9) - 0.5, rnd(s + 10) - 0.5).multiplyScalar(0.9).add(out);
         side.crossVectors(dir, face).normalize();
@@ -140,13 +142,13 @@ const pines = new Map<string, TreeGeometry>();
 /** height of a pine picture in the leaf atlas in metres, and its width */
 export const PINE_PICTURE = [8.9, 5.2] as const;
 /** a bough of the pine: where it leaves the trunk, which way it points, how long it is and how steeply it rises */
-export function pineBranches(slim: boolean) {
+function pineBranches(slim: boolean) {
   const count = 92, wide = slim ? 1.55 : 2.05, seed = slim ? 900 : 0;
   return Array.from({ length: count }, (_, i) => {
     const s = seed + i * 13, up = ((i + 0.5) / count) ** 1.12;
     // the lowest boughs are old and half broken, and no two neighbours are equally long
-    const length = (wide * (1 - up) ** 0.82 + 0.26) * (0.7 + rnd(s + 2) * 0.52) * (up < 0.05 ? 0.72 : 1);
-    return { s, up, y: 0.95 + 7.2 * up + (rnd(s) - 0.5) * 0.14, turn: i * 2.39996 + (rnd(s + 1) - 0.5) * 0.7, length, rise: -0.36 + 0.95 * up ** 1.3 + (rnd(s + 3) - 0.5) * 0.16 };
+    const length = (wide * (1 - up) ** 0.82 + 0.26) * (0.78 + rnd(s + 2) * 0.34) * (up < 0.05 ? 0.72 : 1);
+    return { s, up, y: 1.1 + 7.05 * up + (rnd(s) - 0.5) * 0.14, turn: i * 2.39996 + (rnd(s + 1) - 0.5) * 0.7, length, rise: -0.36 + 0.95 * up ** 1.3 + (rnd(s + 3) - 0.5) * 0.08 };
   });
 }
 /** a spruce about 8.6 m high: boughs wind up the trunk, each a folded spray with side sprays. The far tree is a picture of it on three crossed cards. */
@@ -178,13 +180,13 @@ export function pineGeometry(snow: boolean, slim = false): TreeGeometry {
     normal.set(c * 0.72 + (rnd(s + 5) - 0.5) * 0.3, 0.72, z * 0.72 + (rnd(s + 6) - 0.5) * 0.3).normalize();
     aim(0, rise, (rnd(s + 7) - 0.5) * 0.7); main.copy(dir);
     base.set(0.05 * c, y, 0.05 * z);
-    frond(LEAF_CELL.pine, base, length, half, 0.5, 0.2, 2, shade);
+    frond(LEAF_CELL.pine, base, length, half, 0.8, 0.12, 2, shade);
     // snow lies along the back of some boughs only
-    if (snow && rnd(s + 8) < 0.72) { base.y += 0.05; frond(LEAF_CELL.snow, base, length * 0.97, half * 0.92, 0.42, 0.2, 2, 0.85 + 0.2 * rnd(s + 9)); }
+    if (snow && rnd(s + 8) < 0.72) { base.y += 0.05; frond(LEAF_CELL.snow, base, length * 0.97, half * 0.92, 0.72, 0.12, 2, 0.85 + 0.2 * rnd(s + 9)); }
     if (length > 0.75) for (const e of [-1, 1]) {
       base.set(0.05 * c, y, 0.05 * z).addScaledVector(main, length * (0.3 + rnd(s + e + 11) * 0.25));
       aim(e * (0.6 + rnd(s + e + 14) * 0.35), rise - 0.12, e * 0.55);
-      frond(LEAF_CELL.pine, base, length * (0.46 + rnd(s + e + 17) * 0.16), half * 0.72, 0.4, 0.1, 1, shade * 0.92);
+      frond(LEAF_CELL.pine, base, length * (0.46 + rnd(s + e + 17) * 0.16), half * 0.72, 0.75, 0.1, 1, shade * 0.92);
     }
   }
   // the leading shoot closes the top
@@ -192,11 +194,11 @@ export function pineGeometry(snow: boolean, slim = false): TreeGeometry {
     const a = i * 1.047; dir.copy(UP); side.set(Math.cos(a), 0, Math.sin(a)); over.set(-side.z, 0, side.x); normal.set(side.z * 0.3, 0.95, -side.x * 0.3);
     frond(LEAF_CELL.pine, base.set(0, H - 1.05, 0), 1.3, 0.3, 0, 0, 1, 0.9);
   }
-  const [high, wide] = PINE_PICTURE, u0 = snow ? 0.43 : 0;
+  const [high, wide] = PINE_PICTURE, span = wide * (slim ? 0.8 : 1), u0 = snow ? 0.43 : 0;
   for (let i = 0; i < 3; i++) {
     const a = 0.4 + i * 1.047, x = Math.cos(a), z = Math.sin(a), q = far.p.length / 3;
     // cut to the outline, so little of the card is empty
-    for (const [y, w] of [[0, 0.5], [0.3, 0.5], [1, 0.1]] as const) for (const e of [-1, 1]) far.vertex(p.set(x * e * w * wide, y * high, z * e * w * wide), normal.set(x * e * 0.5 - z * 0.25, 0.75, z * e * 0.5 + x * 0.25).normalize(), ...atlas(LEAF_CELL.bark, u0 + 0.21 + e * w * 0.42, y), snow ? [0.8, 0.8, 0.8] : [0.62, 0.62, 0.62]);
+    for (const [y, w] of [[0, 0.5], [0.3, 0.5], [1, 0.1]] as const) for (const e of [-1, 1]) far.vertex(p.set(x * e * w * span, y * high, z * e * w * span), normal.set(x * e * 0.5 - z * 0.25, 0.75, z * e * 0.5 + x * 0.25).normalize(), ...atlas(LEAF_CELL.bark, u0 + 0.21 + e * w * 0.42, y), snow ? [0.92, 0.92, 0.92] : [0.68, 0.72, 0.7]);
     for (const k of [q, q + 2]) far.i.push(k, k + 1, k + 3, k, k + 3, k + 2);
   }
   const tree = { trunk: wood.build(), crown: crown.build(), far: far.build() };
@@ -250,29 +252,63 @@ export interface Planted { x: number; z: number; matrix: Matrix4; color: Color }
 /** Trees sharing one shape. Those near the camera are drawn whole, the rest as one cheap mesh. */
 export class Grove {
   readonly meshes: InstancedMesh[];
+  readonly impostor: InstancedMesh;
   private seen = V(Infinity);
+  private seenFwd = V(0, 0, -1);
   private range = -1;
   private readonly trees: Planted[];
   constructor(trees: Planted[], geometry: TreeGeometry, bark: Material, leaves: Material, depth: Material) {
     this.trees = trees;
     this.meshes = [new InstancedMesh(geometry.trunk, bark, trees.length), new InstancedMesh(geometry.crown, leaves, trees.length), new InstancedMesh(geometry.far, leaves, trees.length)];
     this.meshes[1].customDepthMaterial = depth;
+    this.impostor = new InstancedMesh(treeImpostorGeometry(), treeImpostorMaterial(), trees.length);
+    this.impostor.visible = false;
+    this.impostor.count = 0;
+    this.impostor.frustumCulled = false;
     // created now, so the colour attribute is part of the shader from the first compile
     for (const mesh of this.meshes.slice(1)) mesh.setColorAt(0, trees[0].color);
+    this.impostor.setColorAt(0, trees[0].color);
   }
-  /** cheap to call every frame: sorts again only after the camera has moved 3 m */
-  update(camera: Vector3, range: number) {
-    if (range === this.range && Math.hypot(camera.x - this.seen.x, camera.z - this.seen.z) < 3) return;
-    const [trunk, crown, far] = this.meshes;
-    // nothing changed side while the whole grove stays out of range
-    this.seen.copy(camera); this.range = range;
-    let n = 0, f = 0;
-    for (const t of this.trees) {
-      if (Math.hypot(t.x - camera.x, t.z - camera.z) < range) { trunk.setMatrixAt(n, t.matrix); crown.setMatrixAt(n, t.matrix); crown.setColorAt(n++, t.color); }
-      else { far.setMatrixAt(f, t.matrix); far.setColorAt(f++, t.color); }
+  get allMeshes(): InstancedMesh[] {
+    return [...this.meshes, this.impostor];
+  }
+  /** cheap to call every frame: sorts again after camera moves 3 m or turns significantly */
+  update(cameraOrPos: Camera | Vector3, range: number) {
+    const isCam = "isCamera" in cameraOrPos && Boolean(cameraOrPos.isCamera);
+    const camPos = isCam ? (cameraOrPos as Camera).position : (cameraOrPos as Vector3);
+    let turned = false;
+    if (isCam) {
+      const cam = cameraOrPos as Camera;
+      cam.getWorldDirection(_groveFwd);
+      if (_groveFwd.dot(this.seenFwd) < 0.968) turned = true;
     }
-    if (!n && !trunk.visible && far.count === f && far.visible) return;
-    trunk.count = crown.count = n; far.count = f;
+    if (!turned && range === this.range && Math.hypot(camPos.x - this.seen.x, camPos.z - this.seen.z) < 3) return;
+    const [trunk, crown, far] = this.meshes;
+    this.seen.copy(camPos);
+    if (isCam) this.seenFwd.copy(_groveFwd);
+    this.range = range;
+    if (isCam) syncFrustum(cameraOrPos as Camera);
+    const impostorRange = Math.max(range * 3.4, 130);
+    let n = 0, f = 0, imp = 0;
+    for (const t of this.trees) {
+      if (isCam && !isSphereVisible(t.x, 4.5, t.z, 8.5)) continue;
+      const dist = Math.hypot(t.x - camPos.x, t.z - camPos.z);
+      if (dist < range) {
+        trunk.setMatrixAt(n, t.matrix);
+        crown.setMatrixAt(n, t.matrix);
+        crown.setColorAt(n++, t.color);
+      } else if (!isCam || dist < impostorRange) {
+        far.setMatrixAt(f, t.matrix);
+        far.setColorAt(f++, t.color);
+      } else {
+        this.impostor.setMatrixAt(imp, t.matrix);
+        this.impostor.setColorAt(imp++, t.color);
+      }
+    }
+    if (!n && !trunk.visible && far.count === f && far.visible && this.impostor.count === imp && !imp) return;
+    trunk.count = crown.count = n;
+    far.count = f;
+    this.impostor.count = imp;
     for (const mesh of this.meshes) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
@@ -280,9 +316,18 @@ export class Grove {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
     }
+    this.impostor.visible = imp > 0;
+    if (this.impostor.visible) {
+      this.impostor.instanceMatrix.needsUpdate = true;
+      if (this.impostor.instanceColor) this.impostor.instanceColor.needsUpdate = true;
+    }
   }
   castShadow(on: boolean) { this.meshes[0].castShadow = this.meshes[1].castShadow = this.meshes[0].receiveShadow = on; }
-  dispose() { for (const mesh of this.meshes) mesh.dispose(); }
+  dispose() {
+    for (const mesh of this.meshes) mesh.dispose();
+    this.impostor.dispose();
+  }
 }
+const _groveFwd = V(0, 0, -1);
 /** how far from the camera a tree is drawn whole */
 export const TREE_RANGE = { low: 15, medium: 30, high: 46 } as const;

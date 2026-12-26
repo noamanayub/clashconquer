@@ -51,20 +51,22 @@ export default memo(function Vfx({ connection, reduced = false }: { connection?:
     fireClock: 0,
     beat: 0,
     camRight: { x: 1, z: 0 },
+    listener: { x: 0, z: 0 },
   });
   useFrame(({ camera }, dt) => {
     material.uniforms.uTime.value = clock() % 4096;
     material.uniforms.uLight.value = 0.12 + 0.75 * worldDaylightFactor.value;
     const civic = connection?.latest?.civic;
     if (civic) {
-      const { health, attacks, releases, activeElements, prevEffects, nextEffects, launchedShots, camRight } = seen.current;
+      const { health, attacks, releases, activeElements, prevEffects, nextEffects, launchedShots, camRight, listener } = seen.current;
       const now = npcRenderTime(connection!), eye = camera.position;
       camRight.x = camera.matrixWorld.elements[0];
       camRight.z = camera.matrixWorld.elements[2];
       const crLen = Math.hypot(camRight.x, camRight.z) || 1;
       camRight.x /= crLen;
       camRight.z /= crLen;
-      const listener = { x: eye.x, z: eye.z };
+      listener.x = eye.x;
+      listener.z = eye.z;
 
       // Ambient fire crackling near campfires and hearth pits
       seen.current.fireClock += dt;

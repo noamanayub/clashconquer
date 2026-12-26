@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState, useRef, type RefObject } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Physics } from "@react-three/rapier";
+import { DodecahedronGeometry, MeshStandardMaterial, OctahedronGeometry } from "three";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -115,6 +116,13 @@ function SceneFrameBudget({ quality, onSlow }: { quality: SceneQuality; onSlow: 
 }
 const EMPTY_NPCS: NonNullable<ConnectionView["civic"]>["npcs"] = [];
 
+// Shared ground drop geometries and materials (zero GPU allocations per drop)
+const DROP_BODY_GEO = new DodecahedronGeometry(0.24, 0);
+const DROP_GEM_GEO = new OctahedronGeometry(0.1, 0);
+const DROP_MAT_EXPIRING = new MeshStandardMaterial({ color: "#ff8c42", emissive: "#d95d16", emissiveIntensity: 1.4 });
+const DROP_MAT_LOOT = new MeshStandardMaterial({ color: "#5eead4", emissive: "#14b8a6", emissiveIntensity: 1.4 });
+const DROP_MAT_GEM = new MeshStandardMaterial({ color: "#fde68a", emissive: "#f59e0b", emissiveIntensity: 1.8 });
+
 // Memoized 3D Canvas subtree so frequent HUD updates (player position, stamina, pending inputs) never reconcile 3D components.
 const WorldCanvas = memo(function WorldCanvas({
   quality,
@@ -160,7 +168,7 @@ const WorldCanvas = memo(function WorldCanvas({
   const reducedMotion = prefs.reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   return (
     <Canvas
-      shadows="percentage"
+      shadows
       dpr={
         quality === "low"
           ? 0.85
@@ -210,18 +218,12 @@ const WorldCanvas = memo(function WorldCanvas({
           />
           {groundDrops.map((drop) => (
             <group key={drop.id} position={[drop.x, Math.max(0.25, drop.y - 0.8), drop.z]}>
-              <mesh castShadow>
-                <dodecahedronGeometry args={[0.24, 0]} />
-                <meshStandardMaterial
-                  color={drop.expiresAt ? "#ff8c42" : "#5eead4"}
-                  emissive={drop.expiresAt ? "#d95d16" : "#14b8a6"}
-                  emissiveIntensity={1.4}
-                />
-              </mesh>
-              <mesh position={[0, 0.55, 0]}>
-                <octahedronGeometry args={[0.1, 0]} />
-                <meshStandardMaterial color="#fde68a" emissive="#f59e0b" emissiveIntensity={1.8} />
-              </mesh>
+              <mesh
+                geometry={DROP_BODY_GEO}
+                material={drop.expiresAt ? DROP_MAT_EXPIRING : DROP_MAT_LOOT}
+                castShadow
+              />
+              <mesh position={[0, 0.55, 0]} geometry={DROP_GEM_GEO} material={DROP_MAT_GEM} />
             </group>
           ))}
           <SceneReady quality={quality} onReady={onReady} />

@@ -1,7 +1,9 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { CapsuleGeometry, CylinderGeometry, Group, type Mesh, MeshStandardMaterial, SphereGeometry, Vector3 } from "three";
+import { type Fog, Group, type Mesh, MeshStandardMaterial, SphereGeometry, Vector3 } from "three";
 import { BLACKGLASS_BED_BY_ID, EMPTY_PUBLIC_EQUIPMENT, SKIN_COLORS, type NpcState } from "@clash/shared";
+import { NpcImpostorBatch, type NpcImpostorEntry } from "./impostors";
+import { isSphereVisible, syncFrustum } from "./perf-utils";
 import type { RealmConnection } from "../network/connection";
 import { NpcAttackEffects, npcRenderTime } from "./NpcCombat";
 import { emitVfx } from "./Vfx";
@@ -36,15 +38,16 @@ const BALLS = ["#b8433a", "#3f7a9c", "#d0a23c"].map((color) => new MeshStandardM
 const PLATE = { half: 124, left: 340, right: 240, below: 405 };
 const reducedDetail = { low: 22, medium: 34, high: 48 };
 
-// Shared proxy geometries & cached materials for distant NPC silhouettes (zero per-NPC GPU allocations)
-const PROXY_LEGS = new CylinderGeometry(0.16, 0.14, 0.56, 7);
-const PROXY_TORSO = new CapsuleGeometry(0.21, 0.34, 4, 8);
-const PROXY_HEAD = new SphereGeometry(0.155, 8, 6);
-const proxyColorMats = new Map<string, MeshStandardMaterial>();
-function getProxyMat(color: string) {
-  let m = proxyColorMats.get(color);
-  if (!m) proxyColorMats.set(color, (m = new MeshStandardMaterial({ color, roughness: 0.85 })));
-  return m;
+// Shared billboard impostor registry: all distant human NPCs render in 1 instanced draw call.
+const impostorRegistry = new Map<string, NpcImpostorEntry>();
+function NpcImpostors() {
+  const batch = useMemo(() => new NpcImpostorBatch(), []);
+  useEffect(() => () => batch.dispose(), [batch]);
+  useFrame(({ scene }) => {
+    const fog = scene.fog as Fog | null;
+    batch.flush(impostorRegistry.values(), fog?.color, fog?.near, fog?.far);
+  });
+  return <primitive object={batch.mesh} />;
 }
 // Global mount throttle: max 1 NPC upgrades to a full <Avatar> per 80ms so entering the village never spikes!
 let lastNpcDetailUpgradeMs = 0;
@@ -89,18 +92,31 @@ const Resident = memo(function Resident({
   const [monsterHit, setMonsterHit] = useState(false);
   const detailRange = isBoss ? 115 : reducedDetail[quality];
   const [detailed, setDetailed] = useState(isBoss);
-  const torsoMat = useMemo(
-    () => getProxyMat(profile.roleGear.outfit?.jerkin ?? npc.color),
-    [profile.roleGear.outfit?.jerkin, npc.color],
-  );
-  const pantsMat = useMemo(
-    () => getProxyMat(profile.roleGear.outfit?.trousers ?? "#3c404a"),
-    [profile.roleGear.outfit?.trousers],
-  );
-  const skinMat = useMemo(
-    () => getProxyMat(profile.roleGear.skinHex ?? SKIN_COLORS[profile.appearance.skin]),
-    [profile.roleGear.skinHex, profile.appearance.skin],
-  );
+  const torsoColor = profile.roleGear.outfit?.jerkin ?? npc.color;
+  const pantsColor = profile.roleGear.outfit?.trousers ?? "#3c404a";
+  const skinColor = profile.roleGear.skinHex ?? SKIN_COLORS[profile.appearance.skin];
+  const impostorEntry = useRef<NpcImpostorEntry>({
+    x: npc.x,
+    y: npc.elevation ?? 0,
+    z: npc.z,
+    skin: skinColor,
+    torso: torsoColor,
+    legs: pantsColor,
+    visible: false,
+  });
+  useEffect(() => {
+    const entry = impostorEntry.current;
+    entry.skin = skinColor;
+    entry.torso = torsoColor;
+    entry.legs = pantsColor;
+  }, [skinColor, torsoColor, pantsColor]);
+  useEffect(() => {
+    if (isMonster) return;
+    impostorRegistry.set(npc.id, impostorEntry.current);
+    return () => {
+      impostorRegistry.delete(npc.id);
+    };
+  }, [npc.id, isMonster]);
 
   useFrame((state, dt) => {
     const current = connection.npcById(npc.id);
@@ -116,6 +132,7 @@ const Resident = memo(function Resident({
         if (label) label.hidden = true;
         return;
       }
+      impostorEntry.current.visible = false;
       const body = fall.current ??= startTopple(), { position, rotation } = root.current;
       if (topple(body, reduced ? 1 : dt) > 2 && !reduced) emitVfx("land", position.x - Math.sin(rotation.y) * 0.8, 0.1, position.z - Math.cos(rotation.y) * 0.8);
       // over backward from wherever they were facing, and out of the fighting pose
@@ -148,11 +165,20 @@ const Resident = memo(function Resident({
     const dx = current.x - camera.position.x, dz = current.z - camera.position.z;
     const distSq = dx * dx + dz * dz;
     const farThreshold = isBoss ? 140 : 65;
+    syncFrustum(camera);
     // Far-away NPCs only need coarse position updates every 4th frame: zero wasted CPU.
     if (!detailed && distSq > farThreshold * farThreshold) {
       if ((++farFrame.current & 3) !== 0) return;
-      root.current.position.set(bed?.x ?? current.x, bed?.y ?? base, bed?.z ?? current.z);
+      const px = bed?.x ?? current.x, py = bed?.y ?? base, pz = bed?.z ?? current.z;
+      root.current.position.set(px, py, pz);
       root.current.rotation.set(pitch, bed ? 0 : current.facing, 0);
+      if (!isMonster) {
+        const entry = impostorEntry.current;
+        entry.x = px;
+        entry.y = py;
+        entry.z = pz;
+        entry.visible = !sleeping && isSphereVisible(px, py + 0.9, pz, 2.2);
+      }
       const label = labels.get(npc.id);
       if (label && !label.hidden) label.hidden = true;
       return;
@@ -191,6 +217,14 @@ const Resident = memo(function Resident({
     const turn = current.facing - root.current.rotation.y;
     root.current.rotation.y = bed ? 0 : root.current.rotation.y +
       Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 10));
+
+    if (!isMonster) {
+      const entry = impostorEntry.current;
+      entry.x = root.current.position.x;
+      entry.y = root.current.position.y;
+      entry.z = root.current.position.z;
+      entry.visible = !detailed && isSphereVisible(entry.x, entry.y + 0.9, entry.z, 2.2);
+    }
 
     if (detailed) {
       // Movement hysteresis: detect if server waypoint has moved
@@ -345,11 +379,7 @@ const Resident = memo(function Resident({
           animation={animation}
           npcPose={pose}
           sleeping={resting}
-        /> : <group position={[0, npc.pose === "sitting" ? 0.54 : 0.72, 0]} dispose={null}>
-          <mesh position={[0, -0.22, 0]} geometry={PROXY_LEGS} material={pantsMat} />
-          <mesh position={[0, 0.18, 0]} geometry={PROXY_TORSO} material={torsoMat} />
-          <mesh position={[0, 0.62, 0]} geometry={PROXY_HEAD} material={skinMat} />
-        </group>}
+        /> : null}
         {detailed && !isMonster && <mesh ref={load} visible={false} geometry={loadGeometry(npc.carrying ?? "wood")} material={coatMaterial()} castShadow dispose={null} />}
         {detailed && npc.job === "fool" && <group ref={juggling} visible={false} dispose={null}>
           {BALLS.map((material) => <mesh key={material.uuid} geometry={BALL} material={material} />)}
@@ -375,7 +405,7 @@ export default memo(function Residents({
 }) {
   // only those seen alive are seen to fall; the rest were already down on arrival
   const fell = useRef(new Map<string, number>());
-  return <><GameAnimals connection={connection} reduced={reduced} />{npcs
+  return <><NpcImpostors /><GameAnimals connection={connection} reduced={reduced} />{npcs
     .filter((n) => {
       if (n.health > 0) { fell.current.set(n.id, 0); return true; }
       const at = fell.current.get(n.id);

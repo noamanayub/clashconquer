@@ -34,6 +34,8 @@ export const CLOUD_GLSL = /* glsl */ `
     float up = vUv.y * vUv.y * 1.5708, around = (vUv.x - 0.5) * 6.28319;
     return vec3(cos(up) * cos(around), sin(up), cos(up) * sin(around));
   }
+  // nine even steps in every 3 x 3 texels: the soft pass of bakeSky averages just those nine, so no pattern is left
+  float grain() { vec2 c = mod(floor(gl_FragCoord.xy), 3.0); return (mod((c.x + 3.0 * c.y) * 5.0, 9.0) + 0.5) / 9.0; }
   vec2 T(vec2 p) { return textureLod(uNoise, p, 0.0).rg; }
   // slices of the flat noise stacked and blended: x soft, y round heads
   vec2 N(vec3 p) {
@@ -83,11 +85,11 @@ export function bakeSky(gl: WebGLRenderer, quality: RenderQuality, fragmentShade
   }
   gl.autoClear = autoClear;
   material.dispose();
-  // one soft pass, five texels wide, takes the grain of the march away
+  // one soft pass over 3 x 3 texels takes the grain of the march away
   const soft = target.clone(), blend = new ShaderMaterial({
     depthTest: false, depthWrite: false, uniforms: { uFrom: { value: target.texture } }, vertexShader: material.vertexShader,
     fragmentShader: `varying vec2 vUv; uniform sampler2D uFrom;
-      void main() { vec2 t = 1.5 / vec2(textureSize(uFrom, 0)); gl_FragColor = vec4(0.0);
+      void main() { vec2 t = 1.0 / vec2(textureSize(uFrom, 0)); gl_FragColor = vec4(0.0);
         for (int i = 0; i < 9; i++) gl_FragColor += texture2D(uFrom, vUv + t * (vec2(i % 3, i / 3) - 1.0)) / 9.0; }`,
   });
   soft.scissorTest = false;
@@ -140,7 +142,7 @@ class Cinematic {
   constructor(readonly quality: RenderQuality) {
     const half = { type: HalfFloatType, depthBuffer: false } as const;
     this.scene = new WebGLRenderTarget(1, 1, {
-      type: HalfFloatType, samples: { low: 0, medium: 2, high: 4 }[quality], depthTexture: new DepthTexture(1, 1, UnsignedIntType),
+      type: HalfFloatType, samples: { low: 0, medium: 2, high: 2 }[quality], depthTexture: new DepthTexture(1, 1, UnsignedIntType),
     });
     this.occlusion = new WebGLRenderTarget(1, 1, half);
     this.glow = [new WebGLRenderTarget(1, 1, half), new WebGLRenderTarget(1, 1, half)];
@@ -208,28 +210,38 @@ class Cinematic {
         vec3 view = viewAt(vUv, d); float away = -view.z;
         vec3 color = texture2D(tColor, vUv).rgb;
         #if DOF
-          // the lens stays on the hero; only far scenery goes soft, and nothing near bleeds into it
-          float soft = smoothstep(70.0, 260.0, away) * 1.7 * uFar * step(d, 0.99999);
-          // a story lens focuses on one distance: blur grows with the gap, as a share of the picture's height
-          float lens = min(abs(away - uFocus) / max(away, 0.3) * uAperture, 0.016) / uPixel.y;
-          if (d < HANDS) soft = 0.0; else soft = max(soft, lens);
-          if (soft > 0.05) {
-            float total = 1.0, taps = lens > 0.5 ? 18.0 : 8.0;
-            float turn = lens > 0.5 ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832 : 0.0;
-            for (int i = 0; i < 18; i++) {
-              if (float(i) >= taps) break;
-              float a = turn + float(i) * 2.39996;
-              vec2 at = vUv + vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / taps) * soft * uPixel;
-              float w = step(min(away, max(uFocus * step(0.0001, uAperture), away * 0.6)) * 0.92, -viewAt(at).z);
-              color += min(texture2D(tColor, at).rgb, 4.0) * w; total += w;
+          // skip depth-of-field sampling when neither story aperture nor distant blur is active
+          float soft = 0.0;
+          if (uAperture > 0.0001 || uFar > 0.0001) {
+            // the lens stays on the hero; only far scenery goes soft, and nothing near bleeds into it
+            soft = smoothstep(70.0, 260.0, away) * 1.7 * uFar * step(d, 0.99999);
+            // a story lens focuses on one distance: blur grows with the gap, as a share of the picture's height
+            float lens = min(abs(away - uFocus) / max(away, 0.3) * uAperture, 0.016) / uPixel.y;
+            if (d < HANDS) soft = 0.0; else soft = max(soft, lens);
+            if (soft > 0.05) {
+              float total = 1.0, taps = lens > 0.5 ? 18.0 : 8.0;
+              float turn = lens > 0.5 ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832 : 0.0;
+              for (int i = 0; i < 18; i++) {
+                if (float(i) >= taps) break;
+                float a = turn + float(i) * 2.39996;
+                vec2 at = vUv + vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / taps) * soft * uPixel;
+                float w = step(min(away, max(uFocus * step(0.0001, uAperture), away * 0.6)) * 0.92, -viewAt(at).z);
+                color += min(texture2D(tColor, at).rgb, 4.0) * w; total += w;
+              }
+              color /= total;
             }
-            color /= total;
           }
         #endif
         #if TAPS
+          // 4-tap rotated diamond bilateral AO filter (4x fewer full-res fetches than a 4x4 grid)
           float open = 0.0, weight = 1e-4;
-          for (int x = -1; x <= 2; x++) for (int y = -1; y <= 2; y++) {
-            vec2 s = texture2D(tOcclusion, vUv + (vec2(float(x), float(y)) - 0.5) * uTexel).rg;
+          vec2 aoOff[4];
+          aoOff[0] = vec2(-1.0, -0.5);
+          aoOff[1] = vec2(0.5, -1.0);
+          aoOff[2] = vec2(1.0, 0.5);
+          aoOff[3] = vec2(-0.5, 1.0);
+          for (int k = 0; k < 4; k++) {
+            vec2 s = texture2D(tOcclusion, vUv + aoOff[k] * uTexel).rg;
             float w = max(0.0, 1.0 - abs(s.g - away) * 6.0 / (1.0 + away * 0.25));
             open += s.r * w; weight += w;
           }
@@ -328,13 +340,18 @@ class Cinematic {
       this.draw(gl, this.ao, this.occlusion);
       const facing = camera.getWorldDirection(this.forward).dot(sun);
       final.uShafts.value = outdoors * daylight * 0.075 * Math.max(0, Math.min(1, (facing - 0.1) * 2.5));
-      this.sunAt.copy(sun).multiplyScalar(100).add(camera.position).project(camera);
-      this.shafts.uniforms.uSun.value.set(this.sunAt.x * 0.5 + 0.5, this.sunAt.y * 0.5 + 0.5);
       const [a, b] = this.glow, [c, d] = this.halo;
       this.draw(gl, this.bright, a);
-      this.shafts.uniforms.tGlow.value = a.texture;
-      this.draw(gl, this.shafts, b);
-      this.blur.uniforms.tGlow.value = b.texture;
+      // Skip 18-tap sun shaft raymarch when facing away from sun or indoors.
+      let blurInput = a;
+      if (final.uShafts.value > 0.001) {
+        this.sunAt.copy(sun).multiplyScalar(100).add(camera.position).project(camera);
+        this.shafts.uniforms.uSun.value.set(this.sunAt.x * 0.5 + 0.5, this.sunAt.y * 0.5 + 0.5);
+        this.shafts.uniforms.tGlow.value = a.texture;
+        this.draw(gl, this.shafts, b);
+        blurInput = b;
+      }
+      this.blur.uniforms.tGlow.value = blurInput.texture;
       this.blur.uniforms.uStep.value.set(1 / a.width, 0);
       this.draw(gl, this.blur, a);
       this.blur.uniforms.tGlow.value = a.texture;

@@ -8,7 +8,8 @@ import { furnitureGeometry, furnitureMaterial, pieceFor, type Facing, type Piece
 import { houseShell } from "./house-geometry";
 import { roofMaterial, rubbleMaterial, shared, timberMaterial, type Weathering } from "./materials";
 import { clothMaterial } from "./wind";
-import { view } from "./doors";
+import { isDoorOpen, view } from "./doors";
+import { isSphereVisible, quantizeGeometry, syncFrustum } from "./perf-utils";
 import {
   DOORS,
   groundFloorBox,
@@ -163,16 +164,85 @@ function FurniturePiece({ it }: { it: Extract<Item, { t: "prop" }> & { kind: Pie
   </group>;
 }
 const CELL = 8;
+/** Normalizes a geometry to non-indexed with position/normal/uv so furniture batches merge cleanly. */
+function normForMerge(src: BufferGeometry): BufferGeometry | null {
+  const pos = src.getAttribute("position");
+  const nrm = src.getAttribute("normal");
+  if (!pos || !nrm) return null;
+  const g = src.index ? src.toNonIndexed() : src.clone();
+  for (const name of Object.keys(g.attributes)) {
+    if (name !== "position" && name !== "normal" && name !== "uv") g.deleteAttribute(name);
+  }
+  return g.getAttribute("uv") ? g : null;
+}
+function batchItemsByMaterial(items: Item[], def: BuildingDef, inner: Material, floorMat: Material) {
+  const byMat = new Map<Material, BufferGeometry[]>();
+  const unbatched: Item[] = [];
+  const push = (mat: Material, geo: BufferGeometry) => {
+    let arr = byMat.get(mat);
+    if (!arr) byMat.set(mat, (arr = []));
+    arr.push(geo);
+  };
+  for (const it of items) {
+    if (it.t === "stair") {
+      unbatched.push(it);
+      continue;
+    }
+    if (it.t === "prop" && it.kind) {
+      const geos = furnitureGeometry(it.kind, it.b.w, it.b.h, it.b.d, it.face);
+      const entries = Object.entries(geos) as [Slot, BufferGeometry][];
+      let ok = true;
+      const prepared: [Material, BufferGeometry][] = [];
+      for (const [slot, g] of entries) {
+        const mat = furnitureMaterial(slot, it.color, it.kind);
+        const norm = normForMerge(g);
+        if (!norm) {
+          ok = false;
+          break;
+        }
+        norm.translate(it.b.x, it.b.y - it.b.h / 2, it.b.z);
+        prepared.push([mat, norm]);
+      }
+      if (ok && prepared.length) {
+        for (const [mat, g] of prepared) push(mat, g);
+      } else {
+        for (const [, g] of prepared) g.dispose();
+        unbatched.push(it);
+      }
+      continue;
+    }
+    const raw = new BoxGeometry(it.b.w, it.b.h, it.b.d);
+    raw.translate(it.b.x, it.b.y, it.b.z);
+    const norm = raw.toNonIndexed();
+    raw.dispose();
+    const mat = it.t === "wall" ? inner : it.t === "prop" ? propMat(it.color, it.glow) : floorMat;
+    push(mat, norm);
+  }
+  const batches: { mat: Material; geo: BufferGeometry; castShadow: boolean }[] = [];
+  for (const [mat, geos] of byMat) {
+    if (!geos.length) continue;
+    const merged = mergeGeometries(geos);
+    for (const g of geos) g.dispose();
+    if (!merged) continue;
+    quantizeGeometry(merged);
+    batches.push({
+      mat,
+      geo: merged,
+      castShadow: !(mat as MeshStandardMaterial).emissiveIntensity && def.style !== "castle",
+    });
+  }
+  return { batches, unbatched };
+}
 export const Building = memo(function Building({ def, ground }: { def: BuildingDef; ground?: Material }) {
   const bigRef = useRef<Group>(null),
     cellRefs = useRef<(Group | null)[]>([]),
     tick = useRef(0);
-  // Stream decoration by room; the building shell, floors, and roof stay intact.
+  const extDoors = useMemo(() => DOORS.filter((d) => d.building === def.id && d.exterior).map((d) => d.index), [def.id]);
+  // Stream and occlusion-cull interior decoration: keep hidden when outside with doors shut or off-screen.
   useFrame(({ camera }, dt) => {
     tick.current += dt;
     if (tick.current < 0.15) return;
     tick.current = 0;
-    // distance from the camera to the footprint rectangle (in the building's own frame)
     const fp = def.foot,
       c = Math.round(Math.cos(def.yaw)),
       s = Math.round(Math.sin(def.yaw)),
@@ -182,13 +252,21 @@ export const Building = memo(function Building({ def, ground }: { def: BuildingD
       lz = dx * s + dz * c,
       ox = Math.max(fp.x0 - lx, 0, lx - fp.x1),
       oz = Math.max(fp.z0 - lz, 0, lz - fp.z1),
-      near = view.indoor === def.id || Math.hypot(ox, oz) < 28;
-    // Stream nearby room decorations without removing the structure around them.
-    if (bigRef.current) bigRef.current.visible = near;
+      edgeDist = Math.hypot(ox, oz),
+      indoor = view.indoor === def.id;
+    let showInterior = indoor;
+    if (!showInterior && edgeDist < 28) {
+      syncFrustum(camera);
+      const radius = Math.max(fp.x1 - fp.x0, fp.z1 - fp.z0) * 0.65 + 4;
+      const inView = edgeDist < 4 || isSphereVisible(def.x, 2.5, def.z, radius);
+      const doorOpen = extDoors.length === 0 || extDoors.some(isDoorOpen);
+      showInterior = inView && (doorOpen || edgeDist < 6.5);
+    }
+    if (bigRef.current) bigRef.current.visible = showInterior;
     for (let i = 0; i < cellsRef.current.length; i++) {
       const g = cellRefs.current[i],
         w = cellsRef.current[i].w;
-      if (g) g.visible = near && Math.hypot(camera.position.x - w.x, camera.position.z - w.z) < 20;
+      if (g) g.visible = showInterior && Math.hypot(camera.position.x - w.x, camera.position.z - w.z) < 20;
     }
   });
   const inner = useMemo(() => shared("plaster", 2, "#f4ecdc", 0.12), []),
@@ -236,7 +314,7 @@ export const Building = memo(function Building({ def, ground }: { def: BuildingD
       if (!arr.length) return null;
       const merged = mergeGeometries(arr);
       for (const g of arr) g.dispose();
-      return merged;
+      return merged ? quantizeGeometry(merged) : null;
     };
     return {
       innerWallGeo: mergeAndFree(innerParts),
@@ -244,12 +322,24 @@ export const Building = memo(function Building({ def, ground }: { def: BuildingD
       stairs: stairBoxes(def),
     };
   }, [def, walls]);
+  const bigBatch = useMemo(() => batchItemsByMaterial(bigRest, def, inner, floorMat), [bigRest, def, inner, floorMat]);
+  const cellBatches = useMemo(
+    () => cells.map((c) => batchItemsByMaterial(c.rest, def, inner, floorMat)),
+    [cells, def, inner, floorMat],
+  );
   useEffect(
     () => () => {
       innerWallGeo?.dispose();
       slabGeo?.dispose();
     },
     [innerWallGeo, slabGeo],
+  );
+  useEffect(
+    () => () => {
+      for (const b of bigBatch.batches) b.geo.dispose();
+      for (const cb of cellBatches) for (const b of cb.batches) b.geo.dispose();
+    },
+    [bigBatch, cellBatches],
   );
   const mesh = (it: Item, i: number) => it.t === "stair" ? (
     <StairStep key={i} box={it.b} stone={def.style === "castle"} />
@@ -278,14 +368,18 @@ export const Building = memo(function Building({ def, ground }: { def: BuildingD
         {slabGeo && <mesh geometry={slabGeo} material={floorMat} receiveShadow />}
         {stairs.map((b, i) => <StairStep key={i} box={b} stone={def.style === "castle"} />)}
       </group>
-      <group ref={bigRef} userData={{ lodInterior: true }}>{bigRest.map(mesh)}</group>
-      {cells.map((c, i) => (
+      <group ref={bigRef} userData={{ lodInterior: true }}>
+        {bigBatch.batches.map((b, i) => <mesh key={`b${i}`} geometry={b.geo} material={b.mat} castShadow={b.castShadow} receiveShadow />)}
+        {bigBatch.unbatched.map(mesh)}
+      </group>
+      {cells.map((_, i) => (
         <group
           key={i}
           ref={(g) => { cellRefs.current[i] = g; }}
           userData={{ lodInterior: true }}
         >
-          {c.rest.map(mesh)}
+          {cellBatches[i]!.batches.map((b, j) => <mesh key={`b${j}`} geometry={b.geo} material={b.mat} castShadow={b.castShadow} receiveShadow />)}
+          {cellBatches[i]!.unbatched.map(mesh)}
         </group>
       ))}
       <StairRailings def={def} />

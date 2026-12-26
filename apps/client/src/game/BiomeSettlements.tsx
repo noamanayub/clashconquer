@@ -1,4 +1,4 @@
-﻿import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   BIOME_SETTLEMENTS,
@@ -9,27 +9,35 @@ import {
 } from "@clash/shared";
 import {
   BoxGeometry,
+  type BufferGeometry,
   CanvasTexture,
   CircleGeometry,
   ConeGeometry,
   CylinderGeometry,
   DoubleSide,
+  Euler,
   ExtrudeGeometry,
   Group,
   LatheGeometry,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
-  PointLight,
+  Quaternion,
   RepeatWrapping,
   Shape,
   SphereGeometry,
   SRGBColorSpace,
   Vector2,
+  Vector3,
 } from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { SignPanel } from "./DistrictSign";
+import { bakedGlowMaterial } from "./light-bake";
 import { getTexture } from "./materials";
+import { isSphereVisible, quantizeGeometry, syncFrustum } from "./perf-utils";
+import { usePooledPointLight } from "./Props";
 
 const CULL_DISTANCE = 240;
 const CULL_DISTANCE_SQ = CULL_DISTANCE * CULL_DISTANCE;
@@ -564,6 +572,40 @@ const DesertOasis = memo(function DesertOasis({
   });
 
   const reedAngles = [0.3, 0.55, 1.65, 2.4, 2.65, 3.8, 4.5, 5.45, 5.7];
+  const mergedReeds = useMemo(() => {
+    const parts: BufferGeometry[] = [];
+    const m = new Matrix4();
+    const q = new Quaternion();
+    const e = new Euler();
+    const p = new Vector3();
+    const s = new Vector3();
+    const base = assets.geos.reedBlade;
+    reedAngles.forEach((a, i) => {
+      const r = 3.72 + (i % 2) * 0.26;
+      const g1 = base.index ? base.toNonIndexed() : base.clone();
+      m.compose(
+        p.set(Math.cos(a) * r + Math.sin(a) * 0, 0.42, Math.sin(a) * r),
+        q.setFromEuler(e.set(0.14, a, -0.08)),
+        s.set(1, 0.9 + (i % 3) * 0.18, 1),
+      );
+      g1.applyMatrix4(m);
+      parts.push(g1);
+      const g2 = base.index ? base.toNonIndexed() : base.clone();
+      const ox = Math.cos(a) * 0.12 + Math.sin(a) * 0.08;
+      const oz = -Math.sin(a) * 0.12 + Math.cos(a) * 0.08;
+      m.compose(
+        p.set(Math.cos(a) * r + ox, 0.36, Math.sin(a) * r + oz),
+        q.setFromEuler(e.set(-0.12, a + 0.6, 0.16)),
+        s.set(0.85, 0.72 + (i % 2) * 0.2, 0.85),
+      );
+      g2.applyMatrix4(m);
+      parts.push(g2);
+    });
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((g) => g.dispose());
+    return quantizeGeometry(merged);
+  }, [assets.geos.reedBlade]);
+  useEffect(() => () => mergedReeds.dispose(), [mergedReeds]);
 
   return (
     <group position={[house.x, 0, house.z]}>
@@ -583,28 +625,8 @@ const DesertOasis = memo(function DesertOasis({
         position={[0, 0.03, 0]}
         receiveShadow
       />
-      {/* Desert reeds and grass tufts around damp rim */}
-      {reedAngles.map((a, i) => {
-        const r = 3.72 + (i % 2) * 0.26;
-        return (
-          <group key={i} position={[Math.cos(a) * r, 0, Math.sin(a) * r]} rotation={[0, a, 0]}>
-            <mesh
-              geometry={assets.geos.reedBlade}
-              material={assets.mats.reed}
-              position={[0, 0.42, 0]}
-              rotation={[0.14, 0, -0.08]}
-              scale={[1, 0.9 + (i % 3) * 0.18, 1]}
-            />
-            <mesh
-              geometry={assets.geos.reedBlade}
-              material={assets.mats.reed}
-              position={[0.12, 0.36, 0.08]}
-              rotation={[-0.12, 0.6, 0.16]}
-              scale={[0.85, 0.72 + (i % 2) * 0.2, 0.85]}
-            />
-          </group>
-        );
-      })}
+      {/* Batched desert reeds around damp rim (18 blades -> 1 draw call) */}
+      <mesh geometry={mergedReeds} material={assets.mats.reed} />
       {/* 3 curved leaning desert date-palm trees around the pool edge */}
       <PalmTree position={[-3.3, 0, -2.5]} yaw={0.75} lean={0.34} height={6.2} assets={assets} />
       <PalmTree position={[3.6, 0, -1.7]} yaw={-1.95} lean={0.38} height={5.6} assets={assets} />
@@ -627,10 +649,67 @@ const HearthFire = memo(function HearthFire({
   const outerRef = useRef<Mesh | null>(null);
   const midRef = useRef<Mesh | null>(null);
   const coreRef = useRef<Mesh | null>(null);
-  const lightRef = useRef<PointLight | null>(null);
   const seed = house.x * 0.17 + house.z * 0.11;
 
   const baseIntensity = quality === "low" ? 2.6 : 3.8;
+  // Pooled dynamic light eliminates NUM_POINT_LIGHTS shader recompiles across the whole scene.
+  usePooledPointLight({
+    x: house.x,
+    y: 1.65,
+    z: house.z,
+    color: "#ffab52",
+    intensity: baseIntensity * 4.5,
+    distance: 16,
+    flicker: !reducedMotion,
+  });
+
+  const glowMat = useMemo(() => bakedGlowMaterial("#ff9a3c", 0.42), []);
+  const stoneRingGeo = useMemo(() => {
+    const parts: BufferGeometry[] = [];
+    const m = new Matrix4();
+    const q = new Quaternion();
+    const e = new Euler();
+    const p = new Vector3();
+    const s = new Vector3();
+    const stones = 12;
+    for (let i = 0; i < stones; i++) {
+      const a = (i / stones) * Math.PI * 2;
+      const r = 1.08;
+      const g = assets.geos.roundedBox.index ? assets.geos.roundedBox.toNonIndexed() : assets.geos.roundedBox.clone();
+      m.compose(
+        p.set(Math.cos(a) * r, 0.22, Math.sin(a) * r),
+        q.setFromEuler(e.set(0, -a, (i % 3 - 1) * 0.08)),
+        s.set(0.48, 0.44 + (i % 2) * 0.08, 0.56),
+      );
+      g.applyMatrix4(m);
+      parts.push(g);
+    }
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((g) => g.dispose());
+    return quantizeGeometry(merged);
+  }, [assets.geos.roundedBox]);
+  const logsGeo = useMemo(() => {
+    const parts: BufferGeometry[] = [];
+    const m = new Matrix4();
+    const q = new Quaternion();
+    const e = new Euler();
+    const p = new Vector3();
+    const s = new Vector3();
+    for (const ang of [0, Math.PI / 3, (2 * Math.PI) / 3]) {
+      const g = assets.geos.cyl.index ? assets.geos.cyl.toNonIndexed() : assets.geos.cyl.clone();
+      m.compose(
+        p.set(0, 0.34, 0),
+        q.setFromEuler(e.set(0.26, ang, Math.PI / 2 - 0.18)),
+        s.set(0.18, 1.38, 0.18),
+      );
+      g.applyMatrix4(m);
+      parts.push(g);
+    }
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((g) => g.dispose());
+    return quantizeGeometry(merged);
+  }, [assets.geos.cyl]);
+  useEffect(() => () => { stoneRingGeo.dispose(); logsGeo.dispose(); }, [stoneRingGeo, logsGeo]);
 
   useFrame(({ clock }) => {
     if (reducedMotion) return;
@@ -650,32 +729,25 @@ const HearthFire = memo(function HearthFire({
     if (coreRef.current) {
       coreRef.current.scale.set(1, 0.95 + Math.sin(t * 13.0) * 0.08, 1);
     }
-    if (lightRef.current) {
-      lightRef.current.intensity = baseIntensity + Math.sin(t * 6.8) * 0.45 + Math.cos(t * 10.3) * 0.25;
-    }
   });
-
-  const stones = 12;
 
   return (
     <group position={[house.x, 0, house.z]}>
-      {/* Circular ring of rough fieldstones */}
-      {Array.from({ length: stones }, (_, i) => {
-        const a = (i / stones) * Math.PI * 2;
-        const r = 1.08;
-        return (
-          <mesh
-            key={i}
-            geometry={assets.geos.roundedBox}
-            material={assets.mats.hearthStone}
-            position={[Math.cos(a) * r, 0.22, Math.sin(a) * r]}
-            rotation={[0, -a, (i % 3 - 1) * 0.08]}
-            scale={[0.48, 0.44 + (i % 2) * 0.08, 0.56]}
-            castShadow
-            receiveShadow
-          />
-        );
-      })}
+      {/* Pre-baked warm radial ground glow disc */}
+      <mesh
+        geometry={assets.geos.padCircle}
+        material={glowMat}
+        position={[0, 0.032, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        scale={[6.5, 6.5, 1]}
+      />
+      {/* Batched ring of 12 rough fieldstones (1 draw call) */}
+      <mesh
+        geometry={stoneRingGeo}
+        material={assets.mats.hearthStone}
+        castShadow
+        receiveShadow
+      />
       {/* Glowing ember bed */}
       <mesh
         geometry={assets.geos.cyl}
@@ -683,18 +755,12 @@ const HearthFire = memo(function HearthFire({
         position={[0, 0.14, 0]}
         scale={[1.82, 0.22, 1.82]}
       />
-      {/* Crossed charred timber logs */}
-      {[0, Math.PI / 3, (2 * Math.PI) / 3].map((ang, i) => (
-        <mesh
-          key={i}
-          geometry={assets.geos.cyl}
-          material={assets.mats.charredLog}
-          position={[0, 0.34, 0]}
-          rotation={[0.26, ang, Math.PI / 2 - 0.18]}
-          scale={[0.18, 1.38, 0.18]}
-          castShadow
-        />
-      ))}
+      {/* Batched crossed charred timber logs (1 draw call) */}
+      <mesh
+        geometry={logsGeo}
+        material={assets.mats.charredLog}
+        castShadow
+      />
       {/* Layered animated flame cones */}
       <mesh
         ref={outerRef}
@@ -713,15 +779,6 @@ const HearthFire = memo(function HearthFire({
         geometry={assets.geos.flameCore}
         material={assets.mats.flameCore}
         position={[0, 0.68, 0]}
-      />
-      {/* Warm localized hearth glow */}
-      <pointLight
-        ref={lightRef}
-        color="#ffab52"
-        intensity={baseIntensity}
-        distance={14}
-        decay={2}
-        position={[0, 1.65, 0]}
       />
     </group>
   );
@@ -784,12 +841,41 @@ const SettlementGroup = memo(function SettlementGroup({
   const houses = HOUSES_BY_SETTLEMENT.get(settlement.id) ?? [];
   const padMat = assets.mats[SETTLEMENT_GROUND_MAT_KEY[settlement.climate]];
 
+  const flagstoneGeo = useMemo(() => {
+    if (settlement.climate !== "highlands") return null;
+    const spots = [
+      [-3.8, -1.2, 2.2, 1.4],
+      [4.1, 0.6, 1.9, 1.5],
+      [-1.4, 4.6, 2.4, 1.3],
+      [2.3, -4.4, 2.1, 1.5],
+      [-5.2, 3.2, 1.7, 1.3],
+      [5.6, -2.6, 1.8, 1.4],
+    ];
+    const m = new Matrix4(), q = new Quaternion(), e = new Euler(), p = new Vector3(), s = new Vector3();
+    const parts = spots.map(([sx, sz, sw, sd], idx) => {
+      const g = assets.geos.box.index ? assets.geos.box.toNonIndexed() : assets.geos.box.clone();
+      m.compose(p.set(sx!, 0, sz!), q.setFromEuler(e.set(0, idx * 0.55, 0)), s.set(sw!, 0.02, sd!));
+      g.applyMatrix4(m);
+      return g;
+    });
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((g) => g.dispose());
+    return quantizeGeometry(merged);
+  }, [settlement.climate, assets.geos.box]);
+  useEffect(() => () => flagstoneGeo?.dispose(), [flagstoneGeo]);
+
   useFrame(() => {
     const g = groupRef.current;
     if (!g) return;
     const dx = camera.position.x - settlement.x;
     const dz = camera.position.z - settlement.z;
-    g.visible = dx * dx + dz * dz < CULL_DISTANCE_SQ;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= CULL_DISTANCE_SQ) {
+      g.visible = false;
+      return;
+    }
+    syncFrustum(camera);
+    g.visible = d2 < 34 * 34 || isSphereVisible(settlement.x, 6, settlement.z, 34);
   });
 
   return (
@@ -813,27 +899,13 @@ const SettlementGroup = memo(function SettlementGroup({
           receiveShadow
         />
       )}
-      {settlement.climate === "highlands" && (
-        <group position={[settlement.x, 0.022, settlement.z]}>
-          {[
-            [-3.8, -1.2, 2.2, 1.4],
-            [4.1, 0.6, 1.9, 1.5],
-            [-1.4, 4.6, 2.4, 1.3],
-            [2.3, -4.4, 2.1, 1.5],
-            [-5.2, 3.2, 1.7, 1.3],
-            [5.6, -2.6, 1.8, 1.4],
-          ].map(([sx, sz, sw, sd], idx) => (
-            <mesh
-              key={idx}
-              geometry={assets.geos.box}
-              material={assets.mats.hearthStone}
-              position={[sx, 0, sz]}
-              rotation={[0, idx * 0.55, 0]}
-              scale={[sw, 0.02, sd]}
-              receiveShadow
-            />
-          ))}
-        </group>
+      {flagstoneGeo && (
+        <mesh
+          geometry={flagstoneGeo}
+          material={assets.mats.hearthStone}
+          position={[settlement.x, 0.022, settlement.z]}
+          receiveShadow
+        />
       )}
       {/* Central settlement features; all 16 houses are rendered by World.tsx as enterable Buildings */}
       {houses.map((house) => {

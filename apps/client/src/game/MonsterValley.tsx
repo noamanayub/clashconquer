@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { DirectionalLight } from "three";
 import { useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, RigidBody } from "@react-three/rapier";
+import { useRapier } from "@react-three/rapier";
 import { MONSTER_VALLEY_BOXES, WORLD_HALF } from "@clash/shared";
 import { SUN_DIR, type Quality } from "./valley/common";
 import { SkyDome, VolcanicEmbers } from "./valley/ValleySky";
@@ -27,6 +27,31 @@ const SHADOW_MAP_SIZE: Record<Quality, number> = {
   medium: 1024,
   high: 2048,
 };
+
+function ValleyStaticColliders() {
+  const { world, rapier } = useRapier();
+  useLayoutEffect(() => {
+    const body = world.createRigidBody(rapier.RigidBodyDesc.fixed());
+    world.createCollider(
+      rapier.ColliderDesc.cuboid(WORLD_HALF, 0.5, WORLD_HALF).setTranslation(0, -0.5, 0),
+      body,
+    );
+    for (const b of MONSTER_VALLEY_BOXES) {
+      world.createCollider(
+        rapier.ColliderDesc.cuboid(b.size[0] / 2, b.size[1] / 2, b.size[2] / 2).setTranslation(
+          b.position[0],
+          b.position[1],
+          b.position[2],
+        ),
+        body,
+      );
+    }
+    return () => {
+      world.removeRigidBody(body);
+    };
+  }, [world, rapier]);
+  return null;
+}
 
 export default function MonsterValley({ quality, reducedMotion }: MonsterValleyProps) {
   const sunRef = useRef<DirectionalLight>(null);
@@ -90,19 +115,8 @@ export default function MonsterValley({ quality, reducedMotion }: MonsterValleyP
 
       <ValleyGround quality={quality} reducedMotion={reducedMotion} />
 
-      {/* Exact 1-to-1 Rapier Physics Colliders */}
-      <RigidBody type="fixed" colliders={false}>
-        <CuboidCollider args={[WORLD_HALF, 0.5, WORLD_HALF]} position={[0, -0.5, 0]} />
-      </RigidBody>
-      <RigidBody type="fixed" colliders={false}>
-        {MONSTER_VALLEY_BOXES.map((b, i) => (
-          <CuboidCollider
-            key={i}
-            args={[b.size[0] / 2, b.size[1] / 2, b.size[2] / 2]}
-            position={b.position}
-          />
-        ))}
-      </RigidBody>
+      {/* Direct Rapier WASM static colliders on one fixed rigid body (no per-box React overhead) */}
+      <ValleyStaticColliders />
 
       <ReturnDungeonGate reducedMotion={reducedMotion} />
       <ElvenMoonstonePlaza reducedMotion={reducedMotion} />
