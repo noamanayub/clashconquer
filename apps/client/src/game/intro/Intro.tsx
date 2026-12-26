@@ -6,18 +6,21 @@ import {
 } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { SkipForward, Volume2, VolumeX } from "lucide-react";
-import { NPC_ROSTER, type Appearance, type NpcState } from "@clash/shared";
+import { EMPTY_PUBLIC_EQUIPMENT, NPC_ROSTER, type Appearance, type NpcState, type PublicEquippedItems } from "@clash/shared";
 import { Spinner } from "../../components/ui";
 import { cinematicFor, cinematicLook, cinematicSky, resetCinematicLook } from "../cinematic";
 import type { RenderQuality } from "../lod-policy";
 import { getNpcProfile } from "../npc-gear";
 import { waveHeight } from "../ocean-material";
+import { playerDress } from "../player-look";
 import Vfx, { emitVfx } from "../Vfx";
 import { foliageWindTime, noiseTexture } from "../wind";
 import { Person, newActor, shalwarKameez, type Actor } from "./actors";
 import { Deo, type DeoMood } from "./deo";
+import { Market } from "./market";
 import { Streamers, Tunnel, Vortex } from "./portal";
-import { Bazaar, HOUSE_TABLE, House, Jungle, SEA_LEVEL, Village, windowParts } from "./sets";
+import { HOUSE_TABLE, Hill, House, groundY } from "./ruin";
+import { Bazaar, Jungle, SEA_LEVEL, Village, windowParts } from "./sets";
 import { StorySound } from "./sound";
 import { ACTS, LINES, MOODS, SHOTS, STORY_LENGTH, type Act, type Mood, type Shot } from "./story";
 import { shotAt, valueAt, vectorAt } from "./timeline";
@@ -65,8 +68,10 @@ const scratch = new Color(), ahead = new Vector3(), aim = new Vector3(), at3 = [
 // ---------------------------------------------- cast ----------------------------------------------
 /** a tied plastic shopping bag, from its base up to the knot in the hand */
 const BAG = ([[0, 0], [0.09, 0], [0.12, 0.04], [0.128, 0.12], [0.1, 0.2], [0.045, 0.27], [0.018, 0.32], [0.014, 0.36]] as const).map(([x, y]) => new Vector2(x, y));
-/** the new outfit, folded: trousers, linen shirt, leather jerkin, belt, red scarf on top */
-const FOLDED = [["#3c404a", 0.4, 0.06, 0.28, 0.03, 0], ["#d4c7ac", 0.38, 0.05, 0.27, 0.085, 0], ["#5c3e28", 0.36, 0.06, 0.26, 0.14, 0], ["#7e5330", 0.05, 0.19, 0.29, 0.092, 0.1], ["#8e1f24", 0.24, 0.05, 0.2, 0.195, -0.04]] as const;
+/** the clothes chosen with the face, folded: legs, shirt, what goes over it, and the belt round them */
+const FOLDED = [["trousers", 0.4, 0.06, 0.28, 0.03, 0], ["shirt", 0.38, 0.05, 0.27, 0.085, 0], ["jerkin", 0.36, 0.06, 0.26, 0.14, 0], ["strap", 0.05, 0.19, 0.29, 0.092, 0.1]] as const;
+/** what everybody starts with */
+const CARRIED: PublicEquippedItems = { ...EMPTY_PUBLIC_EQUIPMENT, back: "wooden_sword" };
 const FOLDS = FOLDED.map(([, w, h, d]) => new RoundedBoxGeometry(w, h, d, 3, Math.min(w, h, d) * 0.42));
 const HERO_CLOTH = shalwarKameez("#d9d2c0"), EXTRA_CLOTH = [
   shalwarKameez("#5f7a8c", undefined, { vest: "#2b2622", cap: { kind: "topi", color: "#efe9dc" } }), shalwarKameez("#8c2f39", "#2f3d55", { long: 0.24 }),
@@ -78,26 +83,26 @@ const STREET = [
   { at: [1.9, 15.5, -2.4], skin: "#b07a50", hair: "onyx" }, { at: [1.1, 14.2, 0.5], skin: "#8f5e3c", hair: "ember" },
 ] as const;
 const WINDOW_AT = [-0.7, 9.4, -36] as const;
-/** townsfolk of the game, in the clothes the game gives them */
-const VILLAGERS = ([["smith-borin", [-2.7, 22, 1.2]], ["farmer-ada", [3.9, 5.5, -2.4]], ["market-mira", [-4.4, 26, 1.7]], ["watch-rowan", [-3.4, 33, 1.5]]] as const).map(([id, at]) => ({ at, ...getNpcProfile(NPC_ROSTER.find((npc) => npc.id === id) as unknown as NpcState) }));
+/** traders and shoppers of the game, in the clothes the game gives them; the last one walks */
+const TOWNSFOLK = ([["market-mira", [-4.5, 4.7, 1.57]], ["farm-tomas", [4.5, 3.8, -1.57]], ["tailor-idris", [4.5, -0.9, -1.57]], ["farm-adela", [-2.5, 5.3, -1.7]], ["builder-gareth", [2.45, -0.6, 1.4]], ["wood-iona", [1.5, -13, 0]]] as const).map(([id, at]) => ({ at, ...getNpcProfile(NPC_ROSTER.find((npc) => npc.id === id) as unknown as NpcState) }));
 
 export interface StoryClock { time: number; /** freezes the story, for previews */ hold?: boolean }
-/** when the shopping falls, when the bar on the window starts to fill, and when the sword is his */
+/** when the shopping falls, when the bar on the window starts to fill, and when the sword is the hero's */
 const startOf = (id: string) => SHOTS.slice(0, SHOTS.findIndex((shot) => shot.id === id)).reduce((sum, shot) => sum + shot.length, 0);
-const DROP = SHOTS.find((shot) => shot.id === "redsky")!.beats!.find(([, beat]) => beat === "bag")![0], BAR_FROM = startOf("window") + 1.6, BAR_TO = startOf("found") + 2.8, ALARM = startOf("redsky"), SWORD = SHOTS.findIndex((shot) => shot.sword);
+const DROP = SHOTS.find((shot) => shot.id === "redsky")!.beats!.find(([, beat]) => beat === "bag")![0], BAR_FROM = startOf("window") + 1.6, BAR_TO = startOf("found") + 2.8, ALARM = startOf("redsky"), SWORD = SHOTS.findIndex((shot) => shot.sword), MARKET = startOf("market");
 interface Stage { onEnd: () => void; onReady: () => void; veil: RefObject<HTMLDivElement | null>; sound: RefObject<StorySound | null>; /** the voices are here */ heard: RefObject<boolean>; clock: StoryClock }
 
 function Director({ quality, appearance, reduced, stage }: { quality: RenderQuality; appearance: Appearance; reduced: boolean; stage: Stage }) {
   const { gl, scene } = useThree();
   const [act, setAct] = useState<Act>("bazaar");
-  const acts = { bazaar: useRef<Group>(null), tunnel: useRef<Group>(null), jungle: useRef<Group>(null), village: useRef<Group>(null), house: useRef<Group>(null) };
+  const acts = { bazaar: useRef<Group>(null), tunnel: useRef<Group>(null), jungle: useRef<Group>(null), house: useRef<Group>(null), market: useRef<Group>(null), village: useRef<Group>(null) };
   const sun = useRef<DirectionalLight>(null), sky = useRef<Mesh>(null), fill = useRef<HemisphereLight>(null), lamps = [useRef<PointLight>(null), useRef<PointLight>(null), useRef<PointLight>(null)];
   const portal = useRef<Group>(null), bar = useRef<Mesh>(null), bag = useRef<Mesh>(null), passer = useRef<Group>(null), bundle = useRef<Group>(null);
-  const cast = useMemo(() => ({ hero: newActor(), dressed: newActor(), street: STREET.map(newActor), passer: newActor(), villagers: VILLAGERS.map(newActor) }), []);
+  const cast = useMemo(() => ({ hero: newActor(), dressed: newActor(), street: STREET.map(newActor), passer: newActor(), townsfolk: TOWNSFOLK.map(newActor) }), []);
   const deo = useMemo(() => new Deo(), []), dome = useMemo(skyMaterial, []), screen = useMemo(windowParts, []), lights = useMemo(() => ({ power: 1 }), []), house = useMemo(() => ({ door: 0, drape: 0, sword: true }), []);
   const vortex = useMemo(() => ({ open: 0, pull: 0, past: 0 }), []), passage = useMemo(() => ({ on: 0, speed: 0, arrive: 0 }), []), threads = useMemo(() => ({ amount: 0 }), []), chest = useMemo(() => new Vector3(), []), hole = useMemo(() => new Vector3(...WINDOW_AT).add(ahead.set(...ACTS.bazaar)).add(ahead.set(0, 0, -5)), []);
   const plastic = useMemo(() => new MeshStandardMaterial({ color: "#e9eef0", roughness: 0.35, transparent: true, opacity: 0.86 }), []);
-  const state = useRef({ warm: 0, shot: -1, act: "", beat: 0, spoken: false, yaw: 0, deoYaw: 0, air: 0, stomp: 0, foot: 0, swing: 0, anim: "" as string, ended: false });
+  const state = useRef({ warm: 0, shot: -1, bed: "", beat: 0, spoken: false, yaw: 0, deoYaw: 0, air: 0, stomp: 0, foot: 0, swing: 0, anim: "" as string, ended: false });
   const skies = useRef(new Map<string, Texture>());
 
   useEffect(() => {
@@ -140,14 +145,14 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     }
     let time = stage.clock.time;
     if (warming) time = SHOTS.slice(0, Math.min(SHOTS.length - 1, s.warm - 1)).reduce((sum, shot) => sum + shot.length, 0) + 0.01;
-    const { index, t } = shotAt(SHOTS, time), shot: Shot = SHOTS[index]!, cut = index !== s.shot;
+    const { index, t } = shotAt(SHOTS, time), shot: Shot = SHOTS[index]!, air = shot.bed ?? shot.act, cut = index !== s.shot;
     if (time >= STORY_LENGTH && !s.ended) { s.ended = true; stage.onEnd(); }
     if (cut) {
       s.shot = index;
       s.beat = shot.beats?.findIndex(([when]) => when >= t - 0.15) ?? 0; // the first frame of a shot is already a little way in
       if (s.beat < 0) s.beat = Infinity;
       s.spoken = !!shot.voice && t > shot.voice[1] + 0.3;
-      if (!warming && s.act !== shot.act) { s.act = shot.act; stage.sound.current?.setAct(shot.act); }
+      if (!warming && s.bed !== air) { s.bed = air; stage.sound.current?.setAct(air); }
       if (shot.act !== act) setAct(shot.act);
     }
     for (const [name, ref] of Object.entries(acts)) if (ref.current) ref.current.visible = name === shot.act;
@@ -157,22 +162,24 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     // ---- hero ----
     const h = shot.hero, wearing = h.dressed !== undefined && t >= h.dressed, hero = wearing ? cast.dressed : cast.hero;
     vectorAt(h.path, t, at2); vectorAt(h.path, Math.min(shot.length, t + 0.06), next2);
-    const hx = at2[0]!, hz = at2[1]!, lift = h.lift ? valueAt(h.lift, t) : 0, going = Math.hypot(next2[0]! - hx, next2[1]! - hz) > 0.01;
+    const hx = at2[0]!, hz = at2[1]!, rise = (z: number) => shot.act === "house" ? groundY(hx, z) : 0, lift = rise(hz) + (h.lift ? valueAt(h.lift, t) : 0), going = Math.hypot(next2[0]! - hx, next2[1]! - hz) > 0.01;
     const facing = h.face ? valueAt(h.face, t) : going ? Math.atan2(next2[0]! - hx, next2[1]! - hz) : s.yaw, turn = facing - s.yaw;
     s.yaw = cut || h.face ? facing : s.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 9));
+    const pose = h.poses?.find(({ from = 0, to = Infinity }) => t >= from && t < to), amount = pose ? valueAt(pose.t, t) : 0;
+    // on the way down the body lies along the slope
+    const tilt = pose?.name === "slide" ? Math.atan2(rise(hz + 0.3) - rise(hz - 0.3), 0.6) * Math.min(1, amount * 3) : 0;
     for (const actor of [cast.hero, cast.dressed]) {
       const g = actor.group;
       if (!g) continue;
       g.visible = actor === hero;
       g.position.set(ox + hx, oy + lift, oz + hz);
-      g.rotation.y = s.yaw;
+      g.rotation.set(tilt, s.yaw, 0, "YXZ");
     }
     let anim = h.anim[0]![1];
     for (const [when, name] of h.anim) if (t >= when) anim = name;
     const cue = `${index}:${anim}:${wearing}`;
     if (cue !== s.anim) { s.anim = cue; hero.play(anim); }
-    const pose = h.poses?.find(({ from = 0, to = Infinity }) => t >= from && t < to);
-    hero.pose = pose?.name ?? null; hero.t = pose ? valueAt(pose.t, t) : 0; hero.side = pose?.side ?? 1;
+    hero.pose = pose?.name ?? null; hero.t = amount; hero.side = pose?.side ?? 1;
     const [lifted, home] = shot.sword ?? (index < SWORD ? [Infinity, Infinity] : [0, 0]);
     hero.sword = t < lifted ? "none" : t < home ? "hand" : "back"; house.sword = t < lifted;
     const gaze = h.gaze ? vectorAt(h.gaze, t, at2) : [0, 0];
@@ -181,7 +188,7 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     const reach = h.reach ? vectorAt(h.reach, t, at2) : [0, 0];
     hero.reach[0] = reach[0]!; hero.reach[1] = reach[1]!;
     if (shot.act === "house") {
-      house.door = shot.door ? valueAt(shot.door, t) : 0;
+      house.door = shot.door ? valueAt(shot.door, t) : 1;
       house.drape = h.dressed === undefined ? 0 : Math.max(0, Math.min(1, (t - h.dressed + 0.9) / 0.3 + (h.dressed ? 0 : 9)));
     }
     if (bundle.current) {
@@ -282,7 +289,8 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
         three.intensity = 0;
       } else {
         const indoors = +(shot.act === "house");
-        one.color.set("#ff9f4a"); one.position.set(ox + HOUSE_TABLE[0] + 0.48, 1.06, oz + HOUSE_TABLE[2] - 0.12); one.intensity = indoors * (1.5 + Math.sin(now * 7.3) * 0.12 + Math.sin(now * 12.1) * 0.08); one.distance = 5;
+        // what the sunlit floor throws back into the room
+        one.color.set("#ffdcb4"); one.position.set(ox + 0.8, 0.45, oz - 0.9); one.intensity = indoors * 1.5; one.distance = 6;
         // daylight coming through the window and the doorway
         two.color.set("#cfe0ff"); two.position.set(ox + 2.8, 1.7, oz + 0.55); two.intensity = indoors * 9; two.distance = 7;
         three.color.set("#ffe2b8"); three.position.set(ox - 1.2, 1.5, oz + 2.4); three.intensity = indoors * house.door * 3; three.distance = 5;
@@ -298,7 +306,11 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
       const cueName = alarm || time >= ALARM ? "Idle" : "Walk";
       if (passer.current?.userData.cue !== cueName && passer.current) { passer.current.userData.cue = cueName; cast.passer.play(cueName); }
       cast.passer.gaze[1] = alarm ? 0.5 : 0;
-    } else if (shot.act === "village") cast.villagers.forEach((actor, i) => stand(actor, VILLAGERS[i]!.at));
+    } else if (shot.act === "market") cast.townsfolk.forEach((actor, i, all) => {
+      const [x, z, yaw] = TOWNSFOLK[i]!.at, walks = i === all.length - 1;
+      stand(actor, [ox + x, oz + z + (walks ? (time - MARKET) * 1.3 : 0), yaw]);
+      if (walks && cut) actor.play("Walk");
+    });
     // the shopping: carried until the sky turns, then forgotten on the road
     if (bag.current) {
       const dropAt = SHOTS.findIndex((x) => x.id === "redsky"), held = index < dropAt || (index === dropAt && t < DROP), fell = index === dropAt ? Math.min(1, (t - DROP) / 0.36) : 1, hand = cast.hero.bones[5];
@@ -314,14 +326,16 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     // a foot lands just after the legs are furthest apart
     if (hero.bones.length && !hero.pose && going) {
       const swing = hero.bones[9]!.rotation.x - hero.bones[12]!.rotation.x, foot = Math.sign(swing);
-      if (Math.abs(swing) > 0.25 && foot !== s.foot && (swing - s.swing) * foot < 0) { s.foot = foot; stage.sound.current?.play(anim === "Run" ? "run" : "footstep", shot.act); }
+      if (Math.abs(swing) > 0.25 && foot !== s.foot && (swing - s.swing) * foot < 0) { s.foot = foot; stage.sound.current?.play(anim === "Run" ? "run" : "footstep", air); }
       s.swing = swing;
     }
     for (const beats = shot.beats ?? []; s.beat < beats.length && beats[s.beat]![0] <= t; s.beat++) {
       const beat = beats[s.beat]![1], p = deo.root.position;
       stage.sound.current?.play(beat, shot.act);
       if (beat === "splash") for (let i = 0; i < 3; i++) emitVfx("splash", p.x, SEA_LEVEL + waveHeight(p.x, p.z, now) + 0.4, p.z, 0, 1, 0);
-      if (beat === "crack" && shot.id !== "plan") for (let i = -1; i <= 1; i++) emitVfx("rubble", ox + 42, 0.15, oz + i * 0.9, 0.5, 0.5, 0);
+      if (beat === "crack" && shot.id === "slip") emitVfx("rubble", ox + hx, lift - 0.2, oz + hz - 0.7, 0, 0.3, -1);
+      if (beat === "land" && shot.id === "slip") emitVfx("land", ox + hx, 0.1, oz + hz);
+      if (beat === "crack" && (shot.id === "cliff" || shot.id === "dodge")) for (let i = -1; i <= 1; i++) emitVfx("rubble", ox + 42, 0.15, oz + i * 0.9, 0.5, 0.5, 0);
       if (beat === "bag") emitVfx("land", ox - 0.9, 0.08, oz - 4.6);
     }
     s.air += dt;
@@ -329,12 +343,12 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     s.air = 0;
     camera.getWorldDirection(ahead);
     const ax = camera.position.x + ahead.x * 7, az = camera.position.z + ahead.z * 7;
-    for (const air of shot.air ?? []) {
-      if (air === "dust") emitVfx("mote", ax, 2.4, az);
-      else if (air === "embers") { emitVfx("ember", ax, 2.6, az); emitVfx("ember", ax + ahead.x * 6, 5, az + ahead.z * 6); }
-      else if (air === "fireflies") emitVfx("firefly", ax, 1.4, az);
-      else if (air === "spray") emitVfx("spray", ox + 45, SEA_LEVEL + 1.5, oz + (Math.random() - 0.5) * 34, 0, 1, 0);
-      else if (air === "pull") { const px = ox + hx, py = lift + 1, pz = oz + hz + 5; aim.set(ox - px, 9.4 - py, oz - 36 - pz).normalize(); for (let i = 0; i < 4; i++) emitVfx("pull", px, py, pz, aim.x, aim.y, aim.z); }
+    for (const kind of shot.air ?? []) {
+      if (kind === "dust") emitVfx("mote", ax, 2.4, az);
+      else if (kind === "embers") { emitVfx("ember", ax, 2.6, az); emitVfx("ember", ax + ahead.x * 6, 5, az + ahead.z * 6); }
+      else if (kind === "fireflies") emitVfx("firefly", ax, 1.4, az);
+      else if (kind === "spray") emitVfx("spray", ox + 45, SEA_LEVEL + 1.5, oz + (Math.random() - 0.5) * 34, 0, 1, 0);
+      else if (kind === "pull") { const px = ox + hx, py = lift + 1, pz = oz + hz + 5; aim.set(ox - px, 9.4 - py, oz - 36 - pz).normalize(); for (let i = 0; i < 4; i++) emitVfx("pull", px, py, pz, aim.x, aim.y, aim.z); }
     }
   }, -60);
   useFrame(({ gl: renderer, scene: view, camera }, delta) => {
@@ -343,6 +357,7 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     cinematicFor(renderer, quality === "low" ? "medium" : quality).render(renderer, view, camera as PerspectiveCamera, delta);
   }, 1);
 
+  const clothes = playerDress(appearance).outfit!;
   const map = quality === "high" ? 2048 : 1024;
   return <>
     <mesh ref={sky} material={dome} frustumCulled={false} renderOrder={-1}><sphereGeometry args={[420, 32, 20]} /></mesh>
@@ -361,18 +376,19 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     <Streamers state={threads} from={chest} to={hole} reduced={reduced} />
     <group ref={acts.jungle} position={ACTS.jungle}><Jungle reducedMotion={reduced} /></group>
     <group ref={acts.village}><Village quality={quality} reducedMotion={reduced} /></group>
-    <group ref={acts.house} position={ACTS.house}><House state={house} /></group>
-    <group ref={bundle}>{FOLDED.map(([color, , , , y, x], i) => <mesh key={i} position={[x, y, 0]} castShadow receiveShadow><primitive object={FOLDS[i]!} attach="geometry" /><meshStandardMaterial color={color} roughness={0.88} /></mesh>)}</group>
+    <group ref={acts.house} position={ACTS.house}><Hill /><House state={house} sun={MOODS.indoors.sun} /></group>
+    <group ref={acts.market} position={ACTS.market}><Market reducedMotion={reduced} /></group>
+    <group ref={bundle}>{FOLDED.map(([slot, , , , y, x], i) => <mesh key={i} position={[x, y, 0]} castShadow receiveShadow><primitive object={FOLDS[i]!} attach="geometry" /><meshStandardMaterial color={clothes[slot]} roughness={0.88} /></mesh>)}</group>
     <primitive object={deo.root} />
     <Person actor={cast.hero} appearance={appearance} dress={HERO_CLOTH} awake />
-    <Person actor={cast.dressed} appearance={appearance} awake={act === "village" || act === "house"} />
+    <Person actor={cast.dressed} appearance={appearance} equipment={CARRIED} awake={act === "village" || act === "market" || act === "house"} />
     <mesh ref={bag} material={plastic} castShadow scale={[1, 1, 0.66]}><latheGeometry args={[BAG, 16]} /></mesh>
     <group visible={act === "bazaar"}>
       {STREET.map((p, i) => <Person key={i} actor={cast.street[i]!} appearance={{ cape: "crimson", hair: p.hair, skin: "umber" }} skin={p.skin} dress={EXTRA_CLOTH[i < 4 ? i : i + 1]} awake={act === "bazaar"} />)}
       <group ref={passer}><Person actor={cast.passer} appearance={{ cape: "crimson", hair: "onyx", skin: "umber" }} skin="#8f5e3c" dress={EXTRA_CLOTH[4]} awake={act === "bazaar"} /></group>
     </group>
-    <group visible={act === "village"}>
-      {VILLAGERS.map((p, i) => <Person key={i} actor={cast.villagers[i]!} appearance={p.appearance} equipment={p.equipment} gear={p.roleGear} awake={act === "village"} />)}
+    <group visible={act === "market"}>
+      {TOWNSFOLK.map((p, i) => <Person key={i} actor={cast.townsfolk[i]!} appearance={p.appearance} equipment={p.equipment} gear={p.roleGear} awake={act === "market"} />)}
     </group>
     <Vfx reduced={reduced} />
   </>;
@@ -381,18 +397,18 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
 export default function Intro({ appearance, quality, volume, reducedMotion, onDone, clock }: {
   appearance: Appearance; quality: RenderQuality; volume: number; reducedMotion: boolean; onDone: () => void; clock?: StoryClock;
 }) {
-  const [ready, setReady] = useState(false), [title, setTitle] = useState(false), [caption, setCaption] = useState(""), [muted, setMuted] = useState(false);
+  const woman = appearance.body === "woman", [ready, setReady] = useState(false), [title, setTitle] = useState(false), [caption, setCaption] = useState(""), [muted, setMuted] = useState(false);
   const veil = useRef<HTMLDivElement>(null), sound = useRef<StorySound | null>(null), heard = useRef(false), done = useRef(false), own = useRef<StoryClock>({ time: 0 }), time = clock ?? own.current;
   const finish = useCallback(() => { if (done.current) return; done.current = true; onDone(); }, [onDone]);
   const reduced = reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   useEffect(() => {
-    const made = new StorySound(), here = () => { heard.current ||= sound.current === made; };
+    const made = new StorySound(woman), here = () => { heard.current ||= sound.current === made; };
     sound.current = made;
     void made.ready.then(here);
     // a slow line must not keep anyone from the story: after a while it starts with whatever has arrived
     const patience = setTimeout(here, 12_000);
     return () => { clearTimeout(patience); sound.current = null; made.dispose(); };
-  }, []);
+  }, [woman]);
   useEffect(() => sound.current?.setVolume(muted || !ready ? 0 : volume), [muted, ready, volume]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.code === "Escape") { event.preventDefault(); finish(); } };

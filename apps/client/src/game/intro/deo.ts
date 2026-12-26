@@ -1,56 +1,22 @@
-import {
-  BufferGeometry, CapsuleGeometry, CatmullRomCurve3, Color, ConeGeometry, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial,
-  MeshStandardMaterial, Quaternion, SphereGeometry, TorusGeometry, TubeGeometry, Vector3,
-} from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { melt, settle, type Sdf } from "../sdf";
-import { noiseTexture } from "../wind";
+import { BufferAttribute, BufferGeometry, Bone, Color, Group, Mesh, MeshBasicMaterial, type MeshStandardMaterial, Quaternion, Skeleton, SkinnedMesh, Sphere, SphereGeometry, Vector3, type Object3D } from "three";
+import { BODY, CHEST, DEO_JOINTS, JAW, LIMB, RIBS, SKULL, type DeoKind } from "../creatures/deo-model";
+import { stoneMaterial, type DeoLook } from "../creatures/deo-skin";
+import { deoModel, deoNow } from "../creatures/dragon-orders";
 import { bendLimb } from "./poses";
 import { valueAt, type Track } from "./timeline";
 
-type P = readonly [x: number, y: number, z: number, r: number];
-/** distance to a limb that swells from one ball to the next */
-const between = ([ax, ay, az, ar]: P, [bx, by, bz, br]: P): Sdf => {
-  const dx = bx - ax, dy = by - ay, dz = bz - az, l2 = dx * dx + dy * dy + dz * dz || 1e-6;
-  return (x, y, z) => {
-    const k = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / l2));
-    return Math.hypot(x - ax - dx * k, y - ay - dy * k, z - az - dz * k) - ar - (br - ar) * k;
-  };
+const LOOKS: Record<DeoKind, DeoLook> = {
+  lord: { stone: "#6f6763", ash: 0.9, ember: "#ff3a06", horn: "#8d7a5e" },
+  ember: { stone: "#7d6152", ash: 0.35, ember: "#ff5a0c", horn: "#5d4a3a" },
+  cinder: { stone: "#6c7079", ash: 1, ember: "#ff2408", horn: "#a39a8a" },
 };
-/** Flesh over balls: every pair of neighbours is bridged, all of it melted together and roughened. */
-function flesh(source: BufferGeometry, links: readonly (readonly [P, P])[], blend: number, rough: number) {
-  const parts = links.map(([a, b]) => between(a, b));
-  const geometry = settle(source, (x, y, z) => {
-    let d = parts[0]!(x, y, z);
-    for (let i = 1; i < parts.length; i++) d = melt(d, parts[i]!(x, y, z), blend);
-    return d + rough * (Math.sin(x * 11 + y * 5) * Math.cos(z * 9 - y * 7) + 0.5 * Math.sin(x * 23 - z * 19 + y * 17));
-  });
-  geometry.deleteAttribute("uv");
-  return geometry;
-}
-const moved = (geometry: BufferGeometry, x: number, y: number, z: number) => geometry.translate(x, y, z);
-const plain = (geometry: BufferGeometry) => { const g = geometry.index ? geometry.toNonIndexed() : geometry; g.deleteAttribute("uv"); return g; };
-
-/** Charred hide, split by veins of heat that show brightest where the body is dark. */
-function hide(heat: { value: number }) {
-  const material = new MeshStandardMaterial({ color: "#3a2f33", roughness: 0.62, metalness: 0.05 });
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uHeat = heat;
-    shader.uniforms.uNoise = { value: noiseTexture() };
-    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vHide;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvHide = position;");
-    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nuniform float uHeat; uniform sampler2D uNoise; varying vec3 vHide;")
-      .replace("#include <color_fragment>", `#include <color_fragment>
-        vec4 coarse = texture2D(uNoise, vHide.xy * 0.33 + vHide.z * 0.21), grain = texture2D(uNoise, vHide.zy * 1.4 + vHide.x * 0.9);
-        diffuseColor.rgb *= 0.55 + 0.9 * grain.r;`)
-      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 0.7 + 0.6 * grain.g;")
-      .replace("#include <normal_fragment_maps>", "normal = normalize(normal + vec3(grain.ba - 0.5, 0.0) * 0.55);")
-      .replace("#include <emissivemap_fragment>", `
-        float vein = pow(max(0.0, 1.0 - abs(coarse.r * 2.0 - 1.0)), 34.0) * smoothstep(0.38, 0.72, coarse.g);
-        totalEmissiveRadiance += vec3(1.0, 0.16, 0.02) * vein * uHeat * 3.6;`);
-  };
-  material.customProgramCacheKey = () => "deo-hide-v2";
-  return material;
-}
+/** stands in while he is being sculpted, so that his shader is ready before he is */
+const nothing = () => {
+  const g = new BufferGeometry();
+  for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2], ["tone", 4], ["skinWeight", 4]] as const) g.setAttribute(name, new BufferAttribute(new Float32Array(3 * size), size));
+  return g.setAttribute("skinIndex", new BufferAttribute(new Uint8Array(12), 4));
+};
+let eyeball: SphereGeometry | null = null;
 
 export type DeoMood = "still" | "prowl" | "roar" | "charge" | "fall";
 
@@ -73,12 +39,17 @@ const bodyQ = new Quaternion(), chestQ = new Quaternion(), turn = new Quaternion
 export class Deo {
   readonly root = new Group();
   private readonly heat = { value: 1 };
-  private readonly body = new Group();
-  private readonly chest = new Group();
-  private readonly head = new Group();
-  private readonly jaw = new Group();
-  private readonly limbs: { upper: Group; lower: Group; end: Group }[] = [];
+  private readonly bones = DEO_JOINTS.map(() => new Bone());
+  private readonly body = this.bones[BODY]!;
+  private readonly chest = this.bones[CHEST]!;
+  private readonly ribs = this.bones[RIBS]!;
+  private readonly head = this.bones[SKULL]!;
+  private readonly jaw = this.bones[JAW]!;
+  private readonly limbs = [0, 1, 2, 3].map((i) => ({ upper: this.bones[LIMB + i * 3]!, lower: this.bones[LIMB + i * 3 + 1]!, end: this.bones[LIMB + i * 3 + 2]! }));
   private readonly eyes = new MeshBasicMaterial({ color: new Color(5, 0.55, 0.08), toneMapped: false });
+  private readonly skin: SkinnedMesh<BufferGeometry, MeshStandardMaterial>;
+  private readonly kind: DeoKind;
+  private close = true;
   /** hands and feet, in the giant's own space */
   private readonly reach = [0, 0, 0, 0].map(() => new Vector3());
   /** goes up by one at the moment either foot strikes the ground */
@@ -86,99 +57,33 @@ export class Deo {
   private phase = 0;
   private mood: DeoMood = "still";
   private since = 0;
-  private readonly materials: (MeshStandardMaterial | MeshBasicMaterial)[] = [];
 
-  constructor() {
-    const skin = hide(this.heat), horn = new MeshStandardMaterial({ color: "#8d7a5e", roughness: 0.42 }),
-      brass = new MeshStandardMaterial({ color: "#c08a3a", roughness: 0.3, metalness: 0.92 }),
-      cloth = new MeshStandardMaterial({ color: "#5b1a1c", roughness: 0.95, side: 2 }), maw = new MeshStandardMaterial({ color: "#2a0605", emissive: "#ff3a08", emissiveIntensity: 1.1, roughness: 0.6 });
-    this.materials.push(skin, horn, brass, cloth, maw, this.eyes);
-    const put = (parent: Group, geometry: BufferGeometry, material: MeshStandardMaterial | MeshBasicMaterial, shadow = true) => {
-      const mesh = new Mesh(geometry, material);
-      mesh.castShadow = mesh.receiveShadow = shadow;
-      parent.add(mesh);
-      return mesh;
-    };
-    const joint = (parent: Group, x: number, y: number, z: number) => { const g = new Group(); g.position.set(x, y, z); parent.add(g); return g; };
-    this.root.add(this.body);
-    this.body.position.y = 1.75;
-    this.body.add(this.chest);
-    // belly, ribs, the great shoulders and the hump behind the neck
-    put(this.chest, flesh(new SphereGeometry(1.5, 40, 30), [
-      [[0, 0, 0, 0.5], [0, 0.6, 0.08, 0.58]], [[0, 0.6, 0.08, 0.56], [0, 1.15, 0.12, 0.6]],
-      [[-0.78, 1.3, 0.08, 0.36], [0.78, 1.3, 0.08, 0.36]], [[0, 1.45, -0.2, 0.42], [0, 1.5, 0.35, 0.3]],
-      [[-0.32, 1.05, 0.46, 0.3], [-0.42, 1.12, 0.4, 0.3]], [[0.32, 1.05, 0.46, 0.3], [0.42, 1.12, 0.4, 0.3]],
-    ], 0.24, 0.012), skin);
-    // spines down the back
-    put(this.chest, mergeGeometries([0, 1, 2, 3, 4, 5].map((i) => {
-      const spine = new ConeGeometry(0.09, 0.42 - Math.abs(i - 3.4) * 0.05, 5);
-      spine.rotateX(-0.95 - (5 - i) * 0.12);
-      return plain(moved(spine, 0, 0.35 + i * 0.27, -0.5 - Math.sin(i * 0.62) * 0.2));
-    }))!, horn);
-    put(this.body, new TorusGeometry(0.55, 0.07, 8, 28).rotateX(Math.PI / 2), brass);
-    for (const side of [1, -1]) {
-      const flap = new CapsuleGeometry(0.34, 0.5, 3, 10);
-      flap.scale(1, 1, 0.12);
-      put(this.body, moved(flap, 0, -0.45, 0.5 * side), cloth);
-    }
-
-    const head = this.head;
-    head.position.set(0, 1.62, 0.5);
-    this.chest.add(head);
-    put(head, flesh(new SphereGeometry(0.62, 34, 26), [
-      [[0, 0.1, 0.02, 0.32], [0, 0.0, 0.24, 0.24]], [[-0.2, 0.13, 0.27, 0.09], [0.2, 0.13, 0.27, 0.09]],
-      [[0, 0.02, 0.36, 0.1], [0, -0.06, 0.46, 0.1]], [[-0.2, -0.06, 0.2, 0.13], [0.2, -0.06, 0.2, 0.13]],
-    ], 0.1, 0.008), skin);
+  constructor(kind: DeoKind = "lord") {
+    this.kind = kind;
+    DEO_JOINTS.forEach(({ parent, at }, i) => { const bone = this.bones[i]!; bone.position.set(...at); (parent < 0 ? this.root : this.bones[parent]!).add(bone); });
+    this.root.updateMatrixWorld(true);
+    const made = deoNow(kind), skin = (this.skin = new SkinnedMesh(made?.near ?? nothing(), stoneMaterial(this.heat, LOOKS[kind])));
+    skin.castShadow = skin.receiveShadow = true;
+    skin.boundingSphere = new Sphere(new Vector3(0, 2, 0.2), 3.6);
+    this.root.add(skin);
+    skin.bind(new Skeleton(this.bones));
+    if (!made) void deoModel(kind).then(() => { const empty = skin.geometry; this.detail(this.close, true); empty.dispose(); });
+    eyeball ??= new SphereGeometry(0.046, 14, 10).scale(1, 0.5, 0.8);
     for (const side of [-1, 1]) {
-      // horns sweep out, up and forward, thinning to a point
-      const curve = new CatmullRomCurve3([[0.2, 0.25, 0], [0.55, 0.42, -0.1], [0.78, 0.8, 0], [0.68, 1.15, 0.24]].map(([x, y, z]) => new Vector3(x! * side, y, z)));
-      const tube = new TubeGeometry(curve, 22, 1, 9), at = tube.getAttribute("position"), v = new Vector3(), c = new Vector3();
-      for (let i = 0; i < at.count; i++) {
-        const u = Math.floor(i / 10) / 22;
-        curve.getPointAt(u, c);
-        v.fromBufferAttribute(at, i).sub(c).multiplyScalar(0.115 * (1 - u) ** 0.8 + 0.006 + 0.007 * Math.sin(u * 70)).add(c);
-        at.setXYZ(i, v.x, v.y, v.z);
-      }
-      tube.computeVertexNormals();
-      put(head, tube, horn);
-      put(head, moved(new SphereGeometry(0.052, 12, 10), side * 0.145, 0.075, 0.395), this.eyes, false);
-      put(head, moved(new TorusGeometry(0.1, 0.018, 6, 16), side * 0.36, -0.14, 0.05), brass, false);
-      const ear = new ConeGeometry(0.09, 0.34, 6);
-      ear.scale(1, 1, 0.45);
-      ear.rotateZ(-side * 1.25);
-      put(head, moved(ear, side * 0.43, 0.08, 0.02), skin);
-    }
-    const jaw = this.jaw;
-    jaw.position.set(0, -0.08, 0.12);
-    head.add(jaw);
-    put(jaw, flesh(new SphereGeometry(0.4, 20, 16), [[[-0.13, -0.08, 0.06, 0.1], [0, -0.13, 0.28, 0.1]], [[0.13, -0.08, 0.06, 0.1], [0, -0.13, 0.28, 0.1]]], 0.07, 0.005), skin);
-    put(head, moved(new SphereGeometry(0.15, 14, 10), 0, -0.09, 0.27), maw, false);
-    put(jaw, mergeGeometries([-0.13, 0.13, -0.05, 0.05].map((x, i) => plain(moved(new ConeGeometry(i < 2 ? 0.035 : 0.02, i < 2 ? 0.26 : 0.1, 6), x, i < 2 ? 0.07 : 0, i < 2 ? 0.29 : 0.36))))!, horn, false);
-
-    const claws = (length: number, spread: number, forward: number) => mergeGeometries([-1, 0, 1].map((i) => {
-      const claw = new ConeGeometry(0.05, length, 6);
-      claw.rotateX(Math.PI / 2 + 0.35);
-      return plain(moved(claw, i * spread, -0.1, forward));
-    }))!;
-    for (const side of [-1, 1]) {
-      const upper = joint(this.chest, side * 0.98, 1.32, 0.08), lower = joint(upper, 0, -0.92, 0), end = joint(lower, 0, -0.95, 0);
-      put(upper, flesh(new CapsuleGeometry(0.42, 0.8, 8, 18).translate(0, -0.45, 0), [[[0, 0.02, 0, 0.32], [0, -0.42, 0.04, 0.27]], [[0, -0.42, 0.03, 0.25], [0, -0.92, 0, 0.2]]], 0.14, 0.01), skin);
-      put(lower, flesh(new CapsuleGeometry(0.36, 0.8, 8, 18).translate(0, -0.45, 0), [[[0, 0, 0, 0.21], [0, -0.32, 0, 0.27]], [[0, -0.32, 0, 0.26], [0, -0.92, 0, 0.15]]], 0.12, 0.01), skin);
-      put(lower, moved(new TorusGeometry(0.18, 0.055, 8, 20).rotateX(Math.PI / 2), 0, -0.8, 0), brass);
-      put(end, flesh(new IcosahedronGeometry(0.42, 5), [[[0, -0.02, 0, 0.16], [0, -0.2, 0.05, 0.19]], [[-0.14, -0.24, 0.1, 0.075], [-0.17, -0.42, 0.18, 0.06]], [[0, -0.26, 0.12, 0.08], [0, -0.48, 0.2, 0.06]], [[0.14, -0.24, 0.1, 0.075], [0.17, -0.42, 0.18, 0.06]]], 0.06, 0.006), skin);
-      put(end, claws(0.24, 0.165, 0.28).translate(0, -0.36, 0), horn);
-      this.limbs.push({ upper, lower, end });
-    }
-    for (const side of [-1, 1]) {
-      const upper = joint(this.body, side * 0.36, -0.12, 0), lower = joint(upper, 0, -0.78, 0.04), end = joint(lower, 0, -0.72, -0.04);
-      put(upper, flesh(new CapsuleGeometry(0.42, 0.66, 8, 18).translate(0, -0.4, 0), [[[0, 0, 0, 0.36], [0, -0.4, 0.04, 0.3]], [[0, -0.4, 0.04, 0.28], [0, -0.78, 0.02, 0.21]]], 0.14, 0.01), skin);
-      put(lower, flesh(new CapsuleGeometry(0.34, 0.6, 8, 18).translate(0, -0.35, 0), [[[0, 0, 0, 0.21], [0, -0.26, -0.05, 0.23]], [[0, -0.26, -0.04, 0.21], [0, -0.7, 0, 0.14]]], 0.12, 0.01), skin);
-      put(end, flesh(new SphereGeometry(0.5, 20, 14), [[[0, -0.02, 0, 0.15], [0, -0.05, 0.14, 0.16]], [[-0.1, -0.08, 0.2, 0.1], [0.1, -0.08, 0.2, 0.1]], [[0, -0.07, 0.1, 0.12], [0, -0.09, 0.32, 0.09]]], 0.09, 0.006), skin);
-      put(end, claws(0.2, 0.12, 0.42).translate(0, -0.03, 0), horn);
-      this.limbs.push({ upper, lower, end });
+      const eye = new Mesh(eyeball, this.eyes);
+      eye.position.set(side * 0.13, 0.07, 0.305);
+      eye.rotation.z = side * 0.28;
+      this.head.add(eye);
     }
     // feet level with the ground
     this.root.scale.setScalar(SCALE);
+  }
+  /** a quarter of the triangles for a giant who is far away */
+  detail(close: boolean, fresh = false) {
+    if (close === this.close && !fresh) return;
+    this.close = close;
+    const made = deoNow(this.kind);
+    if (made) this.skin.geometry = close ? made.near : made.far;
   }
 
   /** `speed` in m/s drives the stride so the feet keep up with the ground. */
@@ -196,7 +101,7 @@ export class Deo {
     // the first foot comes down as the round begins, the other half way through it; a cut is not a step
     if (going && dt < 0.5 && Math.floor(this.phase * 2) !== before) this.footfalls++;
     const c = this.phase, s = Math.sin(c * TAU), beat = going * Math.cos((c - down / 2) * 2 * TAU), k = 1 - Math.exp(-dt * (run || fall ? 26 : open || coil ? 30 : 9));
-    const ease = (g: Group, axis: "x" | "y" | "z", to: number) => { g.rotation[axis] += (to - g.rotation[axis]) * k; };
+    const ease = (g: Object3D, axis: "x" | "y" | "z", to: number) => { g.rotation[axis] += (to - g.rotation[axis]) * k; };
     const { body, chest } = this;
     // lowest over the planted foot, highest between the steps
     body.position.y += ((run ? 1.4 : walk ? 1.6 : 1.72) - beat * (run ? 0.13 : 0.05) + breath * 0.012 - coil * 0.34 - open * 0.14 - fall * 0.2 - body.position.y) * k;
@@ -211,6 +116,10 @@ export class Deo {
     ease(this.head, "x", -0.12 - run * (0.3 + beat * 0.09) + coil * 0.5 - open * 0.1 - Math.max(0, burst - 0.85) * 1.3 - loose * 0.5 + breath * 0.02);
     ease(this.head, "y", -s * run * 0.22 + open * Math.sin(time * 17) * 0.06 + loose * Math.sin(t * 9) * 0.3 + (mood === "still" ? Math.sin(time * 0.7) * 0.12 : 0));
     ease(this.jaw, "x", 0.06 + open * (0.72 + Math.sin(time * 31) * 0.06) + run * (0.3 + beat * 0.08) + fall * 0.6);
+
+    // the breastplate lifts with every breath, slow and deep
+    const full = 1 + (Math.sin(time * 1.9 - 0.5) * 0.5 + 0.5) * (0.035 + run * 0.02) + open * 0.05;
+    this.ribs.scale.set(1 + (full - 1) * 0.5, full, 1 + (full - 1) * 1.6);
 
     bodyQ.setFromEuler(body.rotation); chestQ.copy(bodyQ).multiply(turn.setFromEuler(chest.rotation));
     for (let i = 0; i < 2; i++) {
@@ -256,7 +165,9 @@ export class Deo {
     this.eyes.color.setRGB(5 * lit, 0.55 * lit, 0.08 * lit);
   }
   dispose() {
-    this.root.traverse((o) => { if (o instanceof Mesh) o.geometry.dispose(); });
-    for (const material of this.materials) material.dispose();
+    // the sculpted stone is shared and stays
+    this.skin.material.dispose();
+    this.eyes.dispose();
+    this.skin.skeleton.dispose();
   }
 }

@@ -10,17 +10,16 @@ import { BuildingProxy } from "../Buildings";
 import { Decor, InstancedRocks, InstancedTrees, TREE_COLORS, getTreeGeo } from "../World";
 import { Grass } from "../Grass";
 import { LodTicker } from "../lod";
-import { sword } from "../avatar-parts";
 import { Ocean } from "../Ocean";
 import { slabGeometry } from "../sdf";
 import { groundMaterial, leafMaterial, leafShadowMaterial, shared } from "../materials";
 import type { RenderQuality } from "../lod-policy";
 
-const rand = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
-type V = [number, number, number];
+export const rand = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+export type V = [number, number, number];
 
 /** Collects boxes and pipes by material, then draws each material once. */
-class Kit {
+export class Kit {
   private readonly parts = new Map<Material, BufferGeometry[]>();
   add(material: Material, geometry: BufferGeometry, at: V = [0, 0, 0], turn: V = [0, 0, 0]) {
     const g = geometry.index ? geometry.toNonIndexed() : geometry;
@@ -36,12 +35,12 @@ class Kit {
   box(material: Material, size: V, at: V, turn?: V) { return this.add(material, new BoxGeometry(...size), at, turn); }
   build() { return [...this.parts].map(([material, list]) => ({ material, geometry: mergeGeometries(list)! })); }
 }
-function Built({ kit, castShadow = true }: { kit: Kit; castShadow?: boolean }) {
+export function Built({ kit, castShadow = true }: { kit: Kit; castShadow?: boolean }) {
   const meshes = useMemo(() => kit.build(), [kit]);
   useEffect(() => () => meshes.forEach((m) => m.geometry.dispose()), [meshes]);
   return <>{meshes.map((m, i) => <mesh key={i} geometry={m.geometry} material={m.material} castShadow={castShadow} receiveShadow />)}</>;
 }
-function Instances({ geometry, material, at, castShadow = true, depth }: {
+export function Instances({ geometry, material, at, castShadow = true, depth }: {
   geometry: BufferGeometry; material: Material; at: readonly { p: V; s?: number | V; r?: V; c?: string }[]; castShadow?: boolean; depth?: Material;
 }) {
   const ref = useRef<InstancedMesh>(null);
@@ -61,7 +60,7 @@ function Instances({ geometry, material, at, castShadow = true, depth }: {
   }, [at]);
   return <instancedMesh ref={ref} args={[geometry, material, at.length]} castShadow={castShadow} receiveShadow customDepthMaterial={depth as never} dispose={null} />;
 }
-function drawn(width: number, height: number, paint: (g: CanvasRenderingContext2D) => void) {
+export function drawn(width: number, height: number, paint: (g: CanvasRenderingContext2D) => void) {
   const canvas = document.createElement("canvas");
   canvas.width = width; canvas.height = height;
   paint(canvas.getContext("2d")!);
@@ -70,7 +69,7 @@ function drawn(width: number, height: number, paint: (g: CanvasRenderingContext2
   texture.anisotropy = 4;
   return texture;
 }
-const plain = (color: string, roughness: number, metalness = 0, extra: object = {}) => new MeshStandardMaterial({ color, roughness, metalness, ...extra });
+export const plain = (color: string, roughness: number, metalness = 0, extra: object = {}) => new MeshStandardMaterial({ color, roughness, metalness, ...extra });
 
 // ------------------------------------------------ Lahore bazaar ------------------------------------------------
 const ROWS = 9, SHOP = 5.2, FRONT = 3.7, STORE_ROW = 5;
@@ -225,7 +224,7 @@ function Rickshaw({ position, turn }: { position: V; turn: number }) {
 export const CLIFF = 42, SEA_LEVEL = -16;
 /** Everything grows clear of this strip, so the chase always has ground to run on. */
 const clear = (z: number) => Math.abs(z) > 2.3;
-function fernGeometry() {
+export function fernGeometry() {
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
   for (let f = 0; f < 9; f++) {
     const a = f / 9 * Math.PI * 2 + rand(f) * 0.5, length = 0.8 + rand(f + 4) * 0.45, cx = Math.cos(a), sz = Math.sin(a), first = pos.length / 3;
@@ -304,80 +303,6 @@ function trunkGeometry() {
   g.setAttribute("color", new Float32BufferAttribute(new Float32Array(at.count * 3).fill(1), 3));
   return g;
 }
-
-// ------------------------------------------------ an empty house ------------------------------------------------
-export interface HouseState { /** 0 closed, 1 open */ door: number; /** the old clothes, thrown over the screen */ drape: number; /** the sword is still on its stand */ sword: boolean }
-export const HOUSE_TABLE: V = [1.6, 0.8, -0.85];
-/** the middle of the grip; the blade points to +x, along the north wall */
-export const SWORD_STAND: V = [0.642, 1.05, -2.434];
-/** One room: a door, a sunny window, a table with folded clothes, a screen to change behind and a sword on its stand. */
-export function House({ state }: { state: HouseState }) {
-  const door = useRef<Object3D>(null), drape = useRef<Object3D>(null), blade = useRef<Object3D>(null);
-  const { room, leaf, cloth, rest } = useMemo(() => {
-    const kit = new Kit(), wall = shared("plaster", 2.6, "#cbb894", 0.5), beam = shared("timber", 1.3, "#5d4029", 0.5), plank = shared("wood", 1.5, "#8d6844", 0.5), stone = shared("stone", 1.4, "#8e877c", 0.5), linen = shared("canvas", 0.9, "#d9cba8", 0.6), rug = shared("canvas", 0.5, "#7d2b26", 0.6),
-      iron = plain("#2a2826", 0.5, 0.8), clay = plain("#a4603c", 0.8), flame = plain("#ffd9a0", 0.6, 0, { emissive: new Color("#ff9a3c"), emissiveIntensity: 3.4 });
-    const X = 3.2, Z = 2.8, H = 2.8;
-    kit.box(plank, [X * 2, 0.1, Z * 2], [0, -0.05, 0]).box(plank, [X * 2 + 0.4, 0.12, Z * 2 + 0.4], [0, H + 0.06, 0]).box(groundish, [60, 0.1, 40], [0, -0.09, Z + 20.1]);
-    kit.box(wall, [0.2, H, Z * 2 + 0.4], [-X - 0.1, H / 2, 0]).box(wall, [X * 2, H, 0.2], [0, H / 2, -Z - 0.1]);
-    // south wall, with the doorway at x = -1.2
-    kit.box(wall, [1.5, H, 0.2], [-2.45, H / 2, Z + 0.1]).box(wall, [3.9, H, 0.2], [1.25, H / 2, Z + 0.1]).box(wall, [1, 0.6, 0.2], [-1.2, H - 0.3, Z + 0.1]);
-    kit.box(beam, [0.12, 2.24, 0.3], [-1.74, 1.12, Z + 0.08]).box(beam, [0.12, 2.24, 0.3], [-0.66, 1.12, Z + 0.08]).box(beam, [1.3, 0.14, 0.3], [-1.2, 2.24, Z + 0.08]).box(stone, [1.5, 0.08, 0.7], [-1.2, -0.02, Z + 0.45]);
-    // east wall, with the window that lights the room
-    kit.box(wall, [0.2, 1.05, Z * 2], [X + 0.1, 0.525, 0]).box(wall, [0.2, 0.75, Z * 2], [X + 0.1, H - 0.375, 0]).box(wall, [0.2, 1, 2.5], [X + 0.1, 1.55, -1.55]).box(wall, [0.2, 1, 1.4], [X + 0.1, 1.55, 2.1]);
-    kit.box(beam, [0.26, 0.1, 1.3], [X + 0.05, 1.05, 0.55]).box(beam, [0.26, 0.1, 1.3], [X + 0.05, 2.05, 0.55]).box(beam, [0.07, 1, 0.05], [X + 0.1, 1.55, 0.55]).box(beam, [0.07, 0.05, 1.1], [X + 0.1, 1.55, 0.55]);
-    for (const z of [-1.9, 0, 1.9]) kit.box(beam, [X * 2, 0.17, 0.17], [0, H - 0.08, z]);
-    for (const x of [-X + 0.07, X - 0.07]) for (const z of [-Z + 0.07, Z - 0.07]) kit.box(beam, [0.16, H, 0.16], [x, H / 2, z]);
-    // table, stool, chest, bed, shelf with pots
-    const [tx, ty, tz] = HOUSE_TABLE;
-    kit.box(plank, [1.35, 0.06, 0.7], [tx, ty - 0.03, tz]);
-    for (const x of [-0.58, 0.58]) for (const z of [-0.26, 0.26]) kit.box(beam, [0.08, ty - 0.06, 0.08], [tx + x, (ty - 0.06) / 2, tz + z]);
-    kit.box(rug, [2.1, 0.015, 1.3], [0.2, 0.008, 0.9]).box(beam, [1.1, 0.5, 0.55], [2.4, 0.25, -2.4]).box(iron, [1.12, 0.05, 0.57], [2.4, 0.38, -2.4]);
-    kit.box(plank, [1.5, 0.05, 0.28], [0.4, 1.75, -2.65]);
-    for (let i = 0; i < 4; i++) kit.add(i % 2 ? clay : stone, new CylinderGeometry(0.09, 0.07, 0.2 + rand(i) * 0.1, 14), [-0.15 + i * 0.36, 1.89, -2.65]);
-    kit.add(iron, new CylinderGeometry(0.07, 0.09, 0.04, 14), [tx + 0.48, ty + 0.02, tz - 0.12]).add(flame, new SphereGeometry(0.028, 10, 8).scale(1, 1.9, 1), [tx + 0.48, ty + 0.21, tz - 0.12]).add(linen, new CylinderGeometry(0.024, 0.026, 0.14, 10), [tx + 0.48, ty + 0.1, tz - 0.12]);
-    // the folding screen: three panels of cloth in wooden frames, taller than the shoulders
-    for (let i = 0; i < 3; i++) {
-      const turn = i % 2 ? 0.34 : -0.34, at: V = [-2.68 + i * 0.86, 0, -0.95];
-      const place = (size: V, dx: number, y: number) => new BoxGeometry(...size).translate(dx, y, 0).rotateY(turn).translate(...at);
-      kit.add(linen, place([0.8, 1.42, 0.02], 0, 0.84));
-      for (const x of [-0.42, 0.42]) kit.add(beam, place([0.055, 1.66, 0.055], x, 0.83));
-      for (const y of [0.14, 1.56]) kit.add(beam, place([0.86, 0.06, 0.045], 0, y));
-    }
-    // a low cupboard with a red cloth, and on it the stand: two forked uprights the sword lies across
-    const [sx, sy, sz] = SWORD_STAND, mid = sx - 0.29;
-    kit.box(plank, [1.16, 0.7, 0.36], [mid, 0.35, sz - 0.05]).box(beam, [1.24, 0.05, 0.42], [mid, 0.725, sz - 0.05]).box(rug, [0.86, 0.012, 0.424], [mid, 0.756, sz - 0.05]).box(rug, [0.86, 0.22, 0.008], [mid, 0.65, sz + 0.166]);
-    kit.box(beam, [0.72, 0.035, 0.17], [mid, 0.78, sz]).box(beam, [0.5, 0.035, 0.03], [mid, 0.9, sz]);
-    for (const x of [sx - 0.12, sx - 0.52]) kit.box(beam, [0.035, sy - 0.81, 0.05], [x, (sy + 0.77) / 2, sz]).box(beam, [0.035, 0.055, 0.016], [x, sy, sz + 0.02]).box(beam, [0.035, 0.055, 0.016], [x, sy, sz - 0.02]);
-    const rest = new Kit(), { blade, hilt, grip } = sword();
-    for (const [material, part] of [[plain("#dfe6ea", 0.22, 0.95), blade], [plain("#a9823f", 0.32, 0.9), hilt], [plain("#3a2118", 0.75), grip]] as const) rest.add(material, part.clone(), [0, 0, 0], [0, 0, Math.PI / 2]);
-    const leaf = new Kit();
-    for (let i = 0; i < 5; i++) leaf.box(plank, [0.185, 2.1, 0.05], [0.1 + i * 0.19, 1.09, 0]);
-    for (const y of [0.45, 1.75]) leaf.box(iron, [0.86, 0.07, 0.07], [0.45, y, 0]);
-    leaf.add(iron, new TorusGeometry(0.06, 0.012, 6, 16), [0.86, 1.05, 0.05]);
-    // the kameez hangs over the top rail, front and back
-    const cloth = new PlaneGeometry(0.62, 1.1, 14, 20), at = cloth.getAttribute("position");
-    for (let i = 0; i < at.count; i++) {
-      const x = at.getX(i), along = at.getY(i), side = Math.sign(along) || 1, down = Math.max(0, Math.abs(along) - 0.05);
-      at.setXYZ(i, x * (1 + down * 0.25), 0.045 - down + Math.min(Math.abs(along), 0.05) * -0.2, side * (0.05 + down * 0.05) + Math.sin(x * 26 + side) * 0.02 * (0.4 + down * 2));
-    }
-    cloth.computeVertexNormals();
-    return { room: kit, leaf, cloth, rest };
-  }, []);
-  const hung = useMemo(() => shared("canvas", 0.6, "#d9d2c0", 0.4).clone() as MeshStandardMaterial, []);
-  useEffect(() => { hung.side = DoubleSide; hung.vertexColors = false; return () => { cloth.dispose(); hung.dispose(); }; }, [cloth, hung]);
-  useFrame(() => {
-    if (door.current) door.current.rotation.y = state.door * 1.75;
-    if (blade.current) blade.current.visible = state.sword;
-    if (drape.current) { drape.current.visible = state.drape > 0; drape.current.position.y = 1.6 + (1 - state.drape) * 0.55; drape.current.rotation.z = (1 - state.drape) * 0.5; }
-  });
-  return <>
-    <Built kit={room} />
-    <group ref={door as never} position={[-1.68, 0, 2.78]}><Built kit={leaf} /></group>
-    <group ref={blade as never} position={SWORD_STAND}><Built kit={rest} /></group>
-    <group ref={drape as never} position={[-1.82, 1.6, -0.95]} rotation={[0, 0.34, 0]}><mesh geometry={cloth} material={hung} castShadow receiveShadow /></group>
-  </>;
-}
-const groundish = plain("#6f7f4a", 1);
 
 // ------------------------------------------------ the village, where the game begins ------------------------------------------------
 export function Village({ quality, reducedMotion }: { quality: RenderQuality; reducedMotion: boolean }) {

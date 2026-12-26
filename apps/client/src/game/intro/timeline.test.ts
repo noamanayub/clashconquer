@@ -35,6 +35,10 @@ test("the story uses every composition rule, keeps its lines apart and readable 
     assert.ok(to - from >= caption.length / 18, `${id}: caption is gone before it can be read`);
     assert.ok(i === LINES.length - 1 || to <= LINES[i + 1]!.from, `${id}: still speaking when the next line starts`);
   });
+  // the hero may be a woman or a man: the story says "you"
+  for (const { id, caption } of LINES) assert.doesNotMatch(caption, /\b(he|him|his|she|her|hers)\b/i, id);
+  // hill and broken house first, then the market, then the place where the game begins
+  assert.deepEqual([...new Set(SHOTS.slice(SHOTS.findIndex(({ id }) => id === "quiet") + 1).map(({ act }) => act))], ["house", "market", "village"]);
   const last = SHOTS.at(-1)!.hero.path.at(-1)![1];
   assert.deepEqual(last, [SPAWN[0], SPAWN[2]]);
 });

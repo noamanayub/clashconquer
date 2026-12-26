@@ -51,12 +51,30 @@ class Clip {
   }
 }
 
+/** flat on the back, one knee up */
+const LYING: Partial<Frame> = { hips: [0.02, 0.135, -0.56], turn: [-1.54, 0.12, 0.08], chest: [0.02, 0.1, 0.1], head: [0.02, 0.75, 0.12],
+  armL: { to: [-0.56, 0.05, -0.84], pole: [-0.5, -0.2, -1], curl: 0.35 }, armR: { to: [0.47, 0.05, -1.3], pole: [1, -0.2, 0.35], curl: 0.4 },
+  legL: { to: [-0.27, ANKLE + 0.01, -0.1], pole: [-0.75, 0.7, 0.1], dir: [-0.75, 0.05, 0.6], flat: 0.7 }, legR: { to: [0.24, 0.085, 0.25], pole: [0.45, 1, 0], dir: [0.7, 0.75, 0.1], flat: 0 } };
 const UPRIGHT: Partial<Limb> = { to: [0.05, 1.2, 0.36], pole: [1, -0.25, -0.35], dir: [-0.05, 1, 0.08], grip: 1, curl: 1 };
 export const CLIPS: Record<PoseName, Clip> = {
+  slide: new Clip([
+    { at: 0 },
+    // a heel shoots forward and the arms fly up
+    { at: 0.1, hips: [0, 0.8, -0.1], turn: [-0.12, 0.08, 0.06], chest: [0.3, 0.1, 0], head: [0.25, 0, 0], armL: { to: [-0.56, 1.2, 0.12], pole: [-0.5, -0.4, -1], curl: 0.05 }, armR: { to: [0.54, 1.08, -0.04], pole: [0.5, -0.3, -1], curl: 0.05 },
+      legL: { to: [-0.13, ANKLE, 0.02] }, legR: { to: [0.13, 0.13, 0.28], pole: [0.1, 0.3, 1], dir: [0.08, 0.45, 1], flat: 0.3 } },
+    { at: 0.24, hips: [0.02, 0.42, -0.36], turn: [-0.45, 0.12, 0.08], chest: [0.42, 0.1, 0], head: [0.2, 0.1, 0], armL: { to: [-0.66, 0.86, -0.42], pole: [-0.4, 0.3, -1] }, armR: { to: [0.58, 0.42, -0.72], pole: [0.6, 0.2, -1] },
+      legL: { to: [-0.16, 0.08, 0.2], pole: [-0.2, 1, 0.4], dir: [-0.1, 0.3, 1], flat: 0.5 }, legR: { to: [0.17, 0.16, 0.34], pole: [0.2, 1, 0.3], dir: [0.1, 0.5, 1] } },
+    // on the seat, digging in with heels and one hand
+    { at: 0.36, hips: [0.02, 0.17, -0.46], turn: [-0.72, 0.18, 0.1], chest: [0.42, 0.12, -0.05], head: [0.3, 0.05, 0], armL: { to: [-0.72, 0.62, -0.62] }, armR: { to: [0.52, 0.06, -0.92], pole: [0.7, 0.3, -1], dir: [0.6, 0, -0.8], flat: 0.8 },
+      legL: { to: [-0.18, 0.09, 0.16] }, legR: { to: [0.2, 0.2, 0.3] } },
+    // a stone throws the other side up
+    { at: 0.55, hips: [-0.02, 0.27, -0.48], turn: [-0.66, -0.26, -0.16], chest: [0.36, -0.16, 0.08], head: [0.24, -0.1, 0.05], armL: { to: [-0.54, 0.08, -0.86], pole: [-0.7, 0.3, -1], dir: [-0.6, 0, -0.8], flat: 0.6 }, armR: { to: [0.68, 0.74, -0.56], pole: [0.4, 0.3, -1], flat: 0 },
+      legL: { to: [-0.2, 0.24, 0.26] }, legR: { to: [0.18, 0.1, 0.12] } },
+    { at: 0.74, hips: [0.02, 0.16, -0.5], turn: [-0.96, 0.1, 0.1], chest: [0.4, 0.06, 0], head: [0.34, 0.1, 0], armL: { to: [-0.66, 0.4, -0.92], flat: 0.2 }, armR: { to: [0.64, 0.36, -0.94] }, legL: { to: [-0.22, 0.14, 0.1] }, legR: { to: [0.22, 0.2, 0.24] } },
+    { at: 1, ...LYING },
+  ]),
   getup: new Clip([
-    { at: 0, hips: [0.02, 0.135, -0.56], turn: [-1.54, 0.12, 0.08], chest: [0.02, 0.1, 0.1], head: [0.02, 0.75, 0.12],
-      armL: { to: [-0.56, 0.05, -0.84], pole: [-0.5, -0.2, -1], curl: 0.35 }, armR: { to: [0.47, 0.05, -1.3], pole: [1, -0.2, 0.35], curl: 0.4 },
-      legL: { to: [-0.27, ANKLE + 0.01, -0.1], pole: [-0.75, 0.7, 0.1], dir: [-0.75, 0.05, 0.6], flat: 0.7 }, legR: { to: [0.24, 0.085, 0.25], pole: [0.45, 1, 0], dir: [0.7, 0.75, 0.1], flat: 0 } },
+    { at: 0, ...LYING },
     { at: 0.1, chest: [0.08, 0.1, 0.06], head: [0.12, 0.5, 0.1], armR: { to: [0.55, 0.05, -1.24], pole: [1, -0.1, 0.8] } },
     { at: 0.2, hips: [0.02, 0.14, -0.56], turn: [-1.42, 0.2, 0.04], chest: [0.3, 0.12, 0], head: [0.45, 0.2, 0], armL: { to: [-0.42, 0.1, -0.72] }, armR: { to: [0.72, 0.06, -1.0], pole: [0, 0.1, -1], curl: 0.2 },
       legL: { to: [-0.16, ANKLE, -0.02], pole: [-0.3, 1, 0.1], dir: [-0.2, 0, 1], flat: 1 } },
@@ -130,29 +148,19 @@ export const CLIPS: Record<PoseName, Clip> = {
 };
 
 /** The parts of an Avatar a pose moves. The bones' own values are kept, and given back before the Avatar poses itself again. */
-export interface Rig { bones: Bone[]; pivot: Object3D; fists: Mesh[]; shadows: Object3D[]; /** cape and tabard, each with the bone it hangs from */ cloth: { mesh: Object3D; from: Bone; was: Matrix4 }[]; blade: Object3D | null; scabbard: Object3D | null; kept: Quaternion[]; at: Vector3; posed: boolean }
+export interface Rig { bones: Bone[]; pivot: Object3D; fists: Mesh[]; shadows: Object3D[]; blade: Object3D | null; scabbard: Object3D | null; kept: Quaternion[]; at: Vector3; posed: boolean }
 export function rigOf(bones: Bone[]): Rig {
   const pivot = bones[0]!.parent!, scabbard = bones[1]!.children.find((o) => !bones.includes(o as Bone) && o.type === "Bone" && o.children.some((c) => c.type === "Group")) ?? null;
   return {
     bones, pivot, scabbard, blade: scabbard?.children.find((o) => o.type === "Group") ?? null, fists: [5, 8].flatMap((i) => bones[i]!.children.filter((o): o is Mesh => !!(o as Mesh).morphTargetInfluences?.length).slice(0, 1)),
     shadows: pivot.parent?.children.filter((o) => o.type === "Mesh") ?? [],
-    cloth: (pivot.parent?.parent?.children.filter((o) => o.type === "Mesh") ?? []).slice(0, 2).map((mesh, i) => ({ mesh, from: bones[i ? 0 : 1]!, was: new Matrix4() })),
     kept: [pivot, ...bones].map(() => new Quaternion()), at: new Vector3(), posed: false,
   };
 }
 export function keep(rig: Rig) {
   rig.kept[0]!.copy(rig.pivot.quaternion); rig.at.copy(rig.pivot.position);
   for (let i = 0; i < rig.bones.length; i++) rig.kept[i + 1]!.copy(rig.bones[i]!.quaternion);
-  // the avatar has just hung its cape from these
-  for (const { from, was } of rig.cloth) was.copy(from.matrixWorld);
   rig.posed = true;
-}
-/** The avatar hung its cape before the pose; take it along with the back it hangs from. */
-export function carryCloth(rig: Rig) {
-  for (const { mesh, from, was } of rig.cloth) {
-    from.updateWorldMatrix(true, false);
-    m.copy(mesh.parent!.matrixWorld).invert().multiply(from.matrixWorld).multiply(was.invert()).multiply(mesh.parent!.matrixWorld).decompose(mesh.position, mesh.quaternion, mesh.scale);
-  }
 }
 export function giveBack(rig: Rig) {
   if (!rig.posed) return;

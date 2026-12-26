@@ -23,13 +23,15 @@ $lines = @(
  @('cliff','Mark','+12%','+14%','No way out!'),
  @('plan','Mark','-6%','-4%','Too heavy. <break time="350ms"/> It won''t be able to stop.'),
  @('charge','Mark','+12%','+16%','Come on, then!'),
- @('quiet','George','-15%','-7%','He let the cliff <break time="120ms"/> do the fighting.'),
- @('arrival','George','-12%','-5%','Beyond the trees: <break time="200ms"/> smoke, <break time="100ms"/> fires, <break time="100ms"/> people.'),
+ @('quiet','George','-15%','-7%','You let the cliff <break time="120ms"/> do the fighting.'),
+ @('morning','George','-14%','-7%','Morning came. <break time="350ms"/> Home did not.'),
+ @('ruin','Mark','-2%','-3%','A house. <break time="350ms"/> Or what''s left of one.'),
  @('gate','Mark','-6%','+3%','People. <break time="300ms"/> Real people.'),
  @('door','Mark','-4%','+6%','Hello? <break time="500ms"/> Is anyone home?'),
- @('pick','George','-12%','-6%','Clothes, folded and waiting. <break time="250ms"/> Just his size.'),
- @('change','George','-12%','-6%','Behind the screen, <break time="120ms"/> he left the last of Lahore.'),
- @('sword','George','-13%','-7%','And a sword, <break time="150ms"/> that had waited even longer.'),
+ @('pick','George','-12%','-6%','Clothes, folded and waiting. <break time="250ms"/> Just your size.'),
+ @('change','George','-12%','-6%','Behind the screen, <break time="120ms"/> you left the last of Lahore.'),
+ @('sword','George','-13%','-7%','And a sword. <break time="250ms"/> Only wood, <break time="100ms"/> but yours.'),
+ @('market','George','-12%','-5%','Past the hill: <break time="200ms"/> smoke, <break time="100ms"/> bread, <break time="100ms"/> voices.'),
  @('ready','Mark','-6%','-3%','All right. <break time="350ms"/> Let''s go.'),
  @('title','George','-14%','-7%','Your story <break time="80ms"/> starts here.'),
  @('effort','Mark','+30%','+20%','Hah!'),
@@ -38,6 +40,8 @@ $lines = @(
  @('crowd3','David','0%','0%','Two cups of tea for the table outside and one more without sugar, and tell him to bring the bread when it is ready'),
  @('crowd4','Susan','+4%','+3%','We should go home before it gets dark, your mother is waiting and we still need to buy the vegetables for tomorrow')
 )
+# the same lines for a hero who is a woman; Susan takes her time, so she is asked to hurry a little
+$lines += $lines | ? { $_[1] -eq 'Mark' } | % { ,@("$($_[0])-w", 'Susan', ('{0:+0;-0}%' -f ([int]$_[2].Trim('%') + 18)), $_[3], $_[4]) }
 foreach ($l in $lines) {
   $syn.Voice = $all | ? { $_.DisplayName -like "*$($l[1])*" } | select -First 1
   $ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$($syn.Voice.Language)'><prosody rate='$($l[2])' pitch='$($l[3])'>$($l[4])</prosody></speak>"

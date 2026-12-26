@@ -104,15 +104,16 @@ def breath(s=0.5, out=False):
     f = [(0, 900), (s * 0.5, 1900), (s, 1500)] if not out else [(0, 1700), (s, 700)]
     return moving(noise(s), f, 0.6, 20) * env(s, [(0, 0), (s * (0.6 if not out else 0.15), 1), (s, 0)])
 def voices():
-    rooms = {"lahore": None, "street": None, "window": None, "quiet": None, "arrival": None, "pick": None, "change": None, "sword": None, "title": None,
-             "blackout": "street", "redsky": "street", "taken": "street", "wake": "forest", "eyes": "forest", "chase": "forest", "gate": "street", "cliff": "cliff", "plan": "cliff", "charge": "cliff", "door": "house", "ready": "house"}
-    for name, where in rooms.items():
-        x = band(level(read(name)), 75)
+    rooms = {"lahore": None, "street": None, "window": None, "quiet": None, "morning": None, "pick": None, "change": None, "sword": None, "market": None, "title": None,
+             "blackout": "street", "redsky": "street", "taken": "street", "wake": "forest", "eyes": "forest", "chase": "forest", "gate": "street", "cliff": "cliff", "plan": "cliff", "charge": "cliff", "ruin": "forest", "door": "forest", "ready": "house"}
+    # a hero who is a woman speaks with her own voice: the same lines again, in files ending with -w
+    for file, name, where in [(n, n, w) for n, w in rooms.items()] + [(f"{n}-w", n, w) for n, w in rooms.items() if w]:
+        x = band(level(read(file)), 75)
         if where is None:   # narrator: close, warm
-            x = x + 0.35 * band(x, 110, 260) + 0.12 * band(x, 2500, 6000); save(f"voice-{name}", wet(unit(x), "house", 0.1, 0.8), -2.5, 80); continue
+            x = x + 0.35 * band(x, 110, 260) + 0.12 * band(x, 2500, 6000); save(f"voice-{file}", wet(unit(x), "house", 0.1, 0.8), -2.5, 80); continue
         if name in ("taken", "charge", "cliff", "chase"): x = drive(unit(x), 2.2); x = band(x, 160)
         if name in ("cliff", "plan", "wake", "chase"): x = np.concatenate([breath(0.42) * 0.16 * np.abs(x).max(), x, breath(0.5, True) * 0.12 * np.abs(x).max()])
-        save(f"voice-{name}", wet(unit(x), where, {"street": 0.2, "forest": 0.24, "cliff": 0.2, "house": 0.24}[where]), -2.5, 80)
+        save(f"voice-{file}", wet(unit(x), where, {"street": 0.2, "forest": 0.24, "cliff": 0.2, "house": 0.24}[where]), -2.5, 80)
     x = unit(level(read("found"))); t = np.arange(len(x)) / SR   # the machine: a ring-modulated double over the plain voice
     x = band(0.7 * x + 0.5 * x * np.sin(2 * np.pi * 72 * t) + 0.4 * np.roll(pitch(x, 0.75), int(0.012 * SR))[: len(x)], 220, 6500); save("voice-found", wet(x, "hall", 0.34), -2.5, 80)
     x = unit(level(read("roar"))); low, lower = pitch(x, 0.6), pitch(x, 0.42); n = min(len(low), len(lower)); e = np.convolve(np.abs(low[:n]), np.ones(1500) / 1500, "same")
@@ -155,7 +156,7 @@ def people():
     for i in range(3):
         save(f"footstep{i}", wet(footstep(True), "street", 0.13, 0.4), -6, 64); save(f"soft{i}", wet(footstep(False), "forest", 0.08, 0.3), -7, 64); save(f"run{i}", wet(footstep(False, 1.8), "forest", 0.12, 0.3), -5, 64)
     save("breath", wet(np.concatenate([breath(0.34), 0 * T(0.05), breath(0.4, True) * 0.9, 0 * T(0.09), breath(0.32), 0 * T(0.04), breath(0.42, True) * 0.9]), "forest", 0.08, 0.3), -9, 64)
-    x = read("effort"); save("effort", wet(unit(drive(unit(x), 2) + 0.2 * breath(len(x) / SR, True)[: len(x)]), "cliff", 0.18), -5, 64)
+    for who in ("effort", "effort-w"): x = read(who); save(who, wet(unit(drive(unit(x), 2) + 0.2 * breath(len(x) / SR, True)[: len(x)]), "cliff", 0.18), -5, 64)
     save("cloth", wet(place(1.0, (0, rub(0.42, [(0, 0), (0.08, 1), (0.2, 0.4), (0.42, 0)])), (0.38, rub(0.5, [(0, 0), (0.05, 0.8), (0.5, 0)], 600, 3600)), (0.4, band(noise(0.12), 100, 420) * decay(0.12, 0.02) * 1.6)), "house", 0.14), -9, 64)
     save("bag", wet(place(0.8, (0, thump(0.2, 130, 70, 0.03, 1.4)), (0, band(noise(0.1), 200, 1400) * decay(0.1, 0.015)), (0.01, grains(0.6, 260, 2600, 9000, 0.0015, env(0.6, [(0, 1), (0.12, 0.5), (0.6, 0)])) * 0.35)), "street", 0.2), -6)
     save("land", wet(place(0.9, (0, thump(0.4, 110, 48, 0.06, 2)), (0, band(noise(0.2), 120, 800) * decay(0.2, 0.03) * 1.2), (0.06, grains(0.7, 380, 700, 4200, 0.003, env(0.7, [(0, 0.4), (0.12, 1), (0.7, 0)])) * 0.4)), "cliff", 0.2, 0.6), -4)
@@ -165,10 +166,11 @@ def people():
     out = np.zeros(int(1.5 * SR)); at = 0.05
     while at < 1.3: p = modes(0.05, [(430, 1, 0.008), (710, 0.7, 0.006), (1180, 0.5, 0.005), (2050, 0.25, 0.003)]) * rng.uniform(0.4, 1); i = int(at * SR); out[i : i + len(p)] += p[: len(out) - i]; at += 1 / np.interp(at, [0, 0.5, 0.9, 1.3], [38, 95, 70, 24]) * rng.uniform(0.75, 1.3)
     save("creak", wet(place(1.9, (0, out * env(1.5, [(0, 0.2), (0.4, 1), (1, 0.8), (1.5, 0)]) * 0.5), (0, modes(0.2, [(320, 1, 0.02), (900, 0.6, 0.01), (2600, 0.4, 0.006)])), (1.42, thump(0.3, 140, 80, 0.04, 1.4) * 0.8)), "house", 0.3), -8)
-    ring = lambda s, a=1.0: modes(s, [(1240, 0.35, 0.5), (2310, 0.6, 0.8), (3720, 0.8, 0.7), (5230, 0.6, 0.45), (6890, 0.4, 0.3), (9100, 0.25, 0.16)], 0.002) * a
     scrape = lambda s, a, b: moving(noise(s), [(0, a), (s, b)], 0.35, 24)
-    save("steel", wet(place(2.4, (0, modes(0.15, [(360, 1, 0.02), (840, 0.6, 0.012)]) * 0.8), (0.05, scrape(0.5, 3000, 7000) * env(0.5, [(0, 0), (0.1, 0.4), (0.42, 1), (0.5, 0)]) * 0.55), (0.48, ring(1.8) * 0.4)), "house", 0.26), -8)
-    save("sheathe", wet(place(1.5, (0, ring(0.6) * 0.1), (0.05, scrape(0.62, 6200, 2200) * env(0.62, [(0, 0), (0.12, 0.6), (0.55, 1), (0.62, 0)]) * 0.5), (0.66, modes(0.25, [(240, 1, 0.03), (560, 0.7, 0.02), (1500, 0.4, 0.01)]) * 1.1), (0.665, ring(0.5) * 0.09)), "house", 0.22), -7)
+    # a wooden sword: lifted off its forks, and slid home into leather
+    peg = lambda a: modes(0.25, [(300 * a, 1, 0.024), (690 * a, 0.7, 0.014), (1420 * a, 0.35, 0.007)])
+    save("wood", wet(place(1.1, (0, peg(1) * 0.7), (0.06, scrape(0.34, 1100, 2100) * grains(0.34, 300, 500, 3000, 0.003) * 1.4), (0.06, scrape(0.34, 900, 1900) * env(0.34, [(0, 0), (0.08, 0.6), (0.28, 0.8), (0.34, 0)]) * 0.35), (0.4, peg(1.25))), "house", 0.24), -8)
+    save("sheathe", wet(place(1.4, (0, peg(1.4) * 0.3), (0.05, scrape(0.6, 2600, 1100) * env(0.6, [(0, 0), (0.12, 0.5), (0.52, 1), (0.6, 0)]) * 0.6), (0.64, peg(0.8) * 1.1), (0.64, thump(0.2, 130, 80, 0.03, 1.3) * 0.6)), "house", 0.2), -8)
     beat = lambda a, f: thump(0.4, f, f * 0.62, 0.07, 1.5) * a
     save("heart", band(place(0.9, (0, beat(1, 74)), (0.24, beat(0.75, 64))), None, 420), -4)
 
@@ -262,7 +264,12 @@ def beds():
             f = rng.uniform(2600, 4600) * (0.75 if kind else 1); d = rng.uniform(0.05, 0.16); song += [np.sin(sweep(d, [(0, f), (d * 0.5, f * rng.uniform(1.05, 1.35)), (d, f * rng.uniform(0.8, 1.05))])) * np.sin(np.linspace(0, np.pi, int(d * SR))) ** 1.5, 0 * T(rng.uniform(0.03, 0.12))]
         return np.concatenate(song)
     birds = ring_buffer([(rng.uniform(0, LOOP), wet(bird(i % 3 == 0) * rng.uniform(0.02, 0.1), "forest", 0.5), 0) for i in range(24)]); bed("bed-village", birds * 5 + 0.55 * steady(120, 900, 0.14, 0.7), -11)
-    crackle = ring_buffer([(0, grains(LOOP - 0.1, 5, 900, 5000, 0.002) * 0.5, 0.4)]); bed("bed-house", 0.6 * steady(60, 240, 0.1, 0.3) + crackle * 1.2 + 0.05 * birds / birds.std(), -16)
+    # the broken house: the same birds, heard through the hole in its roof
+    bed("bed-house", 0.6 * steady(60, 300, 0.1, 0.3) + 0.35 * birds / birds.std(), -16)
+    # the market: the same talk as the bazaar at home, and a smith somewhere behind it, but nothing with an engine
+    smith = lambda: modes(0.7, [(1480, 1, 0.12), (2950, 0.6, 0.08), (4710, 0.35, 0.05)])
+    fair = ring_buffer(talk + [(b + k * 0.62, smith() * rng.uniform(0.05, 0.08), 0.7) for b in (1.5, 8.2) for k in range(4)] + [(rng.uniform(0, LOOP), clink() * rng.uniform(0.01, 0.03), rng.uniform(-0.6, 0.6)) for _ in range(5)])
+    bed("bed-market", 0.6 * fair / fair.std() + 0.18 * birds / birds.std() + 0.45 * steady(80, 600), -10)
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)

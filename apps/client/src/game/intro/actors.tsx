@@ -1,19 +1,25 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BufferAttribute, BufferGeometry, CylinderGeometry, DoubleSide, Material, Quaternion, SkinnedMesh, Sphere, SphereGeometry, TorusGeometry, Vector3, type Bone, type Group, type Mesh } from "three";
-import type { Appearance, PublicEquippedItems } from "@clash/shared";
-import Avatar, { type AnimationName, type NpcAvatarPose } from "../Avatar";
+import { BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, Material, MeshStandardMaterial, Quaternion, SkinnedMesh, Sphere, SphereGeometry, TorusGeometry, Vector3, type Bone, type Group, type Mesh } from "three";
+import { SKIN_COLORS, type PublicEquippedItems } from "@clash/shared";
+import Avatar, { avatarMaterials, type AnimationName, type NpcAvatarPose } from "../Avatar";
 import { kameezBody, type BodyMat } from "../avatar-body";
 import { merged } from "../avatar-geo";
+import { cinematicSky } from "../cinematic";
 import type { OutfitPalette, RoleGear } from "../npc-gear";
-import { applyPose, carryCloth, giveBack, keep, rigOf, wearSword, type Rig } from "./poses";
+import { neckGeometry } from "../avatar-head";
+import { fitted, type BodyShape } from "../body-shape";
+import { playerLook } from "../face-looks";
+import { clothMaterial } from "../outfits";
+import { playerBody, type AvatarLook } from "../player-look";
+import { applyPose, giveBack, keep, rigOf, wearSword, type Rig } from "./poses";
 
 /**
  * Whole-body poses the story keys by hand; `t` runs 0..1 except for "flight", where it is seconds.
- * getup: on the back, then side, elbow, knee, standing. flight: pulled through the air by the chest. sidejump: a low sideways leap, no flip.
+ * slide: the ground goes, onto the seat and down a slope, ending as getup begins. getup: on the back, then side, elbow, knee, standing. flight: pulled through the air by the chest. sidejump: a low sideways leap, no flip.
  * take: right hand to a sword on its stand and lifts it. sheathe: over the shoulder and home on the back.
  */
-export type PoseName = "getup" | "flight" | "sidejump" | "take" | "sheathe";
+export type PoseName = "slide" | "getup" | "flight" | "sidejump" | "take" | "sheathe";
 /** What the director moves. The component below fills in the rest. */
 export interface Actor { group: Group | null; play: (animation: AnimationName) => void; gaze: [yaw: number, pitch: number]; /** both hands forward to a table top, then lifted to the chest */ reach: [out: number, lift: number]; bones: Bone[]; pose: PoseName | null; t: number; /** +1 or -1: which way a sidejump goes, seen from the hero */ side: number; sword: "none" | "hand" | "back" }
 export const newActor = (): Actor => ({ group: null, play: () => {}, gaze: [0, 0], reach: [0, 0], bones: [], pose: null, t: 0, side: 1, sword: "back" });
@@ -27,7 +33,7 @@ class Kameez {
   private readonly down = [new Vector3(), new Vector3()] as const;
   private readonly up = new Vector3();
   private readonly turn = new Quaternion();
-  constructor(private readonly long: number) {
+  constructor(private readonly long: number, private readonly shape: BodyShape) {
     const index: number[] = [], uv: number[] = [];
     for (let r = 1; r < ROWS; r++) for (let i = 0; i < ROUND; i++) if (i !== PANEL) { const a = (r - 1) * (ROUND + 1) + i, b = a + ROUND + 1; index.push(a, a + 1, b, a + 1, b + 1, b); }
     this.geometry.setAttribute("position", new BufferAttribute(this.at, 3));
@@ -53,8 +59,9 @@ class Kameez {
       const lap = front ? 1 - 0.7 * smooth(Math.max(0, (l.dot(up) * share + r.dot(up) * (1 - share)) * 1.6)) : 1, sag = 0.16 * Math.exp(-x * x * 9);
       for (let row = 0; row < ROWS; row++) {
         const down = row / (ROWS - 1), fall = Math.max(0, down * this.long - HIP) * lap, k = (row * (ROUND + 1) + i) * 3;
+        const below = smooth(down * this.long / 0.12), { waist, hips: hip } = this.shape, deep = front ? 1 : 2, wide = waist[0] + (hip[0] - waist[0]) * below, thick = waist[deep] + (hip[deep] - waist[deep]) * below;
         const fold = 1 + down * (0.05 * Math.sin(a * 7) + limp * Math.sin(a * 4 + time * (2.2 + wind * 9) - down * wind * 4)), loose = Math.min(1, fall / 0.12);
-        const rx = x * (0.171 + down * 0.066) * fold, rz = z * (0.124 + down * 0.078) * fold, flap = wind * down * down * 0.09 * Math.sin(time * 13 - down * 5 + a * 2);
+        const rx = x * (0.171 + down * 0.066) * wide * fold, rz = z * (0.124 + down * 0.078) * thick * fold, flap = wind * down * down * 0.09 * Math.sin(time * 13 - down * 5 + a * 2);
         const px = rx + out * fall, py = Math.max(0.115 - down * this.long, 0.115 - HIP) - fall * c + rz * s * loose, pz = fall * s + rz * (1 + (c - 1) * loose) + flap;
         // the edge slips off a lifted thigh; nothing goes through the ground
         const height = pivot.position.y + px * up.x + py * up.y + pz * up.z, under = Math.max(0.014 - height, -loose * (0.13 * x ** 6 + sag) * Math.min(1, Math.abs(swing - hang)) * down);
@@ -76,7 +83,7 @@ const CAPS = {
   pakol: () => merged([new TorusGeometry(0.112, 0.026, 10, 30).rotateX(Math.PI / 2).translate(0, 0.192, -0.012), new SphereGeometry(0.142, 30, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.38, 1).translate(0, 0.2, -0.012)]),
 };
 
-/** Running for his life, on top of the avatar's own stride: he leans further in, pumps his arms harder and throws looks back. The legs are left alone, so the feet stay planted. */
+/** Running for dear life, on top of the avatar's own stride: leans further in, pumps the arms harder and throws looks back. The legs are left alone, so the feet stay planted. */
 function desperate(bones: readonly Bone[], w: number, time: number, gaze: number) {
   const chest = bones[1]!.rotation, head = bones[2]!.rotation;
   const beat = time % 2.6, back = Math.abs(gaze) > 0.1 ? gaze * 0.5 : 0.85 * Math.max(0, Math.sin(Math.min(1, beat / 0.8) * Math.PI));
@@ -88,14 +95,26 @@ function desperate(bones: readonly Bone[], w: number, time: number, gaze: number
   }
 }
 
+const brightness = (hex: string) => { const { r, g, b } = new Color(hex); return 0.21 * r + 0.72 * g + 0.07 * b; };
+/** At night and at dusk dark skin and hair would drown in the background: they get the light a camera crew would add for them. Their colour stays, and by day nothing changes. */
+function faceLight(appearance: AvatarLook, role: RoleGear) {
+  const mats = avatarMaterials(appearance, role), hairHex = playerLook(appearance).hairHex;
+  const lit = ([[["skin", "face", "flesh"], 0.2 / brightness(SKIN_COLORS[appearance.skin])], [["scalp", "hairCard"], Math.min(3, 0.05 / brightness(hairHex))]] as const)
+    .flatMap(([names, need]) => names.map((name) => ({ color: mats[name].color, own: mats[name].color.clone(), need: Math.max(0, need - 1) })));
+  return (dark: number) => { for (const { color, own, need } of lit) color.copy(own).multiplyScalar(1 + need * dark); };
+}
 /** An avatar the story can direct: plays animations on cue, turns its head, and may wear a shalwar kameez. */
 export const Person = memo(function Person({ actor, appearance, dress, gear, skin, equipment, idle = "Idle", sitting = false, awake }: {
-  actor: Actor; appearance: Appearance; dress?: Dress; /** what the game itself would dress this person in */ gear?: RoleGear; skin?: string; equipment?: PublicEquippedItems; idle?: AnimationName; sitting?: boolean; awake: boolean;
+  actor: Actor; appearance: AvatarLook; dress?: Dress; /** what the game itself would dress this person in */ gear?: RoleGear; skin?: string; equipment?: PublicEquippedItems; idle?: AnimationName; sitting?: boolean; awake: boolean;
 }) {
   const group = useRef<Group>(null), [animation, play] = useState<AnimationName>(idle), bones = useRef<Bone[]>([]), dressed = useRef(false), look = useRef([0, 0]);
   const pose = useRef<NpcAvatarPose>({ sitting, cheer: 0, punch: 0, leftPunch: false });
-  const role = useMemo(() => dress ? { outfit: dress.outfit, skinHex: skin, showCape: false, showTabard: false, showScabbard: false } : gear, [dress, gear, skin]);
-  const skirt = useMemo(() => dress && new Kameez(dress.long), [dress]);
+  // whoever has no skin colour of their own is the player: the full face, as in the game
+  const role = useMemo(() => dress ? { player: !skin, outfit: dress.outfit, skinHex: skin, showCape: false, showTabard: false, showScabbard: false } : gear, [dress, gear, skin]);
+  const { shape } = playerBody(appearance), skirt = useMemo(() => dress && new Kameez(dress.long, shape), [dress, shape]);
+  // only the hero in the clothes of Lahore: nobody else shares those materials
+  const crew = useMemo(() => dress && !skin && role ? faceLight(appearance, role as RoleGear) : null, [appearance, dress, role, skin]);
+  useEffect(() => () => crew?.(0), [crew]);
   const cloth = useRef<Mesh>(null), hatRef = useRef<Mesh>(null), cap = useMemo(() => dress?.cap && CAPS[dress.cap.kind](), [dress]);
   useEffect(() => () => cap?.dispose(), [cap]);
   useEffect(() => { const mesh = cloth.current; return () => { skirt?.geometry.dispose(); (mesh?.material as Material | undefined)?.dispose(); }; }, [skirt]);
@@ -106,6 +125,7 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
   // after the avatar has posed itself, before the picture is taken
   useFrame(({ clock }, delta) => {
     if (!awake || !group.current?.visible) return;
+    crew?.(smooth(Math.max(0, (0.8 - cinematicSky.daylight) / 0.3)));
     if (!bones.current.length) group.current.traverse((o) => { if (!bones.current.length && o instanceof SkinnedMesh) bones.current = actor.bones = o.skeleton.bones; });
     if (dress && skirt && !dressed.current && bones.current.length) {
       dressed.current = true;
@@ -113,12 +133,14 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
       group.current.traverse((o) => {
         if (!(o instanceof SkinnedMesh) || !o.name) return;
         const cut = worn[o.name as BodyMat];
-        if (cut) o.geometry = cut; else if (o.name !== "mantle" || !dress.shawl) o.visible = false;
+        if (cut) o.geometry = o.name === "skin" ? neckGeometry(fitted(cut, shape), playerLook(appearance)) : fitted(cut, shape); else if (o.name !== "mantle" || !dress.shawl) o.visible = false;
         if (o.name === "shirt" || (o.name === "jerkin" && !dress.vest)) shirt.push(o);
       });
       if (hatRef.current) bones.current[2]!.add(hatRef.current);
       // one bolt of cloth for sleeves, body and skirt
-      const linen = shirt.find((o) => o.name === "shirt")?.material;
+      const dyed = shirt.find((o) => o.name === "shirt")?.material;
+      // a finer weave than the village's homespun: the camera comes close
+      const linen = dyed instanceof MeshStandardMaterial ? clothMaterial("linen", `#${dyed.color.getHexString()}`, 0.9) : dyed;
       if (linen) for (const mesh of shirt) mesh.material = linen;
       if (cloth.current && linen instanceof Material) { cloth.current.material = linen.clone(); cloth.current.material.side = DoubleSide; }
     }
@@ -150,10 +172,9 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
       // the avatar's soft foot shadows know nothing of this pose
       for (const shadow of r.shadows) shadow.visible = false;
     }
-    if (!skirt) carryCloth(r);
     if (skirt && hang.current) {
       if (hang.current.parent !== hips) hips.add(hang.current);
-      skirt.update(bones.current, clock.elapsedTime, p.pose === "flight" ? p.weight : 0, p.pose === "getup" && p.weight > 0 ? 1 - Math.exp(-delta * 9) : 1);
+      skirt.update(bones.current, clock.elapsedTime, p.pose === "flight" ? p.weight : 0, (p.pose === "getup" || p.pose === "slide") && p.weight > 0 ? 1 - Math.exp(-delta * 9) : 1);
     }
   }, 0.5);
   return <group ref={group}>
