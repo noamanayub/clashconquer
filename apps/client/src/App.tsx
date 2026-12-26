@@ -38,6 +38,8 @@ import {
   DEFAULT_PREFERENCES,
   INITIAL_VITALS,
   CAPE_COLORS,
+  FACE_CHOICES,
+  STARTER_CLOTHES,
   HAIR_COLORS,
   SKIN_COLORS,
   preferencesSchema,
@@ -423,10 +425,16 @@ function Dashboard() {
   );
 }
 const colorGroups = [
-  { key: "cape", label: "Cape color", colors: CAPE_COLORS },
-  { key: "hair", label: "Hair color", colors: HAIR_COLORS },
   { key: "skin", label: "Skin tone", colors: SKIN_COLORS },
+  { key: "hair", label: "Hair color", colors: HAIR_COLORS },
+  { key: "cape", label: "Cape color, worn with armor", colors: CAPE_COLORS },
 ] as const;
+const choiceGroups: { key: "body" | "face" | "clothes"; label: string; options: [value: Appearance["body" | "face" | "clothes"], text: string][] }[] = [
+  { key: "body", label: "Body", options: [["man", "Man"], ["woman", "Woman"]] },
+  { key: "face", label: "Face and hairstyle", options: Array.from({ length: FACE_CHOICES }, (_, i) => [i, String(i + 1)]) },
+  { key: "clothes", label: "Village clothes", options: Object.entries(STARTER_CLOTHES) as [Appearance["clothes"], string][] },
+];
+const usualClothes = (body: Appearance["body"]): Appearance["clothes"] => (body === "woman" ? "villager" : "farmer");
 function Character() {
   const { profile, setProfile } = useSession();
   const [draft, setDraft] = useState<Appearance>(profile!.appearance);
@@ -493,7 +501,30 @@ function Character() {
               <h2>Appearance</h2>
               <UserRound size={18} />
             </div>
-            <p className="muted">Pick a palette. Leave your mark.</p>
+            <p className="muted">Choose who you are. The story and the world will show you the same way.</p>
+            {choiceGroups.map(({ key, label, options }) => (
+              <fieldset className="color-group" key={key}>
+                <legend>{label}</legend>
+                <div className="look-options">
+                  {options.map(([value, text]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-label={`${label}: ${text}`}
+                      aria-pressed={draft[key] === value}
+                      onClick={() => {
+                        // whoever has not picked clothes yet starts in the ones usual for that body
+                        const usual = key === "body" && draft.clothes === usualClothes(draft.body) ? { clothes: usualClothes(value as Appearance["body"]) } : {};
+                        setDraft({ ...draft, ...usual, [key]: value });
+                        setSaved(false);
+                      }}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+            ))}
             {colorGroups.map((group) => (
               <fieldset className="color-group" key={group.key}>
                 <legend>
@@ -523,7 +554,7 @@ function Character() {
             <div className="appearance-note">
               <Shield size={18} />
               <p>
-                Style is personal. Every adventurer starts on equal footing.
+                You start with a wooden sword and these clothes. Tailors in the bazaars sell more, and anybody may wear anything.
               </p>
             </div>
             {error && <Notice>{error}</Notice>}

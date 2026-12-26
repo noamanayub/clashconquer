@@ -527,7 +527,7 @@ export class RealmConnection {
       const playerSig = snapshot.players
         .map(
           (p) =>
-            `${p.id}:${p.connected}:${p.appearance.cape}:${p.appearance.hair}:${p.appearance.skin}:${p.hp}:${p.wantedStars ?? 0}:${p.equipment?.weapon ?? ""}:${p.equipment?.offhand ?? ""}:${p.equipment?.chest ?? ""}:${p.restingBedId ?? ""}`,
+            `${p.id}:${p.connected}:${Object.values(p.appearance).join()}:${p.hp}:${p.wantedStars ?? 0}:${p.equipment?.weapon ?? ""}:${p.equipment?.offhand ?? ""}:${p.equipment?.chest ?? ""}:${p.equipment?.outfit ?? ""}:${p.restingBedId ?? ""}`,
         )
         .join("|");
       const nodeSig = JSON.stringify(snapshot.nodes);

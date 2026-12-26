@@ -1,18 +1,39 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { CapsuleGeometry, CylinderGeometry, Group, MeshStandardMaterial, SphereGeometry, Vector3 } from "three";
+import { CapsuleGeometry, CylinderGeometry, Group, type Mesh, MeshStandardMaterial, SphereGeometry, Vector3 } from "three";
 import { BLACKGLASS_BED_BY_ID, EMPTY_PUBLIC_EQUIPMENT, SKIN_COLORS, type NpcState } from "@clash/shared";
 import type { RealmConnection } from "../network/connection";
 import { NpcAttackEffects, npcRenderTime } from "./NpcCombat";
 import { emitVfx } from "./Vfx";
 import { startTopple, topple, type Topple } from "./topple";
 import Avatar, { type AnimationName, type NpcAvatarPose, type RoleGear } from "./Avatar";
+import { MonsterCreature } from "./MonsterCreatures";
 import { getNpcProfile } from "./npc-gear";
+import GameAnimals from "./GameAnimals";
+import { coatMaterial, loadGeometry } from "./wild-game";
+import { settle } from "./npc-glide";
 
 /** how long someone defeated stays in sight */
 const FALLEN_MS = 4000;
+/** how long the arena gives a fighter to drink, see champions-arena.ts on the server */
+const DRINK_MS = 1450;
 const bareHanded: RoleGear = { showCape: false, showTabard: false, showScabbard: false };
-const workAction = /^(Breaking|Mining|Chopping|Building|Forging) /;
+const workAction = /^(Breaking|Mining|Chopping|Building|Forging|Hammering|Chipping|Working the forge|Mending the|Mending [A-Z])/;
+/** hand work: which crop pose it borrows, how deep it bends (from, to) and how fast */
+const handWork: readonly [RegExp, "sow" | "water" | "cut", number, number, number][] = [
+  [/^Sowing |^Gathering |^Picking |^Binding |^Loading /, "sow", 0, 1, 5],
+  [/^Watering /, "water", 0, 1, 5],
+  [/^Cutting /, "cut", 0, 1, 5],
+  [/^Raking |^Stacking |^Sorting |^Scraping |^Tying |^Folding |^Arranging |^Grinding /, "sow", 0.1, 0.55, 3],
+  [/^Aiming /, "water", 0.94, 1, 1],
+  [/^Taking a deep bow/, "cut", 0, 1.3, 1.4],
+  [/^Juggling/, "water", 0.35, 0.75, 9],
+  [/^Stitching |^Sewing |^Fletching |^Stringing |^Mending a |^Measuring |^Sharpening |^Preparing remedies|^Roasting |^Counting |^Reading |^Teaching |^Studying |^Stocking /, "water", 0.12, 0.38, 4],
+];
+const BALL = new SphereGeometry(0.045, 10, 8);
+const BALLS = ["#b8433a", "#3f7a9c", "#d0a23c"].map((color) => new MeshStandardMaterial({ color, roughness: 0.6 }));
+/** keeps name plates on the screen and under the corner panels: status on the left, map on the right */
+const PLATE = { half: 124, left: 340, right: 240, below: 405 };
 const reducedDetail = { low: 22, medium: 34, high: 48 };
 
 // Shared proxy geometries & cached materials for distant NPC silhouettes (zero per-NPC GPU allocations)
@@ -52,13 +73,22 @@ const Resident = memo(function Resident({
   const farFrame = useRef(Math.floor(Math.random() * 4));
   const { camera, size } = useThree();
   const profile = useMemo(() => getNpcProfile(npc), [npc.job, npc.id, npc.tier]);
+  const arenaGear = useMemo<RoleGear>(() => { const { skinHex, face, body } = profile.roleGear; return { ...bareHanded, skinHex, face, body, bare: true }; }, [profile]);
   const arenaDressed = !!npc.arenaActivity && npc.arenaActivity !== "steward";
   const pose = useRef<NpcAvatarPose>({ sitting: false, cheer: 0, punch: 0, leftPunch: false });
-  const resting = useRef(false);
+  const glide = useRef({ x: 0, z: 0 }), load = useRef<Mesh>(null), juggling = useRef<Group>(null);
+  const resting = useRef(false), drinkSince = useRef(0);
   const fall = useRef<Topple | null>(null);
+  const monsterDeadAt = useRef<number | null>(null);
+  const monsterAnimRef = useRef({ moving: false, attacking: false, hit: false });
+  const isMonster = Boolean(npc.race);
+  const isBoss = npc.race === "deo" || npc.race === "dragon";
   const [animation, setAnimation] = useState<AnimationName>("Idle");
-  const detailRange = reducedDetail[quality];
-  const [detailed, setDetailed] = useState(false);
+  const [monsterMoving, setMonsterMoving] = useState(false);
+  const [monsterAttacking, setMonsterAttacking] = useState(false);
+  const [monsterHit, setMonsterHit] = useState(false);
+  const detailRange = isBoss ? 115 : reducedDetail[quality];
+  const [detailed, setDetailed] = useState(isBoss);
   const torsoMat = useMemo(
     () => getProxyMat(profile.roleGear.outfit?.jerkin ?? npc.color),
     [profile.roleGear.outfit?.jerkin, npc.color],
@@ -76,6 +106,16 @@ const Resident = memo(function Resident({
     const current = connection.npcById(npc.id);
     if (!root.current || !current) return;
     if (current.health <= 0) {
+      if (isMonster) {
+        if (monsterDeadAt.current === null) monsterDeadAt.current = performance.now();
+        root.current.rotation.order = "XYZ";
+        root.current.rotation.x = 0;
+        root.current.position.set(current.x, current.elevation ?? 0, current.z);
+        root.current.visible = performance.now() - monsterDeadAt.current < FALLEN_MS;
+        const label = labels.get(npc.id);
+        if (label) label.hidden = true;
+        return;
+      }
       const body = fall.current ??= startTopple(), { position, rotation } = root.current;
       if (topple(body, reduced ? 1 : dt) > 2 && !reduced) emitVfx("land", position.x - Math.sin(rotation.y) * 0.8, 0.1, position.z - Math.cos(rotation.y) * 0.8);
       // over backward from wherever they were facing, and out of the fighting pose
@@ -88,6 +128,10 @@ const Resident = memo(function Resident({
       const label = labels.get(npc.id);
       if (label) label.hidden = true;
       return;
+    }
+    if (monsterDeadAt.current !== null) {
+      monsterDeadAt.current = null;
+      root.current.visible = true;
     }
     if (fall.current) {
       fall.current = null;
@@ -103,8 +147,9 @@ const Resident = memo(function Resident({
     const pitch = bed?.pitch ?? (sleeping ? -Math.PI / 2 : 0);
     const dx = current.x - camera.position.x, dz = current.z - camera.position.z;
     const distSq = dx * dx + dz * dz;
-    // Far-away NPCs (> 65m) only need coarse position updates every 4th frame — zero wasted CPU!
-    if (!detailed && distSq > 65 * 65) {
+    const farThreshold = isBoss ? 140 : 65;
+    // Far-away NPCs only need coarse position updates every 4th frame: zero wasted CPU.
+    if (!detailed && distSq > farThreshold * farThreshold) {
       if ((++farFrame.current & 3) !== 0) return;
       root.current.position.set(bed?.x ?? current.x, bed?.y ?? base, bed?.z ?? current.z);
       root.current.rotation.set(pitch, bed ? 0 : current.facing, 0);
@@ -116,15 +161,19 @@ const Resident = memo(function Resident({
     const planarDistance = Math.sqrt(distSq);
     const shouldDetail = planarDistance <= detailRange + (detailed ? 10 : 0);
     if (shouldDetail && !detailed) {
-      const nowMs = performance.now();
-      const mine = nextUpgrade.id === npc.id;
-      if (mine && nowMs - lastNpcDetailUpgradeMs >= 80) {
-        lastNpcDetailUpgradeMs = nowMs;
-        nextUpgrade = { id: "", distance: Infinity, at: nowMs };
+      if (isBoss) {
         setDetailed(true);
-      } else if (mine || planarDistance < nextUpgrade.distance || nowMs - nextUpgrade.at > 1000) {
-        // the 1 s limit frees the turn of someone who left while waiting
-        nextUpgrade = { id: npc.id, distance: planarDistance, at: nowMs };
+      } else {
+        const nowMs = performance.now();
+        const mine = nextUpgrade.id === npc.id;
+        if (mine && nowMs - lastNpcDetailUpgradeMs >= 80) {
+          lastNpcDetailUpgradeMs = nowMs;
+          nextUpgrade = { id: "", distance: Infinity, at: nowMs };
+          setDetailed(true);
+        } else if (mine || planarDistance < nextUpgrade.distance || nowMs - nextUpgrade.at > 1000) {
+          // the 1 s limit frees the turn of someone who left while waiting
+          nextUpgrade = { id: npc.id, distance: planarDistance, at: nowMs };
+        }
       }
     } else if (!shouldDetail && detailed) {
       setDetailed(false);
@@ -132,7 +181,10 @@ const Resident = memo(function Resident({
 
     // Smooth movement interpolation without frame jitter
     if (bed) root.current.position.set(bed.x, bed.y, bed.z);
-    else root.current.position.lerp(point.current.set(current.x, base, current.z), 1 - Math.exp(-dt * 12));
+    else {
+      root.current.position.y += (base - root.current.position.y) * (1 - Math.exp(-dt * 12));
+      settle(root.current.position, glide.current, current, 0.12, dt);
+    }
     root.current.rotation.x = pitch;
 
     // Smooth facing yaw rotation to prevent abrupt angular velocity spikes
@@ -173,13 +225,31 @@ const Resident = memo(function Resident({
         ? 1 - Math.abs(tillAction) / (tillAction > 0 ? 450 : 200)
         : 0;
       residentPose.leftPunch = (tillAction > 0 ? 1 - (current.punchHand ?? 0) : current.punchHand) === 1;
+      if (current.arenaActivity === "drinking") {
+        if (residentPose.recovery !== "drinking") drinkSince.current = performance.now();
+        residentPose.drink = (performance.now() - drinkSince.current) / DRINK_MS;
+      }
       residentPose.recovery = current.arenaActivity === "bandaging" || current.arenaActivity === "drinking" ? current.arenaActivity : undefined;
 
       const canWork = !reduced && !sitting && !sleeping && !isMoving && !fleeing && !fighting && !attacking;
-      const cropAction = current.activity.startsWith("Sowing ") ? "sow" : current.activity.startsWith("Watering ") ? "water" : current.activity.startsWith("Cutting ") ? "cut" : null;
-      residentPose.cropWork = canWork && cropAction
-        ? { action: cropAction, amount: 0.5 - 0.5 * Math.cos(state.clock.elapsedTime * 5) }
+      const craft = canWork ? handWork.find(([activity]) => activity.test(current.activity)) : undefined;
+      residentPose.cropWork = craft
+        ? { action: craft[1], amount: craft[2] + (craft[3] - craft[2]) * (0.5 - 0.5 * Math.cos((state.clock.elapsedTime + npc.x) * craft[4])) }
         : undefined;
+      const merry = canWork && /^(Dancing|Singing) /.exec(current.activity)?.[1];
+      if (merry) residentPose.cheer = 0.45 + 0.35 * Math.sin(state.clock.elapsedTime * (merry === "Dancing" ? 7 : 2.5));
+      if (merry === "Dancing") root.current.position.y = base + Math.abs(Math.sin(state.clock.elapsedTime * 7)) * 0.07;
+      if (juggling.current) {
+        juggling.current.visible = canWork && current.activity === "Juggling";
+        juggling.current.children.forEach((ball, i) => {
+          const t = (state.clock.elapsedTime * 1.1 + i / 3) % 1;
+          ball.position.set(Math.cos(t * Math.PI * 2) * 0.24, 1.25 + Math.sin(t * Math.PI) * 0.95, 0.4);
+        });
+      }
+      if (load.current) {
+        load.current.visible = !!current.carrying;
+        if (current.carrying) load.current.geometry = loadGeometry(current.carrying);
+      }
       const isWorking = canWork && workAction.test(current.activity);
       const workCycle = isWorking && ((state.clock.elapsedTime + (npc.x * 0.7 + npc.z * 0.3)) % 4.2 < 2.4);
 
@@ -188,31 +258,67 @@ const Resident = memo(function Resident({
       }
       prevHealth.current = current.health;
       const isHit = performance.now() < hitUntil.current;
-      const nextAnim: AnimationName = sitting || sleeping || residentPose.recovery ? "Idle" : isHit ? "Hit" : boxing ? "Block" : attacking
-        ? "Punch"
-        : fighting
-          ? "Block"
-          : fleeing
-            ? "Run"
-            : isMoving
-              ? "Walk"
-              : workCycle
-                ? "Punch"
-                : "Idle";
+      if (isMonster) {
+        const anim = monsterAnimRef.current;
+        if (isMoving !== anim.moving) {
+          anim.moving = isMoving;
+          setMonsterMoving(isMoving);
+        }
+        if (attacking !== anim.attacking) {
+          anim.attacking = attacking;
+          setMonsterAttacking(attacking);
+        }
+        if (isHit !== anim.hit) {
+          anim.hit = isHit;
+          setMonsterHit(isHit);
+        }
+      } else {
+        const nextAnim: AnimationName = sitting || sleeping || residentPose.recovery ? "Idle" : isHit ? "Hit" : boxing ? "Block" : attacking
+          ? "Punch"
+          : fighting
+            ? "Block"
+            : fleeing
+              ? "Run"
+              : isMoving
+                ? "Walk"
+                : workCycle
+                  ? "Punch"
+                  : "Idle";
 
-      if (nextAnim !== animation) setAnimation(nextAnim);
+        if (nextAnim !== animation) setAnimation(nextAnim);
+      }
     }
 
     const label = labels.get(npc.id);
     if (label) {
-      if (planarDistance > (sitting ? 9 : 38)) {
+      const speaking = Boolean(current.saying && !isMonster);
+      const baseMaxDist = sitting ? 9 : isBoss ? 28 : isMonster ? 24 : 38;
+      const maxLabelDist = speaking ? Math.max(baseMaxDist, 15) : baseMaxDist;
+      if (planarDistance > maxLabelDist) {
         if (!label.hidden) label.hidden = true;
       } else {
-        point.current.set(current.x, ground + (sitting ? 1.5 : sleeping ? 1 : 2.5), current.z).project(camera);
-        const hidden = point.current.z > 1 || point.current.z < -1;
+        const labelOffset = sitting
+          ? 1.5
+          : sleeping
+            ? 1
+            : npc.race === "deo"
+              ? 5.6 * (npc.scale ?? 1)
+              : npc.race === "dragon"
+                ? 4.4 * (npc.scale ?? 1)
+                : npc.race === "orc"
+                  ? 2.9 * (npc.scale ?? 1)
+                  : npc.race === "goblin"
+                    ? 1.9 * (npc.scale ?? 1)
+                    : 2.35;
+        point.current.set(current.x, ground + labelOffset, current.z).project(camera);
+        const hidden = Math.abs(point.current.z) > 1 || Math.abs(point.current.x) > 1.1;
         label.hidden = hidden;
         if (!hidden) {
-          label.style.transform = `translate(${((point.current.x + 1) * size.width) / 2}px,${((1 - point.current.y) * size.height) / 2}px) translate(-50%,-100%)`;
+          const half = size.width > 1024 ? PLATE.half : 0;
+          const sx = Math.max(half, Math.min(size.width - half, ((point.current.x + 1) * size.width) / 2));
+          const besideHud = half > 0 && (sx - half < PLATE.left || sx + half > size.width - PLATE.right);
+          const sy = Math.max(besideHud ? PLATE.below : 0, ((1 - point.current.y) * size.height) / 2);
+          label.style.transform = `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) translate(-50%,-100%)`;
         }
       }
     }
@@ -221,10 +327,21 @@ const Resident = memo(function Resident({
   return (
     <>
       <group ref={root} position={[npc.x, 0, npc.z]}>
-        {detailed ? <Avatar
+        {isMonster ? (
+          detailed ? (
+            <MonsterCreature
+              npc={npc}
+              moving={monsterMoving}
+              attacking={monsterAttacking}
+              hit={monsterHit}
+              dead={npc.health <= 0}
+              reduced={reduced}
+            />
+          ) : null
+        ) : detailed ? <Avatar
           appearance={profile.appearance}
           equipment={arenaDressed ? EMPTY_PUBLIC_EQUIPMENT : profile.equipment}
-          roleGear={arenaDressed ? bareHanded : profile.roleGear}
+          roleGear={arenaDressed ? arenaGear : profile.roleGear}
           animation={animation}
           npcPose={pose}
           sleeping={resting}
@@ -232,6 +349,10 @@ const Resident = memo(function Resident({
           <mesh position={[0, -0.22, 0]} geometry={PROXY_LEGS} material={pantsMat} />
           <mesh position={[0, 0.18, 0]} geometry={PROXY_TORSO} material={torsoMat} />
           <mesh position={[0, 0.62, 0]} geometry={PROXY_HEAD} material={skinMat} />
+        </group>}
+        {detailed && !isMonster && <mesh ref={load} visible={false} geometry={loadGeometry(npc.carrying ?? "wood")} material={coatMaterial()} castShadow dispose={null} />}
+        {detailed && npc.job === "fool" && <group ref={juggling} visible={false} dispose={null}>
+          {BALLS.map((material) => <mesh key={material.uuid} geometry={BALL} material={material} />)}
         </group>}
       </group>
       {npc.attack && npc.health > 0 && <NpcAttackEffects npc={npc} connection={connection} />}
@@ -254,7 +375,7 @@ export default memo(function Residents({
 }) {
   // only those seen alive are seen to fall; the rest were already down on arrival
   const fell = useRef(new Map<string, number>());
-  return npcs
+  return <><GameAnimals connection={connection} reduced={reduced} />{npcs
     .filter((n) => {
       if (n.health > 0) { fell.current.set(n.id, 0); return true; }
       const at = fell.current.get(n.id);
@@ -270,5 +391,5 @@ export default memo(function Residents({
         reduced={reduced}
         quality={quality}
       />
-    ));
+    ))}</>;
 });

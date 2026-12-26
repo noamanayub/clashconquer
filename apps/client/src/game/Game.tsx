@@ -7,6 +7,7 @@ import {
   Backpack,
   Clapperboard,
   Compass,
+  DoorOpen,
   Footprints,
   Heart,
   Maximize,
@@ -19,11 +20,14 @@ import {
   Volume2,
   VolumeX,
   Wind,
+  X,
 } from "lucide-react";
 import {
   CHALLENGE_RANGE,
   cropInteraction, nearbyCrop,
   districtAt,
+  DUNGEON_GATE_MONSTER_VALLEY,
+  DUNGEON_GATE_VILLAGE,
   ARENA_KNOCKDOWN_HP, ARENA_STEWARD_ID, CHAMPIONS_ARENA, nearArenaSteward,
   CONTENT_VERSION,
   ITEM_DEFINITIONS,
@@ -36,9 +40,9 @@ import {
   MANIFEST,
   weekdayTime,
   effectiveItemStats,
-  isCastleGuardian,
+  isMonsterNpc,
+  monsterRegionAt,
   nearestResourceNode,
-  npcFightsBack,
 } from "@clash/shared";
 import { useSession } from "../session";
 import { api, errorMessage } from "../api";
@@ -50,6 +54,7 @@ import type { ConnectionView, RealmConnection } from "../network/connection";
 import RemotePlayers from "./RemotePlayers";
 import World from "./World";
 import Player, { type PlayerState } from "./Player";
+import { NpcUnitFrame, resolveNpcFrameTone } from "./NpcUnitFrame";
 import ResourceNodes from "./ResourceNodes";
 import InventoryPanel from "./InventoryPanel";
 import ArenaView from "./ArenaView";
@@ -57,14 +62,17 @@ import Residents from "./Residents";
 import CivicEffects from "./CivicEffects";
 import Vfx from "./Vfx";
 import Jail from "./Jail";
+import MonsterValley from "./MonsterValley";
+import MonsterValleyMap from "./MonsterValleyMap";
 import PrisonMap from "./PrisonMap";
 import { WorldMap, WorldMinimap } from "./WorldMap";
 import { routeConstructionKey, routeGridPosition, type RouteRequest, type RouteResponse, type Waypoint } from "./world-route";
 import CivicHud from "./CivicHud";
 import { cinematicFor } from "./cinematic";
 import { useAmbience } from "./audio";
+import { playSfx } from "./sfx";
 import { bindPauseMenu, focusGameCanvas, requestGamePointer } from "./controls";
-import { isDoorOpen, nearestDoor } from "./doors";
+import { combat, isDoorOpen, nearestDoor } from "./doors";
 import { findSeat } from "./seats";
 function SceneReady({ quality, onReady }: { quality: SceneQuality; onReady: () => void }) {
   const { gl, scene, camera } = useThree();
@@ -180,6 +188,8 @@ const WorldCanvas = memo(function WorldCanvas({
               unlockedDoors={civic.unlockedJailDoors}
               lootedChests={civic.lootedJailChests}
             />
+          ) : civic?.zone === "monster_valley" ? (
+            <MonsterValley quality={quality} reducedMotion={prefs.reducedMotion} />
           ) : (
             <World
               quality={quality}
@@ -292,11 +302,14 @@ export function ConnectedGame({
     [settings, setSettings] = useState(false),
     [inventoryOpen, setInventoryOpen] = useState(false),
     [locked, setLocked] = useState(false),
-    [sound, setSound] = useState(false),
+    [sound, setSound] = useState(true),
     [focusLost, setFocusLost] = useState(false),
     [mapOpen, setMapOpen] = useState(false),
     [paused, setPaused] = useState(false),
-    [contextLost, setContextLost] = useState(false);
+    [contextLost, setContextLost] = useState(false),
+    [gatePrompt, setGatePrompt] = useState<null | "monster_valley" | "village">(null);
+  const gateDismissedRef = useRef(false);
+  const prevZoneRef = useRef(view.civic?.zone ?? "village");
   const [waypoint, setWaypoint] = useState<Waypoint | null>(null);
   const [routeResult, setRouteResult] = useState<RouteResponse | null>(null);
   const routeWorker = useRef<Worker | null>(null);
@@ -347,9 +360,9 @@ export function ConnectedGame({
     if (inArena) setPaused(false);
   }, [inArena]);
   // Always the latest state for the handlers below, which stay bound for the whole session.
-  const escapeState = useRef({ paused, mapOpen, inventoryOpen, settings, away: false });
+  const escapeState = useRef({ paused, mapOpen, inventoryOpen, settings, gateOpen: false, away: false });
   useLayoutEffect(() => {
-    escapeState.current = { paused, mapOpen, inventoryOpen, settings, away: inArena || contextLost };
+    escapeState.current = { paused, mapOpen, inventoryOpen, settings, gateOpen: gatePrompt !== null, away: inArena || contextLost };
   });
   const resume = useCallback(() => {
     setPaused(false);
@@ -360,11 +373,12 @@ export function ConnectedGame({
     keyboard: window,
     pointer: document,
     paused: () => escapeState.current.paused,
-    // Dialogs & backpack handle their own close; the arena has its own controls.
+    // Dialogs, Dungeon Gate modal, and backpack handle their own close; the arena has its own controls.
     blocked: () =>
       escapeState.current.away ||
       escapeState.current.inventoryOpen ||
       escapeState.current.settings ||
+      escapeState.current.gateOpen ||
       !!document.querySelector("dialog[open]"),
     panelOpen: () => escapeState.current.mapOpen,
     closePanel: () => setMapOpen(false),
@@ -381,6 +395,7 @@ export function ConnectedGame({
         mapOpen ||
         settings ||
         contextLost ||
+        gatePrompt !== null ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement
@@ -394,7 +409,7 @@ export function ConnectedGame({
     };
     window.addEventListener("keydown", toggleInventory);
     return () => window.removeEventListener("keydown", toggleInventory);
-  }, [paused, settings, contextLost, connection, mapOpen]);
+  }, [paused, settings, contextLost, gatePrompt, connection, mapOpen]);
   const toggleMap = useCallback(() => {
     if (document.pointerLockElement) document.exitPointerLock();
     setMapOpen((open) => !open);
@@ -409,6 +424,7 @@ export function ConnectedGame({
         settings ||
         inventoryOpen ||
         contextLost ||
+        gatePrompt !== null ||
         view.tradeTarget ||
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
@@ -420,7 +436,7 @@ export function ConnectedGame({
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, [paused, settings, inventoryOpen, contextLost, view.tradeTarget, toggleMap]);
+  }, [paused, settings, inventoryOpen, contextLost, gatePrompt, view.tradeTarget, toggleMap]);
   // F: challenge nearest nearby player to a 1v1 duel; Y/N: respond to incoming challenge
   useEffect(() => {
     const onDuelHotkey = (event: KeyboardEvent) => {
@@ -484,10 +500,118 @@ export function ConnectedGame({
   const quality = sceneQualities[Math.min(sceneQualities.indexOf(prefs.quality), qualityLimit)]!;
   const reduceSceneQuality = useCallback(() => setQualityLimit(Math.max(0, sceneQualities.indexOf(quality) - 1)), [quality]);
   const legendaryChests = view.civic?.legendaryChests;
-  const inJailZone = view.civic?.zone === "jail";
+  const currentZone = view.civic?.zone ?? "village";
+  const inJailZone = currentZone === "jail";
+  const inMonsterValley = currentZone === "monster_valley";
+  const activeGate = currentZone === "village"
+    ? DUNGEON_GATE_VILLAGE
+    : currentZone === "monster_valley"
+      ? DUNGEON_GATE_MONSTER_VALLEY
+      : null;
+  const gateDistance = activeGate
+    ? Math.hypot(player.x - activeGate.x, player.z - activeGate.z)
+    : Infinity;
+  const inGateRange = activeGate !== null && gateDistance <= activeGate.radius;
+  const closeGatePrompt = useCallback(() => {
+    gateDismissedRef.current = true;
+    setGatePrompt(null);
+  }, []);
+  const confirmGateTeleport = useCallback(() => {
+    if (!gatePrompt) return;
+    gateDismissedRef.current = true;
+    const destination = gatePrompt;
+    setGatePrompt(null);
+    connection.civicCommand("dungeon_gate", destination);
+    playSfx("dungeon_gate");
+    if (destination === "monster_valley") {
+      window.setTimeout(() => playSfx("monster_valley_horn"), 350);
+    }
+  }, [connection, gatePrompt]);
+  const lastNoticeAt = useRef(0);
+  useEffect(() => {
+    const notice = view.inventoryNotice;
+    if (!notice || notice.at === lastNoticeAt.current) return;
+    lastNoticeAt.current = notice.at;
+    if (notice.kind === "error") playSfx("ui_error");
+    else if (/legendary/i.test(notice.text)) playSfx("legendary_drop");
+    else if (/bought|sold|trade/i.test(notice.text)) playSfx("shop_buy");
+  }, [view.inventoryNotice]);
+  const lastArenaOutcome = useRef("");
+  useEffect(() => {
+    const result = view.arenaResult;
+    if (!result || result.outcomeId === lastArenaOutcome.current) return;
+    lastArenaOutcome.current = result.outcomeId;
+    if (result.winnerId === profile?.id) playSfx("victory");
+    else playSfx("ko_defeat");
+  }, [view.arenaResult, profile?.id]);
+  useEffect(() => {
+    if (prevZoneRef.current !== currentZone) {
+      prevZoneRef.current = currentZone;
+      gateDismissedRef.current = true;
+      setGatePrompt(null);
+      return;
+    }
+    if (activeGate === null) return;
+    if (gateDistance > 6.5) {
+      gateDismissedRef.current = false;
+      return;
+    }
+    if (
+      gateDistance <= activeGate.triggerRadius &&
+      !gateDismissedRef.current &&
+      gatePrompt === null &&
+      !paused &&
+      !settings &&
+      !inventoryOpen &&
+      !mapOpen &&
+      !contextLost &&
+      !view.tradeTarget
+    ) {
+      if (document.pointerLockElement) document.exitPointerLock();
+      setGatePrompt(currentZone === "village" ? "monster_valley" : "village");
+    }
+  }, [
+    activeGate,
+    gateDistance,
+    currentZone,
+    gatePrompt,
+    paused,
+    settings,
+    inventoryOpen,
+    mapOpen,
+    contextLost,
+    view.tradeTarget,
+  ]);
+  useEffect(() => {
+    const onOpenGate = () => {
+      if (currentZone !== "village" && currentZone !== "monster_valley") return;
+      if (paused || settings || inventoryOpen || mapOpen || contextLost || view.tradeTarget) return;
+      if (document.pointerLockElement) document.exitPointerLock();
+      setGatePrompt(currentZone === "village" ? "monster_valley" : "village");
+    };
+    window.addEventListener("clash:open-dungeon-gate", onOpenGate);
+    return () => window.removeEventListener("clash:open-dungeon-gate", onOpenGate);
+  }, [currentZone, paused, settings, inventoryOpen, mapOpen, contextLost, view.tradeTarget]);
+  useEffect(() => {
+    if (gatePrompt === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (event.code === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeGatePrompt();
+      } else if (event.code === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        confirmGateTeleport();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [gatePrompt, closeGatePrompt, confirmGateTeleport]);
   const routeX = routeGridPosition(player.x), routeZ = routeGridPosition(player.z);
   const constructionKey = routeConstructionKey(view.civic?.construction);
-  const routing = waypoint !== null && !inJailZone;
+  const routing = waypoint !== null && !inJailZone && !inMonsterValley;
   const routeKey = routing ? `${waypoint.x},${waypoint.z}:${constructionKey}` : "";
   const route = routeResult?.key === routeKey ? routeResult.route : null;
   const routePending = routing && routeResult?.key !== routeKey;
@@ -505,13 +629,16 @@ export function ConnectedGame({
     worker.onerror = () => setRouteResult({ key: routeKey, route: null });
     worker.postMessage(request);
   }, [waypoint, routeKey, routeX, routeZ, constructionKey]);
-  const zoneNodes = useMemo(() => [
-    ...LEGENDARY_CHESTS.filter((c) => c.zone === (inJailZone ? "jail" : "village")).map((c) => {
-      const opened = legendaryChests?.find((state) => state.id === c.id)?.opened !== false;
-      return { ...c, definitionId: "fire_stone" as const, quantity: 6, kind: "chest" as const, legendary: true, loot: LEGENDARY_LOOT, available: !opened, opened, respawnAt: null };
-    }),
-    ...view.nodes.filter((n) => inJailZone ? n.id.startsWith("jail-node-") : !n.id.startsWith("jail-node-")),
-  ], [inJailZone, view.nodes, legendaryChests]);
+  const zoneNodes = useMemo(() => {
+    if (inMonsterValley) return [];
+    return [
+      ...LEGENDARY_CHESTS.filter((c) => c.zone === (inJailZone ? "jail" : "village")).map((c) => {
+        const opened = legendaryChests?.find((state) => state.id === c.id)?.opened !== false;
+        return { ...c, definitionId: "fire_stone" as const, quantity: 6, kind: "chest" as const, legendary: true, loot: LEGENDARY_LOOT, available: !opened, opened, respawnAt: null };
+      }),
+      ...view.nodes.filter((n) => inJailZone ? n.id.startsWith("jail-node-") : !n.id.startsWith("jail-node-")),
+    ];
+  }, [inJailZone, inMonsterValley, view.nodes, legendaryChests]);
   const championsArena = view.civic?.arena;
   const worldClock = view.civic?.settlement;
   const arenaDistance = connection.latest ? Math.hypot(connection.latest.self.x - CHAMPIONS_ARENA.x, connection.latest.self.z - CHAMPIONS_ARENA.z) : Infinity;
@@ -569,14 +696,16 @@ export function ConnectedGame({
     );
   const key = (action: keyof typeof prefs.bindings) =>
     prefs.bindings[action].replace("Key", "").replace("Left", "");
-  const activeNode = nearestResourceNode(
-    zoneNodes,
-    player.x,
-    player.y,
-    player.z,
-    undefined,
-    !inJailZone,
-  );
+  const activeNode = inMonsterValley
+    ? null
+    : nearestResourceNode(
+        zoneNodes,
+        player.x,
+        player.y,
+        player.z,
+        undefined,
+        !inJailZone,
+      );
   const nearestPeer = (connection.latest?.players ?? view.players)
     .filter((p) => p.id !== profile!.id && p.connected && !p.inDuel)
     .map((p) => ({
@@ -671,7 +800,7 @@ export function ConnectedGame({
       <div
         className="game-canvas"
         onClick={(event) => {
-          if (!settings && !inventoryOpen && !contextLost && !mapOpen) {
+          if (!settings && !inventoryOpen && !contextLost && !mapOpen && !gatePrompt) {
             setSound(true);
             setFocusLost(false);
             const canvas = event.currentTarget.querySelector("canvas");
@@ -698,88 +827,50 @@ export function ConnectedGame({
           appearance={profile!.appearance}
           equipment={inventory.publicEquipment}
           paused={paused}
-          blocked={paused || settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || mapOpen}
+          blocked={paused || settings || inventoryOpen || contextLost || isSpectator || !!view.tradeTarget || mapOpen || !!gatePrompt}
           onState={onState}
           onCapture={onCapture}
           onReady={onReady}
           onContextLost={onContextLost}
         />
       </div>
-      <CivicHud connection={connection} view={view} blocked={paused || settings || inventoryOpen || contextLost || isSpectator || mapOpen} />
+      <CivicHud connection={connection} view={view} reducedMotion={prefs.reducedMotion} blocked={paused || settings || inventoryOpen || contextLost || isSpectator || mapOpen || !!gatePrompt} />
       <div className="player-labels" aria-label="Village residents">
         {(view.civic?.npcs ?? [])
           .filter((npc) => {
             if (npc.health <= 0) return false;
             const inFight = view.civic?.attackTargets.includes(npc.id);
             const dist = Math.hypot(npc.x - player.x, npc.z - player.z);
-            return dist <= (inFight ? 24 : 6);
+            const isBossMonster = npc.race === "deo" || npc.race === "dragon";
+            const isSpeaking = Boolean(npc.saying && !isMonsterNpc(npc));
+            const maxDist = isBossMonster ? 28 : inFight ? 24 : isMonsterNpc(npc) ? 14 : isSpeaking ? 15 : 6;
+            return dist <= maxDist;
           })
           .map((npc) => {
-            const inFight = view.civic?.attackTargets.includes(npc.id);
-            const isFightingNow =
+            const inFight = Boolean(view.civic?.attackTargets.includes(npc.id));
+            const isFightingNow = Boolean(
               npc.fightingPlayer ||
               npc.activity === "Fighting back" ||
-              inFight;
-            const isSkeleton = isCastleGuardian(npc.id);
+              npc.attack ||
+              npc.arenaActivity === "fighting" ||
+              inFight,
+            );
             const hasWantedStars =
               (view.civic?.stars ?? 0) > 0 &&
               (view.civic?.concealedUntil ?? 0) <= Date.now();
-            const isGuard =
-              npc.job === "warrior" ||
-              npc.job === "magician" ||
-              npc.job === "jail_guard";
-            const alwaysAggressive =
-              isSkeleton ||
-              npc.id.startsWith("chamber-") ||
-              (isGuard && hasWantedStars);
-            // peaceful villagers who have fought turn into combatants (yellow); killers are criminals (red)
-            const canFightBack = npcFightsBack(npc.job) || !!npc.combatant;
-            const labelColor = npc.criminal ? "#ff453a" : npc.honor ? "#efcc81" : npc.arenaActivity ? "#e6c998" : !canFightBack
-              ? "#4da6ff"
-              : alwaysAggressive || isFightingNow
-                ? "#ff453a"
-                : "#ffd60a";
+            const tone = resolveNpcFrameTone(npc, { isFightingNow, hasWantedStars });
             return (
-              <div
-                className="resident-nameplate"
+              <NpcUnitFrame
                 key={npc.id}
-                style={{ borderColor: labelColor }}
+                npc={npc}
+                tone={tone}
+                inFight={inFight}
+                isFightingNow={isFightingNow}
                 ref={(node) => {
                   if (node) labels.current.set(npc.id, node);
                   else labels.current.delete(npc.id);
                 }}
-              >
-                {inFight && (
-                  <span
-                    title="In fighting mode"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      color: "#ff3b30",
-                      fontWeight: 700,
-                    }}
-                  >
-                    <Swords size={14} color="#ff3b30" />
-                  </span>
-                )}
-                <strong style={{ color: labelColor }}>
-                  {npc.name}
-                  {npc.level ? ` · Lv.${npc.level}` : ""}
-                  {npc.friend ? " · Friend" : ""}
-                </strong>
-                <small>
-                  {npc.arenaActivity ? npc.activity : `${npc.job} · ${npc.activity}`}
-                </small>
-                {(!npc.arenaActivity || npc.arenaActivity === "fighting" || npc.arenaActivity === "bandaging" || npc.arenaActivity === "drinking") && <><progress
-                  value={npc.health}
-                  max={npc.hp}
-                  aria-label={`${npc.name} health`}
-                />
-                <span>
-                  {npc.health} / {npc.hp}
-                </span></>}
-              </div>
+              />
             );
           })}
       </div>
@@ -920,7 +1011,7 @@ export function ConnectedGame({
             aria-valuemin={0}
             aria-valuemax={vitals.maxStamina}
           >
-            <span style={{ width: `${player.stamina}%` }} />
+            <span style={{ width: `${(player.stamina / vitals.maxStamina) * 100}%` }} />
             <label>
               <Wind size={10} />
               {Math.round(player.stamina)} / {vitals.maxStamina}
@@ -971,8 +1062,16 @@ export function ConnectedGame({
       <div className="world-location">
         <Compass size={20} />
         <span>
-          {view.civic?.zone === "jail" ? "GREYKEEP PENITENTIARY" : districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}
-          {!worldClock && <small>THE EMBER KINGDOM · EXPLORATION LOBBY</small>}
+          {inJailZone
+            ? "GREYKEEP PENITENTIARY"
+            : inMonsterValley
+              ? monsterRegionAt(player.x, player.z)?.name.toUpperCase() ?? "MONSTER VALLEY"
+              : districtAt(player.x, player.z)?.name.toUpperCase() ?? "GREENVALLEY"}
+          {inMonsterValley ? (
+            <small>{monsterRegionAt(player.x, player.z)?.danger.toUpperCase() ?? "MONSTER VALLEY"}</small>
+          ) : (
+            !worldClock && <small>THE EMBER KINGDOM · EXPLORATION LOBBY</small>
+          )}
         </span>
       </div>
       {worldClock && <div className="world-clock" aria-label="World time">
@@ -1025,8 +1124,10 @@ export function ConnectedGame({
           <Settings size={19} />
         </button>
       </div>
-      {view.civic?.zone === "jail" ? (
+      {inJailZone && view.civic ? (
         <PrisonMap civic={view.civic} player={player} inventory={inventory} expanded={mapOpen} onToggle={toggleMap} />
+      ) : inMonsterValley ? (
+        <MonsterValleyMap civic={view.civic} player={player} expanded={mapOpen} onToggle={toggleMap} />
       ) : (
         <>
           <WorldMinimap player={player} onOpen={toggleMap} waypoint={waypoint} route={route} routePending={routePending} onClear={() => setWaypoint(null)} />
@@ -1034,7 +1135,7 @@ export function ConnectedGame({
             waypoint={waypoint} route={route} routePending={routePending} onWaypoint={setWaypoint} />}
         </>
       )}
-      {!locked && !mapOpen && !player.seated && !view.civic?.blackglass?.resting && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && (
+      {!locked && !mapOpen && !player.seated && !view.civic?.blackglass?.resting && !settings && !inventoryOpen && !contextLost && !view.tradeTarget && !gatePrompt && (
         <div className="capture-hint">
           <span className="mouse-symbol" />
           <strong>Click or drag to look around</strong>
@@ -1251,13 +1352,42 @@ export function ConnectedGame({
         </div>
       )}
       {(() => {
-        const inJail = view.civic?.zone === "jail";
-        const crop = inJail ? undefined : nearbyCrop(player, view.civic?.crops ?? []);
+        const inJail = inJailZone;
+        if (inGateRange && !gatePrompt && !inJail && !activeNode && !player.seated) {
+          return (
+            <div
+              role="status"
+              data-interact-prompt="dungeon-gate"
+              style={{
+                position: "absolute",
+                left: "50%",
+                bottom: "22%",
+                transform: "translateX(-50%)",
+                padding: "8px 16px",
+                borderRadius: 10,
+                background: "rgba(18, 20, 26, 0.86)",
+                backdropFilter: "blur(16px)",
+                WebkitBackdropFilter: "blur(16px)",
+                border: "1px solid rgba(94, 234, 212, 0.45)",
+                color: "#f8fafc",
+                font: "600 14px system-ui, sans-serif",
+                pointerEvents: "none",
+                boxShadow: "0 12px 32px rgba(0, 0, 0, 0.4)",
+              }}
+            >
+              <kbd>E</kbd>{" "}
+              {inMonsterValley
+                ? "Return via Dungeon Gate: Greenvalley"
+                : "Enter Dungeon Gate: Monster Valley"}
+            </div>
+          );
+        }
+        const crop = inJail || inMonsterValley ? undefined : nearbyCrop(player, view.civic?.crops ?? []);
         const cropAction = crop ? cropInteraction(crop) : null;
         const sparAction = championsArena?.player === "fighting" ? "Leave bout" : championsArena?.player === "queued" ? "Leave the queue" : championsArena && !player.seated && nearArenaSteward(player)
           ? vitals.hp <= ARENA_KNOCKDOWN_HP ? "Recover above 20 HP to fight" : "Ask Steward Talin to fight" : null;
         const door =
-          inJail || activeNode || player.seated
+          inJail || inMonsterValley || activeNode || player.seated
             ? null
             : nearestDoor(player.x, player.y, player.z, player.yaw);
         const nodeDef = activeNode
@@ -1329,7 +1459,7 @@ export function ConnectedGame({
             : null;
         const groundDrop = view.groundDrops.find(
           (d) =>
-            d.zone === (inJail ? "jail" : "village") &&
+            d.zone === currentZone &&
             Math.hypot(d.x - player.x, d.z - player.z) <= 3.0,
         );
         const dropDef = groundDrop ? ITEM_DEFINITIONS[groundDrop.definitionId] : null;
@@ -1356,7 +1486,7 @@ export function ConnectedGame({
             ? "Stand up"
             : door
               ? `${isDoorOpen(door.index) ? "Close" : "Open"} door`
-              : player.grounded && findSeat(player.x, player.y, player.z)
+              : player.grounded && !inMonsterValley && findSeat(player.x, player.y, player.z)
                 ? "Sit"
                 : null;
         if (crop && !player.seated && !sparAction && !mapOpen && !settings && !inventoryOpen && !view.tradeTarget) {
@@ -1730,10 +1860,13 @@ export function ConnectedGame({
               connection.moveInventoryItem(fromSlot, toSlot, quantity);
             },
             onEquip: (slot, itemInstanceId) => {
+              playSfx("equip");
               connection.setEquipment(slot, itemInstanceId);
             },
             onConsume: (stackId) => {
-              connection.consumeItem(stackId);
+              // Player drinks or eats it once the bag is out of the way
+              combat.useNext = stackId;
+              setInventoryOpen(false);
             },
             onCraft: (cells) => {
               connection.craftItems(cells);
@@ -1771,6 +1904,215 @@ export function ConnectedGame({
             Return to dashboard
           </Link>
         </Modal>
+      )}
+      {gatePrompt !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dungeon-gate-title"
+          aria-describedby="dungeon-gate-desc"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeGatePrompt();
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 80,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+            background: "rgba(6, 9, 14, 0.56)",
+            backdropFilter: "blur(10px)",
+            WebkitBackdropFilter: "blur(10px)",
+            animation: "dungeonGateBackdropIn 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
+          <style>{`
+            @keyframes dungeonGateBackdropIn {
+              from { opacity: 0; }
+              to { opacity: 1; }
+            }
+            @keyframes dungeonGatePanelIn {
+              from { opacity: 0; transform: translateY(10px) scale(0.97); }
+              to { opacity: 1; transform: translateY(0) scale(1); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .dungeon-gate-modal, .dungeon-gate-modal * {
+                animation: none !important;
+                transition: none !important;
+              }
+            }
+            .dungeon-gate-btn-cancel:hover {
+              background: rgba(255, 255, 255, 0.11) !important;
+            }
+            .dungeon-gate-btn-confirm:hover {
+              filter: brightness(1.08);
+            }
+            .dungeon-gate-btn-cancel:active,
+            .dungeon-gate-btn-confirm:active,
+            .dungeon-gate-btn-close:active {
+              transform: scale(0.97);
+            }
+            .dungeon-gate-btn-close:hover {
+              background: rgba(255, 255, 255, 0.1) !important;
+              color: #f8fafc !important;
+            }
+          `}</style>
+          <div
+            className="dungeon-gate-modal"
+            style={{
+              width: "100%",
+              maxWidth: 440,
+              padding: 24,
+              borderRadius: 18,
+              background: "rgba(18, 20, 26, 0.86)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
+              border: "1px solid rgba(255, 255, 255, 0.14)",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.55)",
+              color: "#f8fafc",
+              fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif",
+              animation: "dungeonGatePanelIn 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 12,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    background: "rgba(56, 189, 248, 0.14)",
+                    border: "1px solid rgba(94, 234, 212, 0.28)",
+                    flexShrink: 0,
+                  }}
+                >
+                  <DoorOpen size={20} color="#5eead4" strokeWidth={1.75} />
+                </div>
+                <h2
+                  id="dungeon-gate-title"
+                  style={{
+                    margin: 0,
+                    fontSize: 19,
+                    fontWeight: 600,
+                    letterSpacing: "-0.02em",
+                    lineHeight: 1.25,
+                    color: "#f8fafc",
+                  }}
+                >
+                  {gatePrompt === "monster_valley"
+                    ? "Enter Monster Valley?"
+                    : "Return to Greenvalley?"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="dungeon-gate-btn-close"
+                aria-label="Close Dungeon Gate dialog"
+                onClick={closeGatePrompt}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 9,
+                  border: "1px solid rgba(255, 255, 255, 0.1)",
+                  background: "rgba(255, 255, 255, 0.04)",
+                  color: "rgba(248, 250, 252, 0.72)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                  transition: "background 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1)",
+                }}
+              >
+                <X size={18} strokeWidth={1.75} />
+              </button>
+            </div>
+            <p
+              id="dungeon-gate-desc"
+              style={{
+                margin: "16px 0 18px",
+                fontSize: 14,
+                lineHeight: 1.55,
+                color: "rgba(226, 232, 240, 0.86)",
+              }}
+            >
+              {gatePrompt === "monster_valley"
+                ? "Step through the Dungeon Gate beam of light into Monster Valley, home to Sylvan Elves, Goblins, Orcs, Dragons, and The Deo. Monsters cannot cross this gate into Greenvalley."
+                : "Step back through the Dungeon Gate beam of light to return safely to Greenvalley. Monsters and valley races cannot follow you across."}
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 22 }}>
+              {(gatePrompt === "monster_valley"
+                ? ["1200m x 1200m World", "5 Fantasy Races", "Monsters Blocked at Gate"]
+                : ["Safe Return", "Items Preserved"]
+              ).map((badge) => (
+                <span
+                  key={badge}
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: "#99f6e4",
+                    padding: "4px 10px",
+                    borderRadius: 999,
+                    background: "rgba(56, 189, 248, 0.1)",
+                    border: "1px solid rgba(94, 234, 212, 0.22)",
+                    letterSpacing: "0.01em",
+                  }}
+                >
+                  {badge}
+                </span>
+              ))}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <button
+                type="button"
+                className="dungeon-gate-btn-cancel"
+                onClick={closeGatePrompt}
+                style={{
+                  minHeight: 40,
+                  padding: "0 16px",
+                  borderRadius: 10,
+                  border: "1px solid rgba(255, 255, 255, 0.14)",
+                  background: "rgba(255, 255, 255, 0.06)",
+                  color: "#f1f5f9",
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                  transition: "background 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1)",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                className="dungeon-gate-btn-confirm"
+                onClick={confirmGateTeleport}
+                style={{
+                  minHeight: 40,
+                  padding: "0 18px",
+                  borderRadius: 10,
+                  border: "1px solid rgba(94, 234, 212, 0.45)",
+                  background: "linear-gradient(135deg, #0ea5e9, #14b8a6)",
+                  color: "#041417",
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  boxShadow: "0 8px 24px rgba(20, 184, 166, 0.3)",
+                  transition: "filter 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1)",
+                }}
+              >
+                {gatePrompt === "monster_valley"
+                  ? "Teleport to Monster Valley"
+                  : "Return to Greenvalley"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {paused && (
         <div className="pause-overlay" role="dialog" aria-modal="true" aria-label="Game paused">
