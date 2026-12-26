@@ -17,6 +17,9 @@ import { random, seedOf } from "./face-looks";
 
 export const BODY_TYPES = ["slim", "average", "athletic", "strong", "heavy", "old"] as const;
 export type BodyType = (typeof BODY_TYPES)[number];
+/** how full the face is on each body */
+export const FLESH: Record<BodyType, number> = { slim: -0.7, average: 0, athletic: -0.2, strong: 0.2, heavy: 1, old: -0.3 };
+export type Bust = "small" | "medium" | "full";
 
 /** width, depth in front, depth at the back; 1 is the average man */
 type Girth = readonly [x: number, front: number, back: number];
@@ -28,52 +31,60 @@ interface Build {
   height: number;
   /** radians the chest leans forward; the head looks up by most of it */
   stoop: number;
+  /** how far a round belly stands out over the belt, as a share of the depth there */
+  belly?: number;
 }
 export interface BodyShape extends Build {
+  /** metres the chest of a woman stands out, 0 for men */
+  bust: number;
   type: BodyType;
   female: boolean;
   key: string;
 }
 
 const MEN: Record<BodyType, Build> = {
-    slim: { neck: 0.93, chest: [0.93, 0.91, 0.94], ribs: [0.91, 0.89, 0.94], waist: [0.89, 0.86, 0.95], hips: [0.94, 0.93, 0.94], arm: 0.85, forearm: 0.9, thigh: 0.88, knee: 0.95, calf: 0.9, shoulder: -0.006, height: 1.012, stoop: 0 },
+    slim: { neck: 0.89, chest: [0.88, 0.86, 0.9], ribs: [0.86, 0.84, 0.9], waist: [0.85, 0.82, 0.92], hips: [0.91, 0.9, 0.91], arm: 0.77, forearm: 0.84, thigh: 0.82, knee: 0.93, calf: 0.85, shoulder: -0.011, height: 1.012, stoop: 0 },
+    // the man everything is modelled on
     average: { neck: 1, chest: [1, 1, 1], ribs: [1, 1, 1], waist: [1, 1, 1], hips: [1, 1, 1], arm: 1, forearm: 1, thigh: 1, knee: 1, calf: 1, shoulder: 0, height: 1, stoop: 0 },
-    athletic: { neck: 1.05, chest: [1.05, 1.05, 1.05], ribs: [1.02, 1, 1.02], waist: [0.96, 0.93, 1], hips: [0.99, 0.98, 1.02], arm: 1.1, forearm: 1.07, thigh: 1.05, knee: 1, calf: 1.05, shoulder: 0.005, height: 1.01, stoop: 0 },
-    strong: { neck: 1.16, chest: [1.11, 1.12, 1.12], ribs: [1.1, 1.08, 1.1], waist: [1.08, 1.1, 1.06], hips: [1.05, 1.05, 1.06], arm: 1.25, forearm: 1.16, thigh: 1.14, knee: 1.05, calf: 1.12, shoulder: 0.015, height: 1.02, stoop: 0 },
-    heavy: { neck: 1.16, chest: [1.12, 1.16, 1.1], ribs: [1.2, 1.32, 1.13], waist: [1.29, 1.56, 1.15], hips: [1.17, 1.28, 1.14], arm: 1.2, forearm: 1.1, thigh: 1.17, knee: 1.1, calf: 1.12, shoulder: 0.008, height: 0.99, stoop: 0 },
-    old: { neck: 0.92, chest: [0.95, 0.9, 1.1], ribs: [0.96, 0.98, 1.05], waist: [1.02, 1.14, 0.98], hips: [0.99, 1.04, 0.94], arm: 0.84, forearm: 0.88, thigh: 0.86, knee: 0.98, calf: 0.87, shoulder: -0.009, height: 0.972, stoop: 0.15 },
+    athletic: { neck: 1.08, chest: [1.09, 1.08, 1.08], ribs: [1.03, 1, 1.04], waist: [0.93, 0.91, 0.97], hips: [0.97, 0.97, 1.02], arm: 1.17, forearm: 1.1, thigh: 1.09, knee: 1, calf: 1.09, shoulder: 0.011, height: 1.01, stoop: 0 },
+    strong: { neck: 1.27, chest: [1.2, 1.21, 1.18], ribs: [1.15, 1.12, 1.15], waist: [1.07, 1.08, 1.07], hips: [1.07, 1.06, 1.1], arm: 1.42, forearm: 1.25, thigh: 1.23, knee: 1.07, calf: 1.19, shoulder: 0.028, height: 1.02, stoop: 0 },
+    heavy: { neck: 1.24, chest: [1.19, 1.27, 1.16], ribs: [1.32, 1.46, 1.2], waist: [1.42, 1.62, 1.24], hips: [1.27, 1.36, 1.2], arm: 1.33, forearm: 1.15, thigh: 1.28, knee: 1.13, calf: 1.18, shoulder: 0.012, height: 0.99, stoop: 0, belly: 0.26 },
+    old: { neck: 0.9, chest: [0.93, 0.88, 1.1], ribs: [0.95, 0.96, 1.06], waist: [1.02, 1.1, 0.98], hips: [0.98, 1.02, 0.92], arm: 0.8, forearm: 0.85, thigh: 0.83, knee: 0.98, calf: 0.84, shoulder: -0.012, height: 0.972, stoop: 0.15, belly: 0.1 },
   },
-  // a woman's frame against a man's of the same type
-  WOMAN: Build = { neck: 0.93, chest: [0.89, 0.92, 0.9], ribs: [0.86, 0.9, 0.9], waist: [0.88, 0.92, 0.93], hips: [1.01, 0.98, 1.02], arm: 0.83, forearm: 0.88, thigh: 1.01, knee: 0.93, calf: 0.93, shoulder: -0.017, height: 0.935, stoop: 0 };
+  // against the same man: narrow shoulders, a clear waist over wide hips, slender arms and neck
+  WOMEN: Record<BodyType, Build> = {
+    slim: { neck: 0.77, chest: [0.79, 0.77, 0.82], ribs: [0.74, 0.74, 0.8], waist: [0.74, 0.76, 0.84], hips: [0.92, 0.9, 0.95], arm: 0.64, forearm: 0.72, thigh: 0.86, knee: 0.87, calf: 0.81, shoulder: -0.031, height: 0.945, stoop: 0 },
+    average: { neck: 0.85, chest: [0.86, 0.85, 0.88], ribs: [0.81, 0.83, 0.87], waist: [0.82, 0.87, 0.92], hips: [1.04, 1, 1.08], arm: 0.78, forearm: 0.82, thigh: 1.03, knee: 0.92, calf: 0.93, shoulder: -0.023, height: 0.935, stoop: 0 },
+    athletic: { neck: 0.9, chest: [0.93, 0.9, 0.94], ribs: [0.85, 0.85, 0.91], waist: [0.81, 0.81, 0.9], hips: [1, 0.96, 1.08], arm: 0.93, forearm: 0.9, thigh: 1.08, knee: 0.93, calf: 1.03, shoulder: -0.012, height: 0.945, stoop: 0 },
+    strong: { neck: 1, chest: [1.03, 1, 1.05], ribs: [0.97, 0.96, 1.02], waist: [0.95, 0.96, 1], hips: [1.11, 1.04, 1.14], arm: 1.16, forearm: 1.03, thigh: 1.24, knee: 1, calf: 1.13, shoulder: 0, height: 0.955, stoop: 0 },
+    heavy: { neck: 1.02, chest: [1.05, 1.06, 1.08], ribs: [1.15, 1.24, 1.12], waist: [1.25, 1.4, 1.16], hips: [1.37, 1.32, 1.34], arm: 1.18, forearm: 1.01, thigh: 1.34, knee: 1.1, calf: 1.16, shoulder: -0.012, height: 0.926, stoop: 0, belly: 0.15 },
+    old: { neck: 0.82, chest: [0.87, 0.85, 1.02], ribs: [0.89, 0.92, 1.02], waist: [0.97, 1.04, 0.97], hips: [1.05, 1.03, 1], arm: 0.75, forearm: 0.78, thigh: 0.9, knee: 0.93, calf: 0.83, shoulder: -0.028, height: 0.909, stoop: 0.15, belly: 0.1 },
+  },
+  BUST: Record<Bust, number> = { small: 0.014, medium: 0.031, full: 0.052 };
 
 const shapes = new Map<string, BodyShape>();
-/** one of the twelve builds; the same object every time */
-export function bodyShape(type: BodyType, female = false): BodyShape {
-  const key = `${female ? "f" : "m"}-${type}`, known = shapes.get(key);
-  if (known) return known;
-  const man = MEN[type], out = { ...man, type, female, key };
-  if (female)
-    for (const k of Object.keys(WOMAN) as (keyof Build)[]) {
-      const a = man[k], b = WOMAN[k];
-      // lengths and angles add up, proportions multiply
-      Object.assign(out, { [k]: typeof a === "object" ? a.map((v, i) => v * (b as Girth)[i]!) : k === "shoulder" || k === "stoop" ? a + (b as number) : a * (b as number) });
-    }
-  shapes.set(key, out);
-  return out;
+/** one of the builds; the same object every time */
+export function bodyShape(type: BodyType, female = false, bust: Bust = "medium"): BodyShape {
+  const key = female ? `f-${type}-${bust}` : `m-${type}`;
+  let shape = shapes.get(key);
+  // more flesh, more bust, whatever its size
+  if (!shape) shapes.set(key, (shape = { ...(female ? WOMEN : MEN)[type], type, female, key, bust: female ? BUST[bust] * (type === "heavy" ? 1.2 : type === "slim" ? 0.85 : 1) : 0 }));
+  return shape;
 }
 
 const BY_JOB: Record<string, readonly BodyType[]> = {
   smith: ["strong"], warrior: ["strong", "athletic", "strong"], stonebreaker: ["strong", "athletic"], miner: ["strong", "athletic", "average"], woodcutter: ["strong", "athletic"],
-  jail_guard: ["strong", "heavy", "athletic"], builder: ["athletic", "strong", "heavy", "average"], farmer: ["athletic", "average", "strong", "average"],
-  merchant: ["heavy", "average", "heavy", "slim"], innkeeper: ["heavy", "heavy", "average"], magician: ["slim"], teacher: ["slim", "average"], healer: ["average", "slim"],
+  jail_guard: ["strong", "heavy", "athletic"], builder: ["athletic", "strong", "heavy", "average"], farmer: ["athletic", "average", "heavy", "slim", "strong"],
+  merchant: ["heavy", "average", "slim", "athletic"], innkeeper: ["heavy", "average"], magician: ["slim", "average"], teacher: ["slim", "average"], healer: ["average", "slim", "heavy"],
   criminal: ["athletic", "slim", "average", "strong"], player: ["athletic"],
 };
+const BUSTS: readonly Bust[] = ["medium", "small", "full"];
 const HARD_WORK = new Set(["smith", "warrior", "jail_guard"]);
-export interface Person { id: string; job?: string; female?: boolean; age?: number }
+export interface Person { id: string; job?: string; female?: boolean; age?: number; /** place in a roster, so that neighbours differ */ nth?: number; /** chosen, not drawn */ type?: BodyType; bust?: Bust }
 /** The build of a person: the same on every client. `height` is the uniform scale of the whole person. */
-export function personBody({ id, job = "player", female = false, age = 30 }: Person): { shape: BodyShape; height: number } {
-  const r = random(seedOf(`${id}:body`)), list = BY_JOB[job] ?? ["average", "slim", "athletic", "heavy"],
-    type = age >= (HARD_WORK.has(job) ? 66 : 60) ? "old" : list[Math.floor(r() * list.length)]!, shape = bodyShape(type, female);
+export function personBody({ id, job = "player", female = false, age = 30, nth, type, bust }: Person): { shape: BodyShape; height: number } {
+  const r = random(seedOf(`${id}:body`)), list = BY_JOB[job] ?? ["average", "heavy", "slim", "athletic"], turn = nth ?? Math.floor(r() * 60),
+    shape = bodyShape(type ?? (age >= (HARD_WORK.has(job) ? 66 : 60) ? "old" : list[turn % list.length]!), female, bust ?? BUSTS[(turn + Math.floor(turn / 3)) % 3]);
   return { shape, height: job === "player" ? shape.height : shape.height * mix(0.97, 1.03, r()) };
 }
 
@@ -100,12 +111,21 @@ export function warpPoint(px: number, y: number, z: number, arm: number, s: Body
   let ox = 0, oz = 0;
   if (a < 1) {
     let tx = x * along(y, TRUNK, (i) => girth(s, 0, i)), tz = z * along(y, TRUNK, (i) => girth(s, depth, i));
-    // the cloth of a woman's shirt bridges the chest, so it is one soft form
-    if (s.female && z > 0) tz *= 1 + 0.2 * bump(y - 1.3, 0.062) * Math.exp(-((x / 0.115) ** 4));
+    if (z > 0) {
+      // fullest at the navel, cut in by the belt under it
+      if (s.belly) tz *= 1 + s.belly * bump(y - 1.135, y > 1.135 ? 0.1 : 0.058) * Math.exp(-((x / 0.17) ** 4));
+      if (s.bust) {
+        // weight rests low: a long slope above, a short turn below; cloth bridges the middle
+        const mid = 1.292 - s.bust * 0.35;
+        tz += s.bust * ramp(0, 0.07, z) * ramp(1.5, 1.42, y) * bump(y - mid, y > mid ? 0.088 : 0.047) * Math.min(1, bump(x - 0.07, 0.062) + 0.62 * bump(x, 0.05));
+      }
+    }
     if (leg > 0) {
-      const k = along(y, LEG, (i) => [1, s.calf, s.knee, mix(s.knee, s.thigh, 0.7), s.thigh][i]!);
+      const k = along(y, LEG, (i) => [1, s.calf, s.knee, mix(s.knee, s.thigh, 0.7), s.thigh][i]!),
+        // wide hips run on into the thigh instead of ending in a point at the belt
+        wide = Math.max(k, mix(k, ((HIP + 0.0915) * s.hips[0] - HIP) / 0.0915, 0.75 * ramp(0.66, 0.84, y)));
       // the inner side stays, so knees never cross and a long skirt has no crease in the middle
-      tx = mix(tx, x < HIP ? x : HIP + (x - HIP) * k, leg);
+      tx = mix(tx, x < HIP ? x : HIP + (x - HIP) * wide, leg);
       tz = mix(tz, z * k, leg);
     }
     ox = tx * (1 - a);

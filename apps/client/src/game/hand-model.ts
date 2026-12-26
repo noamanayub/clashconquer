@@ -1,9 +1,13 @@
-// The first-person hands: one continuous skin meshed from a distance field, then bent into each grip.
+// Everybody's hands, and the first-person ones in full: one continuous skin meshed from a distance field, then bent into each grip.
 // Hand space is that of avatar-parts: the +x arm hanging at rest, wrist at the origin, fingers toward -y,
 // palm toward -x, thumb toward +z.
-import { BufferGeometry, Float32BufferAttribute, type MeshStandardMaterial, Quaternion, Uint16BufferAttribute, Vector3 } from "three";
+import { BufferGeometry, Color, Float32BufferAttribute, type MeshStandardMaterial, Quaternion, Uint16BufferAttribute, Vector3 } from "three";
 import { clamp, mirrorX, mix, ramp, sm, type V3 } from "./avatar-geo";
 import { SWORD_GRIP } from "./avatar-parts";
+// @ts-expect-error three ships this module without types
+import { MeshoptSimplifier } from "three/examples/jsm/libs/meshopt_simplifier.module.js";
+
+await MeshoptSimplifier.ready;
 
 const v3 = (x: number, y: number, z: number) => new Vector3(x, y, z);
 
@@ -394,6 +398,46 @@ export function firstPersonHands(): [BufferGeometry, BufferGeometry] {
   return (HANDS = [mirrorX(hand), hand]);
 }
 
+const WORN = new Map<string, [BufferGeometry, BufferGeometry]>();
+/** the same hands for people seen from outside, [-x, +x], relaxed; morph target 0 closes them, round whatever they hold. `far` for villagers; a `woman`'s are smaller from the wrist on. */
+export function bodyHands(far: boolean, woman = false): [BufferGeometry, BufferGeometry] {
+  const key = `${far}|${woman}`, known = WORN.get(key);
+  if (known) return known;
+  const full = firstPersonHands()[1], bar = BAR_GRIP - 1, positions = full.getAttribute("position"), count = positions.count, open = full.getAttribute("open"),
+    closed = full.morphAttributes.position![bar]!, normals = [full.getAttribute("normal"), full.morphAttributes.normal![bar]!], place = full.getAttribute("place"),
+    detail = new Float32Array(count * 10), shade = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    // it must look right open and closed, and keep its nails
+    normals.forEach((n, k) => detail.set([n.getX(i), n.getY(i), n.getZ(i)], i * 10 + k * 3));
+    detail.set([closed.getX(i) * 40, closed.getY(i) * 40, closed.getZ(i) * 40, place.getX(i)], i * 10 + 6);
+    shade.set([open.getX(i), open.getComponent(i, BAR_GRIP), 1, 1], i * 4);
+  }
+  const [index] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(full.index!.array), positions.array, 3, detail, 10, [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.12, 0.12, 0.12, 0.03], null, (far ? 700 : 2200) * 3, 1) as [Uint32Array],
+    hand = new BufferGeometry();
+  // only the points that are left
+  const at = new Map<number, number>(), kept: number[] = [];
+  const order = Array.from(index, (v) => { let n = at.get(v); if (n === undefined) { at.set(v, (n = kept.length)); kept.push(v); } return n; }),
+    pick = (from: ArrayLike<number>, size: number) => new Float32BufferAttribute(kept.flatMap((v) => Array.from({ length: size }, (_, k) => from[v * size + k]!)), size);
+  for (const [name, size] of [["position", 3], ["normal", 3], ["uv", 2], ["color", 3], ["place", 3]] as const) hand.setAttribute(name, pick(full.getAttribute(name).array, size));
+  hand.setAttribute("open", pick(shade, 4));
+  hand.setIndex(order);
+  hand.morphAttributes.position = [pick(closed.array, 3)];
+  hand.morphAttributes.normal = [pick(normals[1]!.array, 3)];
+  const rest = hand.getAttribute("position"), bent = hand.morphAttributes.position[0]!, colour = hand.getAttribute("color");
+  for (let i = 0; i < kept.length; i++) {
+    const y = rest.getY(i), k = woman ? 1 - 0.09 * ramp(0.005, -0.035, y) : 1, lit = 1 / mix(1, 0.6, ramp(0.018, 0.034, y));
+    rest.setXYZ(i, rest.getX(i) * k, y * k, rest.getZ(i) * k);
+    // closed, it shrinks toward the bar it holds
+    bent.setXYZ(i, mix(BAR.at[0], bent.getX(i), k), mix(BAR.at[1], bent.getY(i), k), mix(BAR.at[2], bent.getZ(i), k));
+    // no sleeve lies over a bare forearm
+    colour.setXYZ(i, colour.getX(i) * lit, colour.getY(i) * lit, colour.getZ(i) * lit);
+  }
+  const pair: [BufferGeometry, BufferGeometry] = [mirrorX(hand), hand];
+  for (const g of pair) g.userData.final = true;
+  WORN.set(key, pair);
+  return pair;
+}
+
 // ---- the skin itself: what is finer than the mesh is drawn from each point's place on its digit ----
 const VERTEX = `
 attribute vec3 place;
@@ -441,31 +485,52 @@ vec4 handDetail() {
   return vec4(height, clamp(folds * 0.4 + creases * 0.7 + groove * 0.5, 0.0, 1.0) - 0.22 * min(vein, 1.0), nail, pale);
 }`;
 
-const skins = new WeakMap<MeshStandardMaterial, MeshStandardMaterial>();
-/** the avatar's skin with nails, folds and the shading of each grip; made once per skin */
-export function handSkin(base: MeshStandardMaterial) {
-  const known = skins.get(base);
+const skins = new WeakMap<MeshStandardMaterial, Map<string, MeshStandardMaterial>>();
+/** the avatar's skin with nails, folds, optional dorsal arm/hand hair, and the shading of each grip */
+export function handSkin(base: MeshStandardMaterial, bodyHairHex?: string) {
+  const variant = bodyHairHex ?? "";
+  let byVariant = skins.get(base);
+  if (!byVariant) skins.set(base, (byVariant = new Map()));
+  const known = byVariant.get(variant);
   if (known) return known;
   const material = base.clone();
   material.normalScale.setScalar(0.3);
+  material.color = base.color; // the story lights both together
+  const hairTint = bodyHairHex ? new Color(bodyHairHex).multiplyScalar(0.78) : null;
   material.onBeforeCompile = (shader, renderer) => {
     base.onBeforeCompile(shader, renderer);
+    if (hairTint) {
+      shader.uniforms.uHandHairColor = { value: hairTint };
+    }
     shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>${VERTEX}`).replace("#include <morphtarget_vertex>", `#include <morphtarget_vertex>
       vPlace = place;
       vRest = position;
       vOpen = open.x;
       vClosed = 0.0;
       #ifdef USE_MORPHTARGETS
-        vClosed = clamp(morphTargetInfluences[0] + morphTargetInfluences[1] + morphTargetInfluences[2], 0.0, 1.0);
-        vOpen = dot(open, vec4(1.0 - vClosed, morphTargetInfluences[0], morphTargetInfluences[1], morphTargetInfluences[2]));
+        #if MORPHTARGETS_COUNT > 2
+          vec3 closing = vec3(morphTargetInfluences[0], morphTargetInfluences[1], morphTargetInfluences[2]);
+        #else
+          vec3 closing = vec3(morphTargetInfluences[0], 0.0, 0.0);
+        #endif
+        vClosed = clamp(closing.x + closing.y + closing.z, 0.0, 1.0);
+        vOpen = dot(open, vec4(1.0 - vClosed, closing));
       #endif`);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>${DETAIL}`)
+      .replace("#include <common>", `#include <common>${hairTint ? "\nuniform vec3 uHandHairColor;" : ""}${DETAIL}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         vec4 detail = handDetail();
         diffuseColor.rgb *= detail.y > 0.0 ? mix(vec3(1.0), vec3(0.62, 0.44, 0.4), detail.y) : 1.0 + detail.y * vec3(0.55, 0.2, 0.1);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.05, 1.0, 1.0) + 0.03, detail.z);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.4))) * vec3(1.12, 1.02, 0.94) + 0.12, detail.w * 0.6);
+        ${hairTint ? `// Subtle dorsal wrist and back-of-hand fine hair (strictly excluded from palms, inner fingers, and nails)
+        float dhZone = smoothstep(0.15, 0.55, vPlace.z) * smoothstep(0.35, -0.35, vPlace.x) * (1.0 - detail.z);
+        if (dhZone > 0.01) {
+          float dhAng = vRest.z * 260.0 + sin(vRest.y * 55.0) * 1.4;
+          float dhRow = vRest.y * 110.0 + sin(vRest.z * 90.0) * 0.6;
+          float dhStrand = pow(max(0.0, sin(dhAng) * sin(dhRow)), 6.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uHandHairColor, dhZone * dhStrand * 0.24);
+        }` : ""}
         // light that does reach into a fold has been through skin, so it is red
         diffuseColor.rgb *= mix(vec3(0.42, 0.2, 0.16), vec3(1.0), smoothstep(-0.05, 1.0, vOpen));`)
       .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
@@ -478,7 +543,7 @@ export function handSkin(base: MeshStandardMaterial) {
           normal = normalize(abs(facing) * normal - sign(facing) * (dFdx(detail.x) * a + dFdy(detail.x) * b));
         }`);
   };
-  material.customProgramCacheKey = () => `${base.customProgramCacheKey()}-hand`;
-  skins.set(base, material);
+  material.customProgramCacheKey = () => `${base.customProgramCacheKey()}-hand${hairTint ? "-dh" : ""}`;
+  byVariant.set(variant, material);
   return material;
 }

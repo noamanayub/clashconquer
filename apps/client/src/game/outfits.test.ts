@@ -8,6 +8,8 @@ import { SKIRT, skirtSkeleton } from "./avatar-cloth.ts";
 import { isWoman } from "./face-looks.ts";
 import { outfitBody } from "./outfit-cuts.ts";
 import { outfitFor } from "./outfits.ts";
+import { packOutfit } from "./outfit.worker.ts";
+import { openSets } from "./creatures/folk-pack.ts";
 
 const look = ({ cut, shirt, jerkin, trousers, mantle }: ReturnType<typeof outfitFor>) => [cut, shirt, jerkin, trousers, mantle].join();
 const dye = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -74,4 +76,19 @@ test("a raised knee pushes the skirt ahead of it at once, and the cloth falls ba
   assert.ok(skirt.angle[4]! > 1, "it does not snap back");
   for (let i = 0; i < 120; i++) skirt.drape(1 / 60);
   assert.ok(skirt.angle[4]! < 0.15, "it comes to rest");
+});
+
+test("an outfit cut in the worker arrives as it was made", () => {
+  const { near, far } = structuredClone(packOutfit("noble")), sets = openSets(near, far);
+  for (const [slot, made] of Object.entries(outfitBody("noble"))) {
+    const got = sets.near[slot]!;
+    assert.deepEqual(Object.keys(got.attributes), Object.keys(made.attributes));
+    for (const [name, a] of Object.entries(made.attributes)) {
+      const b = got.getAttribute(name);
+      assert.ok(a.itemSize === b.itemSize && a.normalized === b.normalized && !Object.keys(made.morphAttributes).length, `${slot} ${name}`);
+      assert.deepEqual(b.array, a.array);
+    }
+    assert.deepEqual(got.index!.array, made.index!.array);
+    assert.ok(sets.far[slot]!.index!.count <= got.index!.count && sets.far[slot]!.getAttribute("position") === got.getAttribute("position"));
+  }
 });

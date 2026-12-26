@@ -42,11 +42,13 @@ import {
   STARTER_CLOTHES,
   HAIR_COLORS,
   SKIN_COLORS,
+  SKIN_TONE_LABELS,
   preferencesSchema,
   type Appearance,
   type InventorySnapshot,
   type PlayerProfile,
   type Preferences,
+  type SkinTone,
 } from "@clash/shared";
 import { api, errorMessage, loadCsrf, setCsrf, type AuthResult } from "./api";
 import { useSession } from "./session";
@@ -424,13 +426,25 @@ function Dashboard() {
     </div>
   );
 }
+const swatchCheckColor = (hex: string) => {
+  const clean = hex.replace("#", "");
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const luma = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return luma > 0.45 ? "#1b1410" : "#ffffff";
+};
 const colorGroups = [
   { key: "skin", label: "Skin tone", colors: SKIN_COLORS },
   { key: "hair", label: "Hair color", colors: HAIR_COLORS },
   { key: "cape", label: "Cape color, worn with armor", colors: CAPE_COLORS },
 ] as const;
-const choiceGroups: { key: "body" | "face" | "clothes"; label: string; options: [value: Appearance["body" | "face" | "clothes"], text: string][] }[] = [
+type Choice = "body" | "build" | "bust" | "face" | "clothes";
+const choiceGroups: { key: Choice; label: string; options: [value: Appearance[Choice], text: string][] }[] = [
   { key: "body", label: "Body", options: [["man", "Man"], ["woman", "Woman"]] },
+  { key: "build", label: "Body shape", options: [["slim", "Slim"], ["average", "Average"], ["athletic", "Athletic"], ["strong", "Muscular"], ["heavy", "Fat"]] },
+  { key: "bust", label: "Chest size", options: [["small", "Small"], ["medium", "Medium"], ["full", "Large"]] },
   { key: "face", label: "Face and hairstyle", options: Array.from({ length: FACE_CHOICES }, (_, i) => [i, String(i + 1)]) },
   { key: "clothes", label: "Village clothes", options: Object.entries(STARTER_CLOTHES) as [Appearance["clothes"], string][] },
 ];
@@ -502,7 +516,7 @@ function Character() {
               <UserRound size={18} />
             </div>
             <p className="muted">Choose who you are. The story and the world will show you the same way.</p>
-            {choiceGroups.map(({ key, label, options }) => (
+            {choiceGroups.filter(({ key }) => key !== "bust" || draft.body === "woman").map(({ key, label, options }) => (
               <fieldset className="color-group" key={key}>
                 <legend>{label}</legend>
                 <div className="look-options">
@@ -529,25 +543,30 @@ function Character() {
               <fieldset className="color-group" key={group.key}>
                 <legend>
                   {group.label}
-                  <span>{draft[group.key]}</span>
+                  <span>{group.key === "skin" ? SKIN_TONE_LABELS[draft.skin] : draft[group.key]}</span>
                 </legend>
-                <div className="color-options">
-                  {Object.entries(group.colors).map(([name, color]) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`color-swatch ${draft[group.key] === name ? "selected" : ""}`}
-                      style={{ background: color }}
-                      aria-label={`${group.label}: ${name}`}
-                      aria-pressed={draft[group.key] === name}
-                      onClick={() => {
-                        setDraft({ ...draft, [group.key]: name });
-                        setSaved(false);
-                      }}
-                    >
-                      {draft[group.key] === name && <Check size={18} />}
-                    </button>
-                  ))}
+                <div className={group.key === "skin" ? "color-options color-options--skin" : "color-options"}>
+                  {Object.entries(group.colors).map(([name, color]) => {
+                    const label = group.key === "skin" ? SKIN_TONE_LABELS[name as SkinTone] : name;
+                    const selected = draft[group.key] === name;
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        className={`color-swatch ${selected ? "selected" : ""}`}
+                        style={{ background: color, color: swatchCheckColor(color) }}
+                        title={label}
+                        aria-label={`${group.label}: ${label}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          setDraft({ ...draft, [group.key]: name });
+                          setSaved(false);
+                        }}
+                      >
+                        {selected && <Check size={16} strokeWidth={2.5} />}
+                      </button>
+                    );
+                  })}
                 </div>
               </fieldset>
             ))}

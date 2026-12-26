@@ -10,6 +10,8 @@ const floats = (geo: BufferGeometry, name: string) => {
   return a && a.array instanceof Float32Array && a.itemSize === 3 ? a.array : null;
 };
 const done = new Map<BufferGeometry, BufferGeometry>(), doneFar = new Map<BufferGeometry, BufferGeometry>();
+/** takes a far mesh that was made elsewhere, so that it need not be made again */
+export const keepFar = (geo: BufferGeometry, far: BufferGeometry) => { doneFar.set(geo, far); doneFar.set(far, far); };
 /** `far` characters (villagers) may lose more shape than the player and other heroes */
 export function simplified(geo: BufferGeometry, far: boolean) {
   const cache = far ? doneFar : done, known = cache.get(geo);

@@ -26,7 +26,7 @@ import { nrm, sharedTexture, tex } from "./avatar-textures";
 import { strawTexture } from "./furniture-atlas";
 import { getNormal, getTexture } from "./materials";
 import { HAT_SHAPES, TOOL_SHAPES, joined } from "./npc-tools";
-import { personBody } from "./body-shape";
+import { FLESH, personBody } from "./body-shape";
 import { clothMaterial, outfitFor, type Outfit } from "./outfits";
 import { faceLook, isWoman, seedOf, type FaceLook } from "./face-looks";
 
@@ -198,6 +198,10 @@ export function buildNpcGear(gm: GearMats) {
     g.visible = false;
     return g;
   };
+  const hood = instantiate(cached.hats.ranger_hood);
+  // its brow falls back steeply: it has to stand higher and further forward to clear a forehead
+  hood.scale.set(1.02, 1.17, 1.04);
+  hood.position.set(0, -0.026, 0.008);
   return {
     hats: {
       straw_hat: instantiate(cached.hats.straw_hat),
@@ -205,7 +209,7 @@ export function buildNpcGear(gm: GearMats) {
       miner_helmet: instantiate(cached.hats.miner_helmet),
       fur_hat: instantiate(cached.hats.fur_hat),
       desert_turban: instantiate(cached.hats.desert_turban),
-      ranger_hood: instantiate(cached.hats.ranger_hood),
+      ranger_hood: hood,
       highland_cap: instantiate(cached.hats.highland_cap),
     },
     aprons: {
@@ -233,16 +237,27 @@ const equip = (items: Partial<PublicEquippedItems>): PublicEquippedItems => ({
   ...items,
 });
 
-// Diverse human skin tones across white, olive/tan, brown, and black/ebony complexions
+// Curated 18-tone real human skin palette across cool, neutral, warm, olive, brown, and deep complexions
+// (sourced from zigurous/unity-skin-tone-materials [MIT] and Monk Skin Tone / Fitzpatrick references).
 const DIVERSE_SKINS: { hex: string; bucket: Appearance["skin"]; hair: Appearance["hair"] }[] = [
-  { hex: "#e2b79b", bucket: "porcelain", hair: "ember" }, // fair / white
-  { hex: "#d9aa86", bucket: "porcelain", hair: "ember" }, // warm fair
-  { hex: "#d0a081", bucket: "sunlit", hair: "ember" },    // sunlit olive
-  { hex: "#c09066", bucket: "sunlit", hair: "onyx" },     // golden tan
-  { hex: "#a5734f", bucket: "umber", hair: "onyx" },      // amber brown
-  { hex: "#8a5a3c", bucket: "umber", hair: "onyx" },      // warm chestnut
-  { hex: "#684532", bucket: "umber", hair: "onyx" },      // mahogany / black
-  { hex: "#4a3226", bucket: "umber", hair: "onyx" },      // deep ebony / black
+  { hex: SKIN_COLORS.alabaster, bucket: "alabaster", hair: "golden" },
+  { hex: SKIN_COLORS.ivory, bucket: "ivory", hair: "copper" },
+  { hex: SKIN_COLORS.porcelain, bucket: "porcelain", hair: "ember" },
+  { hex: SKIN_COLORS.cream, bucket: "cream", hair: "golden" },
+  { hex: SKIN_COLORS.rose, bucket: "rose", hair: "chestnut" },
+  { hex: SKIN_COLORS.golden, bucket: "golden", hair: "chestnut" },
+  { hex: SKIN_COLORS.sunlit, bucket: "sunlit", hair: "ember" },
+  { hex: SKIN_COLORS.sand, bucket: "sand", hair: "chestnut" },
+  { hex: SKIN_COLORS.honey, bucket: "honey", hair: "onyx" },
+  { hex: SKIN_COLORS.caramel, bucket: "caramel", hair: "onyx" },
+  { hex: SKIN_COLORS.bronze, bucket: "bronze", hair: "onyx" },
+  { hex: SKIN_COLORS.chestnut, bucket: "chestnut", hair: "onyx" },
+  { hex: SKIN_COLORS.mocha, bucket: "mocha", hair: "onyx" },
+  { hex: SKIN_COLORS.umber, bucket: "umber", hair: "onyx" },
+  { hex: SKIN_COLORS.espresso, bucket: "espresso", hair: "onyx" },
+  { hex: SKIN_COLORS.deep, bucket: "deep", hair: "onyx" },
+  { hex: SKIN_COLORS.mahogany, bucket: "mahogany", hair: "onyx" },
+  { hex: SKIN_COLORS.ebony, bucket: "ebony", hair: "onyx" },
 ];
 
 function pickSkin(id: string) {
@@ -284,7 +299,8 @@ export function getNpcProfile(npc: NpcState): NpcProfile {
   });
   if (!roleGear.skeleton) {
     const female = isWoman(npc.name);
-    roleGear.body = personBody({ id: npc.id, job: npc.job, female, age: roleGear.face?.age });
+    roleGear.body = personBody({ id: npc.id, job: npc.job, female, age: roleGear.face?.age, nth: TURN.get(npc.id) });
+    if (roleGear.face) roleGear.face.flesh = FLESH[roleGear.body.shape.type];
     roleGear.outfit = outfitFor(npc.id, npc.job, female, npc.climate);
     // the outfit has its own apron, vest and plates; the rigid shells of the shop would go through it
     Object.assign(roleGear, { apron: undefined, showCape: false, showTabard: false });

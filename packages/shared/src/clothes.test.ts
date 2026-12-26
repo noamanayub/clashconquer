@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { CLOTHES_IDS, DEFAULT_APPEARANCE, EMPTY_PUBLIC_EQUIPMENT, ITEM_DEFINITIONS, WORLD_SHOPS, appearanceSchema, deriveLoadoutStats, drawsTeasing, EMPTY_EQUIPPED_ITEMS, isClothes } from "./index.ts";
 
 test("looks saved before body, face and clothes could be chosen still load", () => {
-  assert.deepEqual(appearanceSchema.parse({ cape: "azure", hair: "onyx", skin: "umber" }), { cape: "azure", hair: "onyx", skin: "umber", body: "man", face: 0, clothes: "farmer" });
+  assert.deepEqual(appearanceSchema.parse({ cape: "azure", hair: "onyx", skin: "umber" }), { cape: "azure", hair: "onyx", skin: "umber", body: "man", build: "athletic", bust: "medium", face: 0, clothes: "farmer" });
 });
 
 test("clothes are worn by anybody, change only the look, and can be bought", () => {

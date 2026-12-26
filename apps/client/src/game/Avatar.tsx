@@ -7,6 +7,7 @@ import {
   Euler,
   type ColorRepresentation,
   DoubleSide,
+  FrontSide,
   Group,
   type Material,
   Matrix4,
@@ -16,6 +17,7 @@ import {
   Object3D,
   PlaneGeometry,
   Quaternion,
+  ShaderChunk,
   Skeleton,
   SkinnedMesh,
   Vector2,
@@ -39,19 +41,22 @@ import { ATTACK_TIME, BOXING_STANCE_TIMEOUT_MS, REACH_TIME, combat, reach, type 
 import { seated } from "./seats";
 import { SCALE, gait, gaitPhaseDistance } from "./gait";
 import { HIP_X, SHOULDER_X, body, type BodyMat } from "./avatar-body";
-import { bodyShape, fitted, warpPoint, type BodyShape } from "./body-shape";
+import { FLESH, bodyShape, fitted, warpPoint, type BodyShape } from "./body-shape";
 import { humanBody, linenMaterial } from "./human-body";
 import { Cloth, skirtSkeleton, type ClothSurface } from "./avatar-cloth";
 import { outfitBody } from "./outfit-cuts";
 import { clothMaterial, outfitMaterials, type Outfit } from "./outfits";
 import { simplified } from "./avatar-lod";
-import { PI, mix, type V3 } from "./avatar-geo";
+import { PI, clamp, mix, type V3 } from "./avatar-geo";
 import { armorParts, bagParts, gearMats, helmetParts, isSword, shieldLooks, swordMaterials, type SwordId } from "./avatar-gear";
 import { eyeTexture, faceSurface, headParts, neckGeometry } from "./avatar-head";
-import { playerLook, type FaceLook } from "./face-looks";
+import { underHat } from "./head-hair";
+import { playerLook, skinTone, type FaceLook } from "./face-looks";
 import { skeletonMaterials, skeletonParts, type SkeletonPart } from "./skeleton-body";
-import { SHEATH, SWORD_GRIP, hands, shoes, sword } from "./avatar-parts";
-import { canvasTexture, capeTexture, nrm, sharedTexture, strandTexture, tex } from "./avatar-textures";
+import { SHEATH, SWORD_GRIP, shoes, sword } from "./avatar-parts";
+import { bodyHands, handSkin } from "./hand-model";
+import { canvasTexture, capeTexture, nrm, sharedTexture, skinRoughness, strandNormalTexture, strandTexture, bodyHairTexture, tex } from "./avatar-textures";
+import { foliageWindTime } from "./wind";
 import { levelBlade, lowestPart, rollParts, rollPose, type RollPart } from "./avatar-roll";
 import { buildUsed, poseUsing } from "./avatar-using";
 import { BACK, CORK_POP, SWAP, usingKind } from "./using";
@@ -97,42 +102,132 @@ export interface AvatarProps {
 
 // Lightweight subsurface warmth & rim-highlight shader injection on MeshStandardMaterial:
 // looks warmer and more heroic than heavy MeshPhysicalMaterial while running ~2x faster on GPU!
-function applySkinRim(mat: MeshStandardMaterial, tintHex: string) {
-  const rimTint = new Color(tintHex).multiply(new Color("#ffa488"));
+function applySkinRim(
+  mat: MeshStandardMaterial,
+  tintHex: string,
+  bodyHair?: { hairHex: string; strength: number },
+) {
+  const base = new Color(tintHex);
+  const luma = 0.2126 * base.r + 0.7152 * base.g + 0.0722 * base.b;
+  const warmth = new Color("#c4784d").lerp(new Color("#ff9c7e"), clamp((luma - 0.04) / 0.42));
+  const rimTint = base.clone().multiply(warmth);
+  const bhMap = bodyHair && bodyHair.strength > 0 ? bodyHairTexture() : null;
+  const bhColor = bodyHair ? new Color(bodyHair.hairHex).multiplyScalar(0.82) : null;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSkinWarm = { value: rimTint };
+    if (bhMap && bhColor && bodyHair) {
+      shader.uniforms.uBodyHairMap = { value: bhMap };
+      shader.uniforms.uBodyHairColor = { value: bhColor };
+      shader.uniforms.uBodyHairStrength = { value: bodyHair.strength };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vBodyLocal;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBodyLocal = position;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nuniform sampler2D uBodyHairMap;\nuniform vec3 uBodyHairColor;\nuniform float uBodyHairStrength;\nvarying vec3 vBodyLocal;",
+        )
+        .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+          float bhChest = smoothstep(1.03, 1.12, vBodyLocal.y) * smoothstep(1.42, 1.33, vBodyLocal.y)
+            * smoothstep(0.025, 0.065, vBodyLocal.z) * smoothstep(0.145, 0.06, abs(vBodyLocal.x));
+          float bhArm = smoothstep(0.87, 0.94, vBodyLocal.y) * smoothstep(1.22, 1.13, vBodyLocal.y)
+            * smoothstep(0.155, 0.195, abs(vBodyLocal.x));
+          float bhShin = smoothstep(0.10, 0.19, vBodyLocal.y) * smoothstep(0.54, 0.42, vBodyLocal.y)
+            * smoothstep(0.03, 0.065, abs(vBodyLocal.x)) * smoothstep(-0.025, 0.025, vBodyLocal.z);
+          float bhMask = clamp(bhChest * 0.78 + bhArm * 0.9 + bhShin * 0.72, 0.0, 1.0);
+          if (bhMask > 0.01) {
+            float bhAng = atan(vBodyLocal.x, vBodyLocal.z);
+            float bhStrand = texture2D(uBodyHairMap, vec2(bhAng * 1.4, vBodyLocal.y * 7.5)).a;
+            float bhBlend = bhMask * bhStrand * uBodyHairStrength;
+            diffuseColor.rgb = mix(diffuseColor.rgb, uBodyHairColor, bhBlend);
+          }`,
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+          roughnessFactor = clamp(roughnessFactor + 0.08 * bhMask * uBodyHairStrength, 0.0, 1.0);`,
+        );
+    }
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nuniform vec3 uSkinWarm;")
+      // light scatters through skin: it reaches a little past the edge of the shade, red furthest, blue hardly
+      .replace("#include <lights_physical_pars_fragment>", ShaderChunk.lights_physical_pars_fragment.replace(
+        "vec3 irradiance = dotNL * directLight.color;",
+        "vec3 scatter = vec3(0.3, 0.12, 0.07); vec3 irradiance = saturate((dot(geometryNormal, directLight.direction) + scatter) / (1.0 + scatter)) * directLight.color;",
+      ))
+      // at the thin edge of an ear or a finger the normal turns past the eye and mirrors the whole sky: hold it back
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+        vec3 toEye = normalize(vViewPosition);
+        normal = normalize(normal + max(0.0, 0.16 - dot(normal, toEye)) * toEye);`)
       .replace(
         "#include <tonemapping_fragment>",
-        `// Soft subsurface warmth + gentle atmospheric rim light (in linear HDR space)
-        vec3 nView = normalize(normal);
-        vec3 vDir = normalize(vViewPosition);
-        float rim = pow(1.0 - max(dot(nView, vDir), 0.0), 3.2);
-        gl_FragColor.rgb += uSkinWarm * (0.032 + rim * 0.11);
+        `// a breath of warmth and a gentle rim, as strong as the light on the skin and never on lashes or in the ear
+        float rim = pow(1.0 - max(dot(normalize(normal), normalize(vViewPosition)), 0.0), 3.2);
+        gl_FragColor.rgb += uSkinWarm * vColor.rgb * (0.02 + rim * 0.1) * min(1.0, 3.0 * dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.6)));
         #include <tonemapping_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => "avatar-skin-sss-v2";
+  mat.customProgramCacheKey = () => (bhMap ? "avatar-skin-sss-v7-bh" : "avatar-skin-sss-v7");
   return mat;
 }
-function applyHairSheen(mat: MeshStandardMaterial, hairHex: string) {
-  const sheenTint = new Color(hairHex).lerp(new Color("#fff2dd"), 0.14);
+function applyHairSheen(mat: MeshStandardMaterial, hairHex: string, animateTips = false) {
+  const base = new Color(hairHex);
+  const sheenTint = base.clone().lerp(new Color("#fff2dd"), 0.32);
+  const scatterTint = base.clone().lerp(new Color("#c87c4c"), 0.25);
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uHairSheen = { value: sheenTint };
+    shader.uniforms.uHairTint = { value: scatterTint };
+    if (animateTips) shader.uniforms.uHairTime = foliageWindTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        animateTips
+          ? "#include <common>\nuniform float uHairTime;\nvarying vec2 vHairUv;"
+          : "#include <common>\nvarying vec2 vHairUv;",
+      )
+      .replace(
+        "#include <begin_vertex>",
+        animateTips
+          ? `#include <begin_vertex>
+          vHairUv = uv;
+          float tipW = uv.y * uv.y;
+          vec4 hwp = modelMatrix * vec4(transformed, 1.0);
+          float breeze = sin(uHairTime * 2.4 + hwp.x * 3.1 + hwp.z * 2.7 + position.y * 11.0);
+          float flutter = cos(uHairTime * 4.8 + position.x * 26.0 + position.z * 19.0) * 0.35;
+          float sway = (breeze + flutter) * 0.0045 * tipW;
+          transformed.x += sway;
+          transformed.z += sway * 0.65;`
+          : "#include <begin_vertex>\nvHairUv = uv;",
+      );
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform vec3 uHairSheen;")
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform vec3 uHairSheen;\nuniform vec3 uHairTint;\nvarying vec2 vHairUv;",
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        // Root-to-tip ambient occlusion so roots nest naturally against the skull
+        diffuseColor.rgb *= mix(0.76, 1.04, smoothstep(0.0, 0.45, vHairUv.y));`,
+      )
       .replace(
         "#include <tonemapping_fragment>",
-        `vec3 nView = normalize(normal);
+        `// Dual-lobe anisotropic Marschner/Kajiya-Kay hair sheen (R cuticle + TRT internal scatter + TT rim)
+        vec3 nView = normalize(normal);
         vec3 vDir = normalize(vViewPosition);
-        float rim = pow(1.0 - max(dot(nView, vDir), 0.0), 2.8);
-        float crownSheen = pow(max(dot(normalize(nView + vec3(0.0, 0.35, 0.0)), vDir), 0.0), 10.0);
-        gl_FragColor.rgb += uHairSheen * (rim * 0.14 + crownSheen * 0.075);
+        float lightGate = min(1.0, 2.8 * dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.6)));
+        vec3 tPrimary = normalize(nView + vec3(0.0, 0.12, 0.0));
+        vec3 tSecond = normalize(nView - vec3(0.0, 0.18, 0.0));
+        float lobeR = pow(max(dot(tPrimary, vDir), 0.0), 14.0) * 0.075;
+        float lobeTRT = pow(max(dot(tSecond, vDir), 0.0), 6.0) * 0.055;
+        float rimTT = pow(1.0 - max(dot(nView, vDir), 0.0), 2.8) * 0.065;
+        gl_FragColor.rgb += (uHairSheen * (lobeR + rimTT) + uHairTint * lobeTRT) * lightGate;
         #include <tonemapping_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => "avatar-hair-sheen-v2";
+  mat.customProgramCacheKey = () => (animateTips ? "avatar-hair-sheen-v4-wind" : "avatar-hair-sheen-v4");
   return mat;
 }
 
@@ -168,7 +263,7 @@ const matCache = new Map<string, Mats>();
 export function avatarMaterials(a: AvatarLook, roleGear?: RoleGear): Mats {
   const skeleton = !!roleGear?.skeleton, look = roleGear?.face ?? playerLook(a);
   const outfit = roleGear?.outfit, wear = outfit && "cut" in outfit ? outfit : null;
-  const skinHex = skeleton ? "#dcd2b4" : (roleGear?.skinHex ?? SKIN_COLORS[a.skin]);
+  const skinHex = skeleton ? "#dcd2b4" : skinTone(roleGear?.skinHex ?? SKIN_COLORS[a.skin]);
   const outfitKey = outfit
     ? `${outfit.jerkin}|${outfit.shirt}|${outfit.trousers}|${outfit.boot}|${outfit.mantle}|${outfit.strap ?? ""}|${outfit.metal ?? ""}|${wear?.cut ?? ""}`
     : "hero";
@@ -180,30 +275,40 @@ export function avatarMaterials(a: AvatarLook, roleGear?: RoleGear): Mats {
     // every avatar geometry carries vertex colours (seams, wear, contact shading)
     std = (color: ColorRepresentation, surface: Surface | null, roughness: number, extra: object = {}) =>
       new MeshStandardMaterial({ color, roughness, vertexColors: true, ...(surface ? { map: tex(surface), normalMap: nrm(surface) } : {}), ...extra }),
-    skin = (extra: object = {}) =>
+    skin = (extra: object = {}, withBodyHair = false) =>
       applySkinRim(
         new MeshStandardMaterial({
           color: skinHex,
           map: tex("skin"),
           normalMap: nrm("skin"),
-          normalScale: new Vector2(0.42, 0.42),
-          roughness: 0.54,
+          normalScale: new Vector2(0.48, 0.48),
+          roughnessMap: skinRoughness(),
+          roughness: 0.86,
           vertexColors: true,
+          shadowSide: FrontSide, // or the jaw would throw no shadow on the neck
           ...extra,
         }),
         skinHex,
+        withBodyHair && !skeleton && !look.female
+          ? { hairHex, strength: look.age >= 24 ? 0.58 : 0.36 }
+          : undefined,
       ),
     hair = (card: boolean) =>
       applyHairSheen(
         new MeshStandardMaterial({
           color: hairHex,
           map: strandTexture(card, card ? 2 : 1),
-          alphaTest: 0.45,
+          normalMap: strandNormalTexture(card),
+          normalScale: new Vector2(card ? 0.65 : 0.45, card ? 0.65 : 0.45),
+          alphaTest: 0.4,
+          alphaToCoverage: true,
           side: DoubleSide,
-          roughness: 0.52,
+          roughness: card ? 0.56 : 0.66,
+          envMapIntensity: 0.52,
           vertexColors: true,
         }),
         hairHex,
+        card,
       ),
     nap = sharedTexture("wool:cloth-normal", () => {
       const t = nrm("wool").clone();
@@ -213,7 +318,7 @@ export function avatarMaterials(a: AvatarLook, roleGear?: RoleGear): Mats {
     });
 
   m = {
-    skin: skin(),
+    skin: skin({}, true),
     face: skin({ color: "#ffffff", alphaTest: 0.5, ...faceSurface(look, roleGear && !roleGear.player ? 512 : 1024) }),
     flesh: skin({ side: DoubleSide }),
     eye: new MeshStandardMaterial({ map: eyeTexture(look.iris), roughness: 0.08, metalness: 0.12, vertexColors: true }),
@@ -297,12 +402,15 @@ function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = f
     hair = grp(head, [0, HAIR_PIVOT, 0]);
   for (const geo of [H.layers, H.locks]) add(hair, geo, mats.hairCard).position.y = -HAIR_PIVOT;
 
-  const [handL, handR] = hands(), feet = shoes();
+  const [handL, handR] = bodyHands(includeNpcGear, shape.female),
+    handMat = handSkin(mats.skin, !shape.female && !undead ? look.hairHex : undefined),
+    feet = shoes();
   const arm = (s: number) => {
     const shoulder = grp(chest, [s * (SHOULDER_X + shape.shoulder), 0.43, 0]),
       elbow = grp(shoulder, [0, -0.29, 0]),
       hand = grp(elbow, [0, -0.26, 0]),
-      fist = add(hand, s < 0 ? handL : handR, mats.skin);
+      fist = add(hand, s < 0 ? handL : handR, handMat);
+    fist.morphTargetInfluences![0] = 0.08; // loosely curled
     return { shoulder, elbow, hand, fist };
   };
   const leg = (s: number) => {
@@ -328,15 +436,17 @@ function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = f
     lL.thigh, lL.knee, lL.foot,
     lR.thigh, lR.knee, lR.foot,
   ], skeleton = wear?.skirt ? skirtSkeleton(bones) : new Skeleton(bones);
+  // the build scales the neck only below the ring that holds the head; carry half of that on up
+  const thick = 1 + ((shape.female ? shape.neck / 0.85 : shape.neck) - 1) * 0.55;
   const worn: [string, BufferGeometry, Material][] = undead
     ? Object.entries(skeletonParts()).map(([m, geo]) => [m, geo, skeletonMaterials()[m as SkeletonPart]])
     : bare
       // few fight at once, and the lighter linen lets skin through at the waist
-      ? Object.entries(humanBody(shape)).map(([m, geo]) => [m, m === "neck" ? neckGeometry(geo, look) : geo, m === "shorts" || m === "top" ? linenMaterial() : mats.skin])
+      ? Object.entries(humanBody(shape)).map(([m, geo]) => [m, m === "neck" ? neckGeometry(geo, look, thick, shape.female) : geo, m === "shorts" || m === "top" ? linenMaterial() : mats.skin])
       // lighter first, then fitted, so the slow simplifier runs once for all builds
       : Object.entries(wear ? outfitBody(wear.cut) : body()).map(([m, geo]) => {
         const fit = fitted(simplified(geo, includeNpcGear), shape);
-        return [m, m === "skin" ? neckGeometry(fit, look) : fit, mats[m as BodyMat]];
+        return [m, m === "skin" ? neckGeometry(fit, look, thick) : fit, mats[m as BodyMat]];
       });
   for (const [m, geo, mat] of worn) {
     const mesh = new SkinnedMesh(geo, mat);
@@ -345,6 +455,9 @@ function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = f
     root.add(mesh);
     mesh.bind(skeleton);
   }
+  // the head sits low on the neck and a little forward of it
+  head.position.set(0, 0.54, 0.005);
+  head.scale.setScalar(1.03);
 
   // scabbard strapped to the back; the sword itself moves between it and the hand
   const SW = sword(),
@@ -396,9 +509,11 @@ function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = f
   const { used, cork } = buildUsed(aL, aR, !includeNpcGear);
   const HM = helmetParts(), AR = armorParts();
   const onChest = (g: BufferGeometry) => fitted(g, shape, [0, 0.99, 0]), onThigh = (g: BufferGeometry, i: number) => fitted(g, shape, [i ? HIP_X : -HIP_X, 0.91, 0]), onKnee = (g: BufferGeometry, i: number) => fitted(g, shape, [i ? HIP_X : -HIP_X, 0.48, 0]);
+  // room for every skull and for a kerchief under it, measured from the brow
+  const roomy = (hat: Object3D) => { hat.scale.multiplyScalar(1.05); hat.position.y -= 0.0035; return hat; };
   const helmets: Record<string, Object3D> = {
-    leather_helmet: piece(head, [[HM.leather, gm.leather]]),
-    iron_helmet: piece(head, [[HM.iron, gm.steel], [HM.ironTrim, gm.brass]]),
+    leather_helmet: roomy(piece(head, [[HM.leather, gm.leather]])),
+    iron_helmet: roomy(piece(head, [[HM.iron, gm.steel], [HM.ironTrim, gm.brass]])),
   };
   const armor: Record<string, Object3D> = {
     leather_tunic: piece(chest, [[onChest(AR.tunic), gm.tan], [onChest(AR.tunicTrim), gm.leather]]),
@@ -414,7 +529,7 @@ function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = f
   // NPC role gear (only instantiated for NPCs so player startup skips all 14 NPC props!)
   const npc = includeNpcGear ? buildNpcGear(gm) : null;
   if (npc) {
-    for (const hat of Object.values(npc.hats)) head.add(hat);
+    for (const hat of Object.values(npc.hats)) head.add(roomy(hat));
     for (const apron of Object.values(npc.aprons)) chest.add(apron);
     aL.hand.add(npc.shackle);
     for (const tool of Object.values(npc.tools)) {
@@ -509,7 +624,7 @@ function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = f
 }
 
 // ---- animation ----
-const K = ["tL", "tR", "kL", "kR", "sLx", "sLz", "sRx", "sRz", "eL", "eR", "chX", "chY", "chZ", "hipY", "hdX", "hdY", "bob", "lean", "fL", "fR", "hipZ", "sway"] as const;
+const K = ["tL", "tR", "kL", "kR", "sLx", "sLz", "sRx", "sRz", "eL", "eR", "chX", "chY", "chZ", "hipY", "hdX", "hdY", "bob", "lean", "fL", "fR", "hipZ", "sway", "yL", "yR"] as const;
 type Pose = Record<(typeof K)[number], number>;
 const LEG_KEYS = new Set<string>(["tL", "tR", "kL", "kR", "fL", "fR", "bob"]);
 const zero = (): Pose => Object.fromEntries(K.map((k) => [k, 0])) as Pose;
@@ -677,11 +792,14 @@ const Avatar = memo(function Avatar({
   reducedMotion,
 }: AvatarProps) {
   const roleGear = role ?? playerDress(appearance, equipment), hasNpcGear = !roleGear.player;
-  const look = roleGear.face ?? playerLook(appearance), undead = !!roleGear.skeleton;
-  const { shape, height } = roleGear.body ?? playerBody(appearance), tall = useMemo(() => [-height, height, height] as const, [height]);
+  const undead = !!roleGear.skeleton, { shape, height } = roleGear.body ?? playerBody(appearance), face = roleGear.face ?? playerLook(appearance),
+    own = !!roleGear.face, look = useMemo(() => (own ? face : { ...face, flesh: FLESH[shape.type] }), [face, own, shape]), tall = useMemo(() => [-height, height, height] as const, [height]);
   const mats = useMemo(() => avatarMaterials(appearance, roleGear), [appearance, roleGear]),
     wear = roleGear?.outfit && "cut" in roleGear.outfit ? roleGear.outfit : null,
     rig = useMemo(() => buildRig(mats, look, hasNpcGear, undead, shape, wear, roleGear?.bare), [mats, look, hasNpcGear, undead, shape, wear, roleGear?.bare]),
+    // arms hang clear of wide hips and thick muscle, and heavy legs stand apart
+    aside = clamp((Math.max(shape.waist[0] * 0.152, shape.hips[0] * 0.162) - 0.16 - shape.shoulder) / 0.36, 0, 0.16) + Math.max(0, shape.arm - 1.05) * 0.1,
+    apart = clamp((shape.thigh - 1.05) * 0.14, 0, 0.04),
     outer = useRef<Group>(null),
     barrier = useRef<Mesh>(null),
     st = useRef({
@@ -696,12 +814,12 @@ const Avatar = memo(function Avatar({
       vy: 0,
       lastPos: new Vector3(),
       vel: new Vector3(),
-      hair: { x: 0, z: 0 },
+      hair: { x: 0, z: 0, vx: 0, vz: 0, prevYaw: 0 },
       anim: animation,
       animT: 0,
       settle: 40,
       blink: 2 + Math.random() * 2,
-      gaze: { x: 0, y: 0, tx: 0, ty: 0, next: 1 },
+      gaze: { x: 0, y: 0, tx: 0, ty: 0, next: 1, meet: true },
       fist: [0.1, 0.1],
       land: { x: 0, v: 0 },
       minVy: 0,
@@ -803,6 +921,11 @@ const Avatar = memo(function Avatar({
     if (sheathed) dress(rig.bladeMeshes, sheathed);
 
     for (const [id, o] of Object.entries(g.helmets)) o.visible = (e?.helmet === id) && !r?.hat;
+    const covered = !!r?.hat || !!(e?.helmet && g.helmets[e.helmet]);
+    for (const mesh of [rig.scalpMesh, ...rig.hair.children] as Mesh[]) {
+      const loose = (mesh.userData.loose ??= mesh.geometry) as BufferGeometry;
+      mesh.geometry = covered ? underHat(loose) : loose;
+    }
     // a shop's clothes go over the armor, which would come through them
     const over = !!r?.player && !!wear;
     for (const [id, o] of Object.entries(g.armor)) o.visible = e?.chest === id && !over;
@@ -926,18 +1049,19 @@ const Avatar = memo(function Avatar({
     const bx = s.boxingBlend;
 
     // Nominal speed fallback for remote players, preview and NPCs; for local player scale gracefully if blocked by a wall
-    const nominalSpeed = isSprintTarget ? 7.8 : a === "Run" ? 5.2 : 2.6;
+    // residents walk at any pace, and their feet must keep to it; the floor only covers the moment before they move
+    const nominalSpeed = hasNpcGear ? 0.35 : isSprintTarget ? 7.8 : a === "Run" ? 5.2 : 2.6;
     const wallBlocked = reaching && going && s.spd < 0.12;
     const effectiveSpeed = wallBlocked ? Math.max(0.6, s.spd * 4) : Math.max(s.spd, going ? nominalSpeed : 0);
     const v = Math.max(1.2, Math.min(9.5, coasting ? s.coastSpd : effectiveSpeed)),
       r = Math.max(0, Math.min(1, (v - 3.6) / 4.4));
 
     if (going) {
-      const baseStep = wallBlocked ? Math.max(0.5, s.spd * 3) : Math.max(s.spd, isSprintTarget ? 7.6 : a === "Run" ? 4.8 : 2.4);
-      const stepDist = (baseStep * Math.min(delta, 0.1)) / (S / SCALE);
+      const baseStep = wallBlocked ? Math.max(0.5, s.spd * 3) : Math.max(s.spd, hasNpcGear ? 0.35 : isSprintTarget ? 7.6 : a === "Run" ? 4.8 : 2.4);
+      const stepDist = (baseStep * Math.min(delta, 0.1)) / ((S / SCALE) * height); // short legs take more steps
       s.phase += gaitPhaseDistance(stepDist, v);
     } else if (coasting) {
-      s.phase += gaitPhaseDistance((Math.max(1.5, s.coastSpd) * dt) / (S / SCALE), v);
+      s.phase += gaitPhaseDistance((Math.max(hasNpcGear ? 0.35 : 1.5, s.coastSpd) * dt) / ((S / SCALE) * height), v);
     }
 
     const p = s.phase,
@@ -946,7 +1070,8 @@ const Avatar = memo(function Avatar({
     s.prevSpd = s.spd;
 
     if (a === "Idle" && !moving) {
-      const sh = Math.sin(s.time * 0.35),
+      // the weight rests on one leg for a while, then moves to the other
+      const sh = Math.tanh(2.4 * Math.sin(s.time * 0.35)),
         weightL = 0.5 + 0.5 * sh;
       // now and then a small fidget: roll the shoulders, glance aside, or flex the hands
       const f = s.fidget;
@@ -960,19 +1085,21 @@ const Avatar = memo(function Avatar({
       f.pulse = f.t < 1.6 ? Math.sin((PI * f.t) / 1.6) : 0;
       const roll = f.kind === 0 ? f.pulse : 0, glance = f.kind === 1 ? f.pulse * (f.next > 8 ? 1 : -1) : 0;
       t.bob = breathe * 0.008;
-      t.sway = sh * 0.028;
+      t.sway = sh * 0.03;
       // the hip cocks over the standing leg and the free knee softens
-      t.hipZ = -sh * 0.07;
-      t.chZ = sh * 0.045;
+      t.hipZ = -sh * 0.075;
+      t.chZ = sh * 0.055;
       t.chX = breathe * 0.014;
       t.hdX = -breathe * 0.01 + Math.sin(s.time * 0.23) * 0.025;
       t.hdY = Math.sin(s.time * 0.31) * 0.07 + glance * 0.4;
       t.chY = glance * 0.08;
       t.chX -= roll * 0.04;
-      t.tL = -0.03 - (1 - weightL) * 0.05;
-      t.tR = -0.03 - weightL * 0.05;
-      t.kL = 0.05 + (1 - weightL) * 0.14;
-      t.kR = 0.05 + weightL * 0.14;
+      t.tL = -0.03 - (1 - weightL) * 0.15;
+      t.tR = -0.03 - weightL * 0.15;
+      t.kL = 0.04 + (1 - weightL) * 0.28;
+      t.kR = 0.04 + weightL * 0.28;
+      t.yL = -(1 - weightL) * 0.24;
+      t.yR = weightL * 0.24;
 
       if (hasShieldL) {
         t.sLx = -0.32 + breathe * 0.012;
@@ -983,9 +1110,9 @@ const Avatar = memo(function Avatar({
         t.sLz = -0.12;
         t.eL = -0.55 + breathe * 0.015;
       } else {
-        t.sLx = -0.06 + breathe * 0.015 + sh * 0.02;
-        t.sLz = -0.06 - roll * 0.06;
-        t.eL = -0.2 + breathe * 0.02;
+        t.sLx = 0.03 + breathe * 0.015 + sh * 0.045;
+        t.sLz = -0.095 - sh * 0.025 - roll * 0.06;
+        t.eL = -0.32 + breathe * 0.02 + sh * 0.06;
       }
 
       if (roleGear?.tool) {
@@ -999,10 +1126,10 @@ const Avatar = memo(function Avatar({
         t.sRz = 0.12 + roll * 0.04;
         t.eR = -0.55 + breathe * 0.02;
       } else {
-        t.sRx = -0.06 + breathe * 0.015 - sh * 0.02;
-        t.sRz = 0.06 + roll * 0.06;
+        t.sRx = 0.03 + breathe * 0.015 - sh * 0.045;
+        t.sRz = 0.095 - sh * 0.025 + roll * 0.06;
         t.sRx += roll * 0.05;
-        t.eR = -0.2 + breathe * 0.02;
+        t.eR = -0.32 + breathe * 0.02 - sh * 0.06;
       }
       t.sLx += roll * 0.05;
       // Orthodox boxing stance: bladed left-lead torso (+Y puts left shoulder & hip forward!), springy knees, subtle slip/weave rhythm
@@ -1241,13 +1368,13 @@ const Avatar = memo(function Avatar({
     R.lR.thigh.rotation.x = c.tR;
     // feet track closer to the midline at speed, wider athletic base in boxing stance
     const narrow = moving ? 0.03 * Math.min(1, s.spd / 8) : 0;
-    const wideBox = bx * (moving ? 0.45 : 1) * 0.058;
+    const wideBox = bx * (moving ? 0.45 : 1) * 0.058 + (moving ? 0.4 : 1) * apart;
     R.lL.thigh.rotation.z = -0.035 - wideBox + narrow - 0.015 * (1 - s.contact[0]) * (moving ? 1 : 0);
     R.lR.thigh.rotation.z = 0.035 + wideBox - narrow + 0.015 * (1 - s.contact[1]) * (moving ? 1 : 0);
     R.lL.knee.rotation.x = c.kL;
     R.lR.knee.rotation.x = c.kR;
-    R.aL.shoulder.rotation.set(c.sLx, 0, c.sLz);
-    R.aR.shoulder.rotation.set(c.sRx, 0, c.sRz);
+    R.aL.shoulder.rotation.set(c.sLx, 0, c.sLz - aside);
+    R.aR.shoulder.rotation.set(c.sRx, 0, c.sRz + aside);
     R.aL.shoulder.rotation.y = -c.sLx * 0.18;
     R.aR.shoulder.rotation.y = -c.sRx * 0.18;
     R.aL.shoulder.position.set(-SHOULDER_X - shape.shoulder, 0.43 + Math.max(0, -c.sLx) * 0.018, 0);
@@ -1275,7 +1402,7 @@ const Avatar = memo(function Avatar({
     R.pivot.rotation.z = -s.bank;
     // the chest follows the lean, the head stays level, and it tips with an idle weight shift
     R.chest.rotation.z += s.bank * 0.4;
-    R.head.rotation.z = s.bank * 0.6 + (a === "Idle" ? Math.sin(s.time * 0.35) * 0.04 : 0);
+    R.head.rotation.z = s.bank * 0.6 + (a === "Idle" ? c.sway : 0);
     // the head (and the eyes, further still) turns into a turn before the body follows
     s.look += ((moving ? Math.max(-0.4, Math.min(0.4, turn * 0.12)) : 0) - s.look) * Math.min(1, dt * 5);
     R.chest.rotation.y += s.look * 0.3;
@@ -1441,8 +1568,8 @@ const Avatar = memo(function Avatar({
     R.lR.foot.rotation.x = c.fR + punchFootLiftR - R.lR.thigh.rotation.x - R.lR.knee.rotation.x;
     // toes turned slightly out (orthodox stance: lead foot angled cleanly toward target, rear foot anchored out for drive)
     const boxFoot = Math.max(brace, bx * (moving ? 0.3 : 1));
-    R.lL.foot.rotation.y = mix(-0.08, -0.22, boxFoot);
-    R.lR.foot.rotation.y = mix(0.08, 0.28, boxFoot) - punchFootLiftR * 1.1; // the back heel turns out as the hip drives
+    R.lL.foot.rotation.y = mix(-0.08 + c.yL, -0.22, boxFoot);
+    R.lR.foot.rotation.y = mix(0.08 + c.yR, 0.28, boxFoot) - punchFootLiftR * 1.1; // the back heel turns out as the hip drives
 
     // Base resting wrist pose runs BEFORE IK so boxing & drinking IK slerp smoothly from natural hand orientation without popping
     const hasToolBase = !!roleGear?.tool;
@@ -1760,9 +1887,9 @@ const Avatar = memo(function Avatar({
 
     // Fine facial/finger/scabbard secondary motion only for close-up characters
     if (nearDetail) {
-      const effort = bx > 0.1 || pp.active || bareGuard ? 1.0 : a === "Run" ? 0.42 + 0.4 * r : a === "Walk" ? 0.3 : a === "Dodge" || a === "Jump" ? 0.6
+      const effort = bx > 0.1 || pp.active || bareGuard ? 1.0 : a === "Run" ? 0.3 + 0.6 * r : a === "Walk" ? 0.1 : a === "Dodge" || a === "Jump" ? 0.6
         : a === "Punch" || a === "Kick" || a === "Block" || a === "Victory" ? 0.95 : a === "Hit" || a === "KO" ? 0.15
-        : 0.24 + (s.fidget.kind === 2 ? s.fidget.pulse * 0.45 : 0);
+        : 0.06 + (s.fidget.kind === 2 ? s.fidget.pulse * 0.6 : 0);
       const gripL = R.gear.swordL.group.visible || (handsFull && kind === "sup") ? 1 : handsFull || isPotion(off) ? 0.62 : 0;
       const arms = [R.aL, R.aR];
       const grip = [gripL, uncorking && u < 0.4 ? 1 : gripRBase];
@@ -1781,6 +1908,13 @@ const Avatar = memo(function Avatar({
         const ahead = Math.random() < 0.45;
         gaze.tx = ahead ? 0 : (Math.random() - 0.5) * 0.3;
         gaze.ty = ahead ? 0 : (Math.random() - 0.5) * 0.12;
+        gaze.meet = Math.random() < 0.7;
+      }
+      // residents (only they can sleep) mostly meet the eyes of whoever stands before them; both eyes turn in to the same spot
+      let near = 2.5;
+      if (sleeping && gaze.meet) {
+        const to = R.head.worldToLocal(w.tmp.copy(camera.position)), side = Math.atan2(to.x, to.z), high = Math.atan2(to.y - 0.12, to.z);
+        if (to.z > 0.3 && to.z < 6 && Math.abs(side) < 0.5 && Math.abs(high) < 0.3) { gaze.tx = side; gaze.ty = high; near = to.z; }
       }
       const dart = 1 - Math.exp(-dt * 30);
       gaze.x += (gaze.tx - gaze.x) * dart;
@@ -1789,16 +1923,30 @@ const Avatar = memo(function Avatar({
       if (s.blink <= 0) s.blink = 2.5 + Math.random() * 3;
       const closing = s.blink < 0.16 ? Math.sin((1 - s.blink / 0.16) * PI) : 0;
       const eyeYaw = Math.max(-0.35, Math.min(0.35, gaze.x + s.look * 0.6));
-      R.eyes[0]!.rotation.set(-gaze.y, eyeYaw, 0);
-      R.eyes[1]!.rotation.set(-gaze.y, eyeYaw, 0);
-      const lidRot = isSleeping ? 0.74 : closing * 0.74 + Math.max(0, -gaze.y) * 0.6;
+      const cross = 0.0315 / near;
+      R.eyes[0]!.rotation.set(-gaze.y, eyeYaw + cross, 0);
+      R.eyes[1]!.rotation.set(-gaze.y, eyeYaw - cross, 0);
+      const lidRot = isSleeping ? 0.52 : closing * 0.52 + Math.max(0, -gaze.y) * 0.6;
       R.lids[0]!.rotation.x = lidRot;
       R.lids[1]!.rotation.x = lidRot;
 
-      // Hair springs behind head motion
-      s.hair.x += ((-lv.z * 0.012 - Math.max(0, s.vy) * 0.006 + Math.min(0, s.vy) * 0.008 + s.impact.x * 0.12) - s.hair.x) * Math.min(1, dt * 7);
-      s.hair.z += (lv.x * 0.012 - s.hair.z) * Math.min(1, dt * 7);
-      R.hair.rotation.set(Math.max(-0.07, Math.min(0.07, s.hair.x)) + Math.sin(s.time * 3) * 0.004, 0, Math.max(-0.07, Math.min(0.07, s.hair.z)));
+      // Critically damped secondary spring-damper hair physics responding to movement, jumps, and turns
+      const yawNow = out.rotation.y;
+      let yawDelta = yawNow - s.hair.prevYaw;
+      if (yawDelta > PI) yawDelta -= PI * 2;
+      else if (yawDelta < -PI) yawDelta += PI * 2;
+      s.hair.prevYaw = yawNow;
+      const yawVel = Math.max(-6, Math.min(6, yawDelta / Math.max(dt, 1e-3)));
+      const targetHx = Math.max(-0.14, Math.min(0.14, -lv.z * 0.018 - Math.max(0, s.vy) * 0.01 + Math.min(0, s.vy) * 0.014 + s.impact.x * 0.16));
+      const targetHz = Math.max(-0.11, Math.min(0.11, lv.x * 0.018 - yawVel * 0.018));
+      const kHair = 68, dampHair = 10.5;
+      const stepDt = Math.min(dt, 0.04);
+      s.hair.vx += ((targetHx - s.hair.x) * kHair - s.hair.vx * dampHair) * stepDt;
+      s.hair.vz += ((targetHz - s.hair.z) * kHair - s.hair.vz * dampHair) * stepDt;
+      s.hair.x = Math.max(-0.14, Math.min(0.14, s.hair.x + s.hair.vx * stepDt));
+      s.hair.z = Math.max(-0.11, Math.min(0.11, s.hair.z + s.hair.vz * stepDt));
+      const idleWave = Math.sin(s.time * 2.6) * 0.008;
+      R.hair.rotation.set(s.hair.x + idleWave, 0, s.hair.z + Math.cos(s.time * 1.9) * 0.005);
 
       // The scabbard bounces on its strap with every footfall and swings out with the sway
       if (R.scabbard.visible) {

@@ -25,13 +25,57 @@ export { PROTOCOL_VERSION } from "./protocol.ts";
 
 export const CONTENT_VERSION = "greenvalley-2.0.0";
 export const FACE_CHOICES = 6;
+export const SKIN_COLORS = {
+  alabaster: "#feebe7",
+  ivory: "#fee9ce",
+  porcelain: "#f5cebd",
+  cream: "#eadaba",
+  rose: "#edd0ca",
+  golden: "#d7bd96",
+  sunlit: "#de9a6d",
+  sand: "#d09c84",
+  honey: "#bb9d75",
+  caramel: "#a07e56",
+  bronze: "#b17155",
+  chestnut: "#8e563d",
+  mocha: "#825c43",
+  umber: "#71442d",
+  espresso: "#604134",
+  deep: "#5b3825",
+  mahogany: "#482b1d",
+  ebony: "#3a211a",
+} as const;
+export type SkinTone = keyof typeof SKIN_COLORS;
+export const SKIN_TONE_LABELS: Record<SkinTone, string> = {
+  alabaster: "Alabaster (Cool Fair)",
+  ivory: "Ivory (Warm Fair)",
+  porcelain: "Porcelain (Neutral Fair)",
+  cream: "Cream (Warm Light)",
+  rose: "Rose (Cool Light)",
+  golden: "Golden (Light Olive)",
+  sunlit: "Sunlit (Warm Peach)",
+  sand: "Sand (Neutral Tan)",
+  honey: "Honey (Olive Medium)",
+  caramel: "Caramel (Golden Tan)",
+  bronze: "Bronze (Warm Tan)",
+  chestnut: "Chestnut (Rich Brown)",
+  mocha: "Mocha (Neutral Brown)",
+  umber: "Umber (Deep Brown)",
+  espresso: "Espresso (Cool Deep)",
+  deep: "Deep (Warm Deep)",
+  mahogany: "Mahogany (Rich Ebony)",
+  ebony: "Ebony (Deep Ebony)",
+};
 export const appearanceSchema = z
   .object({
     cape: z.enum(["crimson", "forest", "azure"]),
     hair: z.enum(["ember", "onyx", "silver", "chestnut", "golden", "copper"]),
-    skin: z.enum(["porcelain", "sunlit", "honey", "bronze", "umber", "deep", "ebony"]),
+    skin: z.enum(Object.keys(SKIN_COLORS) as [SkinTone, ...SkinTone[]]),
     // looks saved before these could be chosen do not have them
     body: z.enum(["man", "woman"]).default("man"),
+    build: z.enum(["slim", "average", "athletic", "strong", "heavy"]).default("athletic"),
+    // only a woman's body uses it
+    bust: z.enum(["small", "medium", "full"]).default("medium"),
     face: z.number().int().min(0).max(FACE_CHOICES - 1).default(0),
     clothes: z.enum(Object.keys(STARTER_CLOTHES) as [StarterClothes, ...StarterClothes[]]).default("farmer"),
   })
@@ -42,6 +86,8 @@ export const DEFAULT_APPEARANCE: Appearance = {
   hair: "ember",
   skin: "sunlit",
   body: "man",
+  build: "athletic",
+  bust: "medium",
   face: 0,
   clothes: "farmer",
 };
@@ -57,15 +103,6 @@ export const HAIR_COLORS = {
   chestnut: "#6a3f22",
   golden: "#a67f4a",
   copper: "#8c4323",
-};
-export const SKIN_COLORS = {
-  porcelain: "#e8c9ad",
-  sunlit: "#d7a279",
-  honey: "#bf8a5e",
-  bronze: "#a06b47",
-  umber: "#805139",
-  deep: "#5c3a29",
-  ebony: "#3f281d",
 };
 
 const key = z

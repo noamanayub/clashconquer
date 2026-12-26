@@ -42,23 +42,40 @@ function inColumn(c: Column, x: number, y: number, z: number) {
 }
 const TORSO = (f: boolean) => column([
     [0.84, 0.13, 0.13, 0.07, 0.075], [0.9, 0.163, 0.163, 0.098, 0.106], [0.95, 0.17, 0.17, 0.103, 0.108], [1, 0.163, 0.163, 0.103, 0.096], [1.06, 0.152, 0.152, 0.101, 0.086], [1.12, 0.148, 0.148, 0.102, 0.084], [1.2, 0.153, 0.153, 0.108, 0.092],
-    [1.28, 0.16, 0.16, 0.112, 0.102], [1.34, 0.16, 0.16, f ? 0.1 : 0.106, 0.105], [1.4, 0.15, 0.15, 0.088, 0.098], [1.44, 0.124, 0.124, 0.07, 0.084], [1.465, 0.09, 0.09, 0.057, 0.072], [1.49, 0.062, 0.062, 0.048, 0.062],
+    [1.28, 0.16, 0.16, 0.112, 0.102], [1.34, 0.16, 0.16, f ? 0.1 : 0.106, 0.105], [1.4, 0.15, 0.15, 0.088, 0.098], [1.44, 0.124, 0.124, 0.07, 0.084], [1.465, 0.09, 0.09, 0.057, 0.072], [1.49, 0.062, 0.062, 0.048, 0.062], [1.53, 0.04, 0.04, 0.035, 0.05],
   ]),
-  NECK = (f: boolean) => {
-    const w = f ? 0.87 : 1;
-    return column([[1.4, 0.05, 0.05, 0.04, 0.055, 0, -0.016], [1.46, 0.057 * w, 0.057 * w, 0.05 * w, 0.056 * w, 0, -0.014], [1.5, 0.058 * w, 0.058 * w, 0.052 * w, 0.054 * w, 0, -0.01], [1.55, 0.0565 * w, 0.0565 * w, 0.051 * w, 0.052 * w, 0, -0.004], [1.585, 0.0575 * w, 0.0575 * w, 0.049 * w, 0.057 * w, 0, -0.003], [1.615, 0.064 * w, 0.064 * w, 0.046 * w, 0.071 * w, 0, -0.007], [1.65, 0.068 * w, 0.068 * w, 0.044 * w, 0.078 * w, 0, -0.01], [1.69, 0.06 * w, 0.06 * w, 0.036 * w, 0.072 * w, 0, -0.016]]);
-  },
   // the hanging arm: x is measured from the shoulder joint, outward
   ARM = column([
-    [0.872, 0.0165, 0.0165, 0.024, 0.024], [0.888, 0.0196, 0.0196, 0.0276, 0.0276], [0.9, 0.0212, 0.0212, 0.0293, 0.0293], [0.92, 0.0225, 0.0225, 0.0305, 0.03], [0.95, 0.028, 0.0275, 0.0345, 0.032], [1, 0.036, 0.0355, 0.0405, 0.037], [1.05, 0.0415, 0.041, 0.043, 0.0405], [1.09, 0.041, 0.041, 0.042, 0.041], [1.13, 0.039, 0.039, 0.039, 0.0415],
-    [1.17, 0.04, 0.04, 0.043, 0.043], [1.23, 0.043, 0.043, 0.048, 0.047], [1.29, 0.046, 0.045, 0.051, 0.05], [1.35, 0.049, 0.046, 0.051, 0.051], [1.385, 0.046, 0.045, 0.048, 0.048], [1.42, 0.033, 0.034, 0.036, 0.036], [1.445, 0.012, 0.014, 0.014, 0.014],
+    [0.872, 0.0156, 0.0156, 0.0236, 0.0236], [0.888, 0.018, 0.018, 0.0267, 0.0267], [0.9, 0.0194, 0.0194, 0.028, 0.028], [0.92, 0.021, 0.021, 0.0291, 0.0287], [0.95, 0.025, 0.025, 0.0317, 0.0299], [1, 0.033, 0.0335, 0.0375, 0.0345], [1.05, 0.0395, 0.0395, 0.0415, 0.039], [1.09, 0.0395, 0.0395, 0.041, 0.04], [1.13, 0.0365, 0.037, 0.0385, 0.041],
+    [1.17, 0.0378, 0.0385, 0.042, 0.042], [1.23, 0.042, 0.0425, 0.0475, 0.0465], [1.29, 0.046, 0.045, 0.051, 0.05], [1.35, 0.047, 0.046, 0.05, 0.05], [1.385, 0.041, 0.043, 0.045, 0.045], [1.415, 0.027, 0.032, 0.032, 0.032], [1.435, 0.01, 0.014, 0.012, 0.012],
   ]),
   LEG = column([
     [0.045, 0.029, 0.029, 0.034, 0.036, 0.088], [0.09, 0.0285, 0.0285, 0.033, 0.036, 0.088], [0.13, 0.03, 0.03, 0.0335, 0.036, 0.088], [0.19, 0.0365, 0.0355, 0.0375, 0.043, 0.088], [0.25, 0.045, 0.043, 0.043, 0.056, 0.088], [0.32, 0.052, 0.05, 0.047, 0.065, 0.088], [0.37, 0.053, 0.051, 0.048, 0.066, 0.088],
     [0.43, 0.051, 0.05, 0.049, 0.057, 0.088], [0.48, 0.053, 0.053, 0.054, 0.053, 0.088], [0.53, 0.056, 0.056, 0.06, 0.059, 0.088], [0.6, 0.064, 0.063, 0.071, 0.067, 0.088], [0.7, 0.075, 0.073, 0.082, 0.077, 0.088], [0.8, 0.083, 0.08, 0.087, 0.086, 0.088], [0.88, 0.085, 0.084, 0.088, 0.092, 0.088], [0.95, 0.082, 0.08, 0.085, 0.094, 0.088],
   ]),
   SHORTS = column([[0.505, 0.088, 0.07, 0.09, 0.088, 0.09], [0.6, 0.09, 0.073, 0.094, 0.092, 0.09], [0.72, 0.093, 0.079, 0.098, 0.097, 0.089], [0.8, 0.093, 0.086, 0.099, 0.102, 0.088], [0.85, 0.0915, 0.0915, 0.099, 0.103, 0.088], [0.9, 0.088, 0.088, 0.096, 0.103, 0.087], [0.95, 0.083, 0.083, 0.09, 0.1, 0.086]]);
-const TORSOS = [TORSO(false), TORSO(true)] as const, NECKS = [NECK(false), NECK(true)] as const;
+const TORSOS = [TORSO(false), TORSO(true)] as const;
+// The neck of the head mesh (head-mesh.ts), measured: millimetres from an axis at z = -0.0135, every 15 degrees from the
+// front to the back, every 12 mm of height from 1.47 up. Under the jaw it goes on inside the head.
+const NECK_ROWS = [
+  [[62, 63, 64, 66, 72, 84, 90, 90, 84, 78, 66, 60, 57], [61, 62, 64, 66, 72, 84, 90, 90, 84, 78, 66, 58, 55], [61, 62, 64, 64, 68, 76, 84, 88, 84, 76, 62, 53, 50], [60, 60, 61, 60, 62, 67, 76, 82, 82, 71, 57, 49, 47], [59, 58, 59, 58, 57, 58, 65, 74, 75, 64, 53, 47, 44], [57, 56, 55, 55, 54, 54, 57, 62, 64, 58, 50, 46, 44], [55, 54, 51, 50, 51, 51, 52, 55, 59, 56, 52, 48, 45], [52, 51, 49, 48, 48, 49, 50, 53, 57, 57, 53, 49, 46], [46, 46, 46, 46, 47, 48, 50, 51, 56, 57, 53, 49, 47], [40, 40, 41, 43, 45, 48, 50, 52, 54, 55, 51, 47, 45], [32, 33, 36, 39, 43, 47, 50, 52, 54, 54, 51, 48, 46], [26, 27, 30, 35, 40, 45, 50, 53, 55, 55, 52, 49, 48], [20, 21, 25, 30, 37, 43, 49, 53, 56, 56, 54, 51, 50], [16, 17, 21, 27, 34, 41, 47, 52, 55, 56, 55, 53, 53]],
+  [[57, 58, 60, 62, 68, 80, 88, 88, 86, 84, 74, 64, 61], [56, 57, 60, 61, 66, 76, 86, 88, 86, 82, 70, 61, 58], [55, 56, 58, 58, 60, 66, 78, 86, 86, 78, 64, 55, 51], [54, 54, 55, 54, 54, 56, 64, 76, 80, 70, 59, 51, 47], [52, 51, 51, 51, 50, 50, 54, 61, 68, 64, 55, 48, 45], [50, 49, 47, 47, 47, 47, 49, 53, 60, 59, 54, 49, 45], [47, 46, 45, 43, 45, 45, 46, 50, 57, 59, 55, 50, 45], [44, 44, 43, 42, 43, 44, 46, 49, 55, 59, 56, 51, 46], [39, 39, 40, 40, 42, 44, 46, 48, 54, 59, 56, 50, 47], [34, 35, 36, 38, 41, 44, 47, 50, 54, 58, 55, 50, 46], [28, 29, 32, 35, 40, 44, 48, 51, 54, 57, 55, 51, 49], [22, 23, 27, 32, 38, 43, 48, 52, 55, 57, 56, 53, 52], [18, 19, 23, 28, 35, 41, 47, 52, 56, 58, 58, 56, 55], [14, 15, 19, 25, 32, 39, 46, 51, 55, 57, 58, 58, 58]],
+] as const, NECK_LOW = 1.47, NECK_STEP = 0.012, AXIS = -0.0135;
+const through = (a: number, b: number, c: number, d: number, t: number) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t);
+/** the same as a fine table: 49 angles by 57 heights, in metres */
+const NECKS = NECK_ROWS.map((rows) => {
+  const fine = new Float32Array(49 * 57), last = rows.length - 1, at = (j: number, i: number) => rows[clamp(j, 0, last)]![i < 0 ? -i : i > 12 ? 24 - i : i]!;
+  for (let y = 0; y < 57; y++) for (let k = 0; k < 49; k++) {
+    const i = Math.min(11, Math.floor(k / 4)), j = Math.min(last, Math.floor(y / 4)), row = (q: number) => through(at(q, i - 1), at(q, i), at(q, i + 1), at(q, i + 2), k / 4 - i);
+    fine[y * 49 + k] = through(row(j - 1), row(j), row(j + 1), row(j + 2), y / 4 - j) / 1000;
+  }
+  return fine;
+});
+function neckField(table: Float32Array, x: number, y: number, z: number) {
+  const r = Math.sqrt(x * x + (z - AXIS) * (z - AXIS)), a = (Math.atan2(x, z - AXIS) / Math.PI) * 48, h = clamp((y - NECK_LOW) / NECK_STEP, 0, 13.99) * 4, i = Math.min(47, Math.floor(a)), j = Math.min(55, Math.floor(h)), u = a - i, v = h - j, o = j * 49 + i,
+    R = (table[o]! * (1 - u) + table[o + 1]! * u) * (1 - v) + (table[o + 49]! * (1 - u) + table[o + 50]! * u) * v;
+  return Math.max((r - R) * 0.93, NECK_LOW - 0.03 - y, y - 1.638);
+}
 
 // ---- blending ----
 function smin(a: number, b: number, k: number) {
@@ -90,13 +107,13 @@ function skinField(x: number, y: number, z: number, { f, soft }: Make) {
     const dx = x - SX, dy = y - SY, u = dx * COS + dy * SIN, v = SY - dx * SIN + dy * COS;
     arm = inColumn(ARM, u, v, z);
     if (arm < 0.07) {
-      arm = smin(arm, blob(u, v, z, 0.008, 1.368, 0, 0.0435, 0.074, 0.054) + sink * 0.5, 0.034); // deltoid
+      arm = smin(arm, blob(u, v, z, 0.0085, 1.345, 0, 0.043, 0.079, 0.052) + sink * 0.5, 0.03); // deltoid
       arm = smin(arm, blob(u, v, z, -0.002, 1.262, 0.023, 0.031, 0.074, 0.031) + sink, k); // biceps
       arm = smin(arm, blob(u, v, z, 0.006, 1.29, -0.021, 0.035, 0.08, 0.033) + sink, k); // triceps
       arm = smin(arm, blob(u, v, z, 0.013, 1.088, 0.012, 0.027, 0.095, 0.028) + sink, 0.034); // outer forearm
       arm = smin(arm, blob(u, v, z, -0.012, 1.066, -0.002, 0.027, 0.085, 0.033) + sink, 0.034); // inner forearm
       arm = smin(arm, blob(u, v, z, 0.002, 1.136, -0.035, 0.013, 0.022, 0.011), 0.016); // point of the elbow
-      arm = smin(arm, blob(u, v, z, 0.013, 0.918, -0.02, 0.0105, 0.012, 0.01), 0.012); // wrist bone
+      arm = smin(arm, blob(u, v, z, 0.0122, 0.924, -0.019, 0.009, 0.012, 0.0092), 0.012); // wrist bone
       if (arm < 0.02) arm += 0.0028 * cut * bump(u - 0.034, 0.012) * bump(v - 1.295, 0.05) + 0.0014 * bump(z - 0.037, 0.02) * bump(v - 1.14, 0.018);
     }
   }
@@ -110,19 +127,18 @@ function skinField(x: number, y: number, z: number, { f, soft }: Make) {
     d = smin(d, rod(x, y, z, 0.034, 1, -0.07, 0.028, 1.3, -0.082, 0.025, 0.02) + sink * 0.7, 0.024); // along the spine
     d = smin(d, blob(x, y, z, 0.092 + (y - 1.33) * 0.12, 1.335, -0.08, 0.044, 0.072, 0.031) + sink * 0.5, mix(0.018, 0.03, soft)); // shoulder blade
     d = smin(d, rod(x, y, z, 0.06, 1.36, -0.09, 0.155, 1.412, -0.052, 0.008, 0.012) + sink * 0.5, 0.03); // its spine
-    d = smin(d, rod(x, y, z, 0.03, 1.492, -0.024, 0.16, 1.43, -0.01, f ? 0.017 : 0.023, 0.017), 0.036); // trapezius to the tip of the shoulder
-    d = smin(d, smin(rod(x, y, z, 0.02, 1.444, 0.046, 0.09, 1.449, 0.045, 0.0085, 0.0065), rod(x, y, z, 0.09, 1.449, 0.045, 0.165, 1.442, 0.012, 0.0065, 0.007), 0.01) + sink * 0.25, 0.022); // collar bone
+    d = smin(d, rod(x, y, z, 0.05, f ? 1.482 : 1.494, -0.036, 0.165, 1.425, -0.012, f ? 0.014 : 0.018, 0.0145), 0.045); // trapezius, down to the tip of the shoulder
+    d = smin(d, smin(rod(x, y, z, 0.02, 1.444, 0.046, 0.09, 1.449, 0.045, 0.0085, 0.0065), rod(x, y, z, 0.09, 1.449, 0.045, 0.165, 1.434, 0.012, 0.0065, 0.007), 0.01) + sink * 0.25, 0.022); // collar bone
     d = smin(d, blob(x, y, z, 0.158, 1.385, -0.04, 0.045, 0.045, 0.036), 0.035); // back of the shoulder
     d = smin(d, blob(x, y, z, 0.148, 1.39, 0.034, 0.048, 0.044, 0.036), 0.035); // and its front, down to the chest
-    let neck = inColumn(NECKS[f ? 1 : 0], x, y, z);
-    neck = smin(neck, f ? rod(x, y, z, 0.044, 1.605, -0.012, 0.013, 1.455, 0.041, 0.0085, 0.006) : rod(x, y, z, 0.05, 1.605, -0.012, 0.014, 1.455, 0.044, 0.0115, 0.0075), 0.014); // from ear to breastbone
-    if (!f) neck = smin(neck, blob(x, y, z, 0, 1.552, 0.046, 0.011, 0.016, 0.0105), 0.012); // larynx
-    d = smin(d, neck, 0.034);
+    let neck = neckField(NECKS[f ? 1 : 0]!, x, y, z);
+    if (!f) neck = smin(neck, blob(x, y, z, 0, 1.528, 0.0385, 0.0105, 0.015, 0.0095), 0.012); // larynx
+    d = smin(d, neck, 0.03);
     if (x < 0.09 && d < 0.02) {
       if (z < 0) d += mix(0.0085, 0.0055, soft) * bump(x, 0.016) * ramp(0.97, 1.06, y) * ramp(1.47, 1.4, y); // furrow of the spine
       else d += 0.0045 * cut * bump(x, 0.009) * ramp(1.03, 1.1, y) * ramp(1.27, 1.22, y) + (f ? 0 : mix(0.006, 0.0035, soft)) * bump(x, 0.012) * ramp(1.27, 1.31, y) * ramp(1.41, 1.38, y) + // middle line and breastbone
         0.0022 * cut * bump(x - 0.036, 0.026) * (bump(y - 1.115, 0.008) + bump(y - 1.165, 0.008) + bump(y - 1.215, 0.008)) + // belly rows
-        0.01 * bump(x, 0.009) * bump(y - 1.062, 0.009) + 0.007 * bump(x, 0.013) * bump(y - 1.452, 0.012); // navel, pit of the throat
+        0.01 * bump(x, 0.009) * bump(y - 1.062, 0.009) + 0.009 * bump(x, 0.012) * bump(y - 1.456, 0.014) + (f ? 0.004 : 0.005) * bump(x - 0.052, 0.02) * bump(y - 1.47, 0.013); // navel, pit of the throat, hollow above the collar bone
     }
   }
   // ---- leg ----
@@ -154,7 +170,7 @@ function shortsField(x: number, y: number, z: number, m: Make) {
   let d = smin(waist, inColumn(SHORTS, x, y, z), 0.03);
   d = smin(d, blob(x, y, z, 0.076, 0.9, -0.055, 0.074, 0.076, 0.062), 0.05);
   d = smin(d, blob(x, y, z, 0, 0.9, -0.05, 0.11, 0.085, 0.07), 0.05); // loose over the seat
-  d = smin(d, blob(x, y, z, 0, 0.87, 0, 0.09, 0.07, 0.102), 0.03); // the gusset between the legs
+  d = smin(d, blob(x, y, z, 0, 0.87, -0.012, 0.09, 0.07, 0.092), 0.06); // the gusset between the legs
   return smax(d - folds + 0.0025 * bump(y - 0.985, 0.004) + 0.0022 * bump(y - 0.522, 0.0035), y - 1.012, 0.006);
 }
 function topField(x: number, y: number, z: number) {
@@ -242,6 +258,12 @@ function lighter({ pos, nor, idx }: Net, triangles: number, weight: number): Net
   const [out] = MeshoptSimplifier.simplifyWithAttributes(idx, pos, 3, nor, 3, [weight, weight, weight], null, triangles * 3, 0.05) as [Uint32Array];
   return { pos, nor: nor.slice(), idx: new Uint32Array(out) };
 }
+/** bare skin between clothes, light enough for a crowd: `simplified` would crease it, so it is done here with an eye to the form */
+export function eased(g: BufferGeometry) {
+  const [out] = MeshoptSimplifier.simplifyWithAttributes(new Uint32Array(g.index!.array), g.getAttribute("position").array as Float32Array, 3, g.getAttribute("normal").array as Float32Array, 3, [0.6, 0.6, 0.6], null, Math.floor(g.index!.count * 0.12) * 3, 0.05) as [Uint32Array];
+  g.setIndex(Array.from(out));
+  return g;
+}
 
 // ---- skinning, rest pose, colour ----
 type Paint = (x: number, y: number, z: number, n: number[], open: number) => RGB;
@@ -262,7 +284,7 @@ function toRest({ pos, nor, idx }: Net, m0: Make, field: Field, paint: Paint): S
     P[i * 3] = side * (arm ? rx : X); P[i * 3 + 1] = arm ? ry : y;
     N.set([side * rest[0]!, rest[1]!, rest[2]!], i * 3);
     w.fill(0);
-    const hang = P[i * 3 + 1]!, first = side < 0 ? 3 : 6, leg = ramp(0.98, 0.87, y), right = ramp(-0.03, 0.03, x), body = 1 - arm, upper = sm((y - 0.99) / 0.24 + 0.5), head = sm((y - 1.54) / 0.11 + 0.5), knee = sm((0.48 - y) / 0.2 + 0.5), foot = sm((0.06 - y) / 0.09 + 0.5),
+    const hang = P[i * 3 + 1]!, first = side < 0 ? 3 : 6, leg = ramp(0.98, 0.87, y), right = ramp(-0.03, 0.03, x), body = 1 - arm, upper = sm((y - 0.99) / 0.24 + 0.5), head = sm((y + 0.6 * Math.max(0, z) - 1.5) / 0.05), knee = sm((0.48 - y) / 0.2 + 0.5), foot = sm((0.06 - y) / 0.09 + 0.5),
       elbow = sm((1.13 - hang) / 0.19 + 0.5), hand = sm((0.87 - hang) / 0.09 + 0.5);
     w[0] = body * (1 - leg) * (1 - upper); w[1] = body * (1 - leg) * upper * (1 - head); w[2] = body * (1 - leg) * upper * head;
     w[first] = arm * (1 - elbow); w[first + 1] = arm * elbow * (1 - hand); w[first + 2] = arm * elbow * hand;
@@ -285,10 +307,11 @@ const skinPaint = (f: boolean): Paint => (x, y, z, n, open) => {
     dark = 0.05 * ramp(1.2, 1.08, y) - 0.05 * clamp(-n[0]!); // brown forearms, pale inner arm
   } else {
     red = 0.55 * bump(y - 0.487, 0.035) * clamp(n[2]! + 0.1) + 0.3 * bump(y - 0.08, 0.04) + 0.25 * ramp(1.36, 1.46, y) * clamp(n[2]! + 0.4) + 0.12 * bump(y - 0.3, 0.1);
-    dark = 0.07 * ramp(1.4, 1.5, y) - 0.03 * bump(y - 1.12, 0.1);
+    // it darkens toward the face, which has seen more sun
+    dark = 0.09 * ramp(1.4, 1.52, y) + 0.09 * ramp(1.51, 1.57, y) - 0.03 * bump(y - 1.12, 0.1);
     if (!f && z > 0) { const d = bump(x - 0.093, 0.0115) * bump(y - 1.314, 0.0115); red += 0.9 * d; dark += 0.2 * d; }
     // the jaw shades the top of the throat
-    dark += 0.24 * ramp(1.55, 1.61, y) * clamp(0.5 + n[2]!);
+    dark += 0.22 * ramp(1.55, 1.61, y) * clamp(n[2]! * 1.3);
   }
   const mottle = 0.03 * Math.sin(x * 71 + y * 43) * Math.sin(z * 61 - y * 37);
   r[0] *= 1 - dark * 0.8 + mottle + 0.03 * red; r[1] *= 1 - dark + mottle - 0.2 * red; r[2] *= 1 - dark * 1.1 + mottle - 0.25 * red;
@@ -327,12 +350,17 @@ function cut(m: Skinned, keep: (tri: number) => boolean, repeat: number) {
   return g;
 }
 
-const CELL = 0.0125, models = new Map<string, HumanBody>(), nets = new Map<boolean, { skin: Net; shorts: Net; top?: Net }>();
+const CELL = 0.0125, models = new Map<string, HumanBody>(), nets = new Map<boolean, { skin: Net; shorts: Net; top?: Net }>(), skins = new Map<boolean, Net>();
+function skinNet(f: boolean) {
+  let n = skins.get(f);
+  if (!n) { const m = f ? WOMAN : MAN; skins.set(f, (n = net((x, y, z) => skinField(x, y, z, m), [0.56, 0.04, 1.71], CELL))); }
+  return n;
+}
 function sculpt(f: boolean) {
   let n = nets.get(f);
   if (!n) {
     const m = f ? WOMAN : MAN;
-    nets.set(f, (n = { skin: net((x, y, z) => skinField(x, y, z, m), [0.56, 0.04, 1.71], CELL), shorts: net((x, y, z) => shortsField(x, y, z, m), [0.22, 0.48, 1.04], 0.014), top: f ? net(topField, [0.22, 0.93, 1.54], 0.0125) : undefined }));
+    nets.set(f, (n = { skin: skinNet(f), shorts: net((x, y, z) => shortsField(x, y, z, m), [0.22, 0.48, 1.04], 0.014), top: f ? net(topField, [0.22, 0.93, 1.54], 0.0125) : undefined }));
   }
   return n;
 }
@@ -384,6 +412,19 @@ function model(f: boolean, soft: number, far: boolean): HumanBody {
   return out;
 }
 
+const worn = new Map<number, Skinned>();
+/** The average man's own skin where clothes leave it bare, to lie under them: `keep` gets the middle of a triangle in the rest pose. */
+export function bareSkin(soft: number, keep: (x: number, y: number, z: number, arm: boolean) => boolean): BufferGeometry {
+  const m: Make = { f: false, soft }, at: Field = (x, y, z) => skinField(x, y, z, m);
+  let s = worn.get(soft);
+  if (!s) worn.set(soft, (s = toRest(reshape(lighter(skinNet(false), 11000, 0.16), at), m, at, skinPaint(false))));
+  const { idx, pos, bone, share } = s, mean = (t: number, c: number) => (pos[idx[t]! * 3 + c]! + pos[idx[t + 1]! * 3 + c]! + pos[idx[t + 2]! * 3 + c]!) / 3,
+    onArm = (v: number) => [0, 1, 2, 3].reduce((sum, k) => (bone[v * 4 + k]! >= 3 && bone[v * 4 + k]! <= 8 ? sum + share[v * 4 + k]! : sum), 0);
+  const g = cut(s, (t) => keep(mean(t, 0), mean(t, 1), mean(t, 2), onArm(idx[t]!) > 0.5), 32);
+  delete g.userData.final;
+  return g;
+}
+
 /** how little muscle shows: a heavy or old body is smooth, a fighter's is not */
 const softness = ({ type, female }: BodyShape) => (female ? (type === "heavy" || type === "old" ? 1 : 0.6) : type === "heavy" || type === "old" ? 1 : type === "average" || type === "slim" ? 0.5 : 0);
 const bodies = new Map<string, HumanBody>();
@@ -392,6 +433,8 @@ export function humanBody(shape: BodyShape = bodyShape("average"), far = false):
   const key = `${shape.key}|${far}`, known = bodies.get(key);
   if (known) return known;
   const base = model(shape.female, softness(shape), far), out: HumanBody = {};
+  // the woman of the sculpture has a medium bust already
+  if (shape.female) shape = { ...shape, key: `${shape.key}|bare`, bust: shape.bust - 0.026 };
   for (const name of Object.keys(base) as HumanPart[]) out[name] = fitted(base[name]!, shape);
   bodies.set(key, out);
   return out;

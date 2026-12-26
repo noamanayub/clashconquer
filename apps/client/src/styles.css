@@ -973,6 +973,25 @@ form label small {
   flex-wrap: wrap;
   gap: 11px;
 }
+.color-options--skin {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 9px;
+}
+.color-options--skin .color-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  height: auto;
+  border-radius: 8px;
+  border: 2px solid #111711;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+.color-options--skin .color-swatch:hover {
+  transform: scale(1.06);
+}
+.color-options--skin .color-swatch svg {
+  filter: none;
+}
 .color-group:has(.look-options) legend {
   font-size: 12px;
 }

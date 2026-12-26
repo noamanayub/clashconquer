@@ -4,10 +4,11 @@
 import { BufferAttribute, BufferGeometry, SphereGeometry, Uint16BufferAttribute, Float32BufferAttribute, Vector3 } from "three";
 import { E, G, PI, TAU, bump, clamp, grid, loft, loftSurface, mirrorX, mix, ramp, sm, skinBy, smoothPath, tube, type LoftOpts, type Ring, type Shade, type V3 } from "./avatar-geo";
 import {
-  BOOT, BRACER, FRONT, HIP_X, LEG, LIMBS, NECK, PELVIS, SHOULDER_X, TORSO, armSkin, band, bootShaft, bracer, buckle, buckleOn, capSlope, fold, frameAt, fromFront, layered, legSkin,
-  mount, neck, patch, pauldron, pelvis, pouch, sewn, sleeve, sleeveFolds, strap, tilt, trouserLeg, type BodyMat, type Surface,
+  BOOT, BRACER, FRONT, HIP_X, LEG, LIMBS, PELVIS, SHOULDER_X, TORSO, armSkin, band, bootShaft, bracer, buckle, buckleOn, capSlope, fold, frameAt, fromFront, layered, legSkin,
+  mount, patch, pauldron, pelvis, pouch, sewn, sleeve, sleeveFolds, strap, tilt, trouserLeg, type BodyMat, type Surface,
 } from "./avatar-body";
 import { SKIRT } from "./avatar-cloth";
+import { bareSkin, eased } from "./human-body";
 
 export type CutName =
   | "farmer" | "braces" | "smith" | "merchant" | "scholar" | "noble" | "magician" | "healer" | "villager" | "kirtle" | "woodcutter" | "labourer" | "guard" | "prisoner";
@@ -140,28 +141,16 @@ const shirtBody = (seed: number, more: Partial<LoftOpts> = {}): LoftOpts => ({
   shade: (y, c, _s, d) => fold(d, 42) - armpit(y, c) - 0.2 * ramp(1.09, 1.03, y),
   ...more,
 });
-/** stand of a collar with a turned lip; `gap` is how far it stands open in front */
+/** stand of a collar with a turned lip; `gap` is how far it stands open in front, `foot` the same where it is sewn on */
 const COLLAR_AT = (grow: number, top: number): Ring[] => [[1.462, 0.108 + grow, 0.092 + grow], [1.48, 0.09 + grow, 0.083 + grow], [1.5, 0.08 + grow, 0.075 + grow], [top, 0.076 + grow, 0.072 + grow]];
-function collar(gap: number, top = 1.525, grow = 0, shade = 1) {
+function collar(gap: number, top = 1.525, grow = 0, shade = 1, foot = gap * 0.4) {
   const at = loftSurface([[1.45, E, E], ...COLLAR_AT(grow, top), [top + 0.01, E, E]], { ...TORSO, lift: (y, _c, s) => tilt(1.49, s) + 0.012 * ramp(1.49, top, y) * clamp(-s) });
-  return torso(sheet(at, [1.468, top], open(gap * 0.4, gap, 0), 34, 6, { off: 0.003, thick: 0.007, lift: (u, v) => -0.016 * v * (bump(u, 0.035) + bump(1 - u, 0.035)), shade: (_u, v) => shade * (0.88 + 0.16 * v) }));
+  return torso(sheet(at, [1.468, top], open(foot, gap, 0), 34, 6, { off: 0.003, thick: 0.007, lift: (u, v) => -0.016 * v * (bump(u, 0.035) + bump(1 - u, 0.035)), shade: (_u, v) => shade * (0.88 + 0.16 * v) }));
 }
 
 // ---- sleeves and arms ----
-const SKIN_ARM: Ring[] = [[1.447, E, E], [1.441, 0.034, 0.041], [1.425, 0.05, 0.055], [1.4, 0.057, 0.06], [1.35, 0.055, 0.059, 0.002], [1.28, 0.05, 0.056, 0.004], [1.21, 0.045, 0.049, 0.003], [1.15, 0.041, 0.043], [1.12, 0.041, 0.042, -0.002], [1.08, 0.043, 0.044, 0], [1.04, 0.042, 0.043, 0.002], [0.99, 0.029, 0.034, 0.002], [0.955, 0.0218, 0.0295], [0.93, 0.0185, 0.0265], [0.92, E, E]];
-/** the bare arm, from the wrist of the hand model up to y */
-const bareArm = (side: number, bone: number, top: number) => {
-  const rings = [...SKIN_ARM.filter((r) => r[0] < top)];
-  if (top < 1.47) rings.unshift([top + 0.001, E, E]);
-  return loft(rings, {
-    ...armSkin(bone), x0: side * SHOULDER_X, seg: 16, uRep: 8, vRep: 20, step: 0.024, lift: capSlope,
-    shape: (y, c, s) => 0.004 * bump(y - 1.27, 0.06) * clamp(s) ** 2 + 0.003 * bump(y - 1.29, 0.07) * clamp(-s) ** 2 + 0.004 * bump(y - 1.055, 0.05) * clamp(c) + 0.003 * bump(y - 1.13, 0.012) * clamp(-s) ** 3,
-    shade: (y, c, s, d) => {
-      const k = 1 + d * 18 - 0.24 * clamp(-c) ** 3 * ramp(1.1, 1.3, y) - 0.16 * bump(y - 1.13, 0.02) * clamp(s) - 0.35 * ramp(top - 0.05, top, y);
-      return [k, k * 0.98, k * 0.97];
-    },
-  });
-};
+/** the bare arm, down to the wrist of the hand model */
+const bareArm = (side: number, top: number, soft = 0.5) => bareSkin(soft, (x, y, _z, arm) => arm && x * side > 0 && y < top && y > 0.905);
 const SLEEVES = {
   /** pushed up above the elbow into a thick roll */
   rolled: [[1.449, E, E], [1.443, 0.036, 0.044], [1.43, 0.055, 0.061], [1.39, 0.062, 0.067], [1.32, 0.062, 0.067, 0.001], [1.25, 0.058, 0.063], [1.225, 0.056, 0.06], [1.217, 0.064, 0.068], [1.2, 0.067, 0.071], [1.184, 0.063, 0.067], [1.178, 0.066, 0.07], [1.16, 0.066, 0.07], [1.148, 0.06, 0.064], [1.146, 0.052, 0.055], [1.16, 0.046, 0.049]],
@@ -204,7 +193,7 @@ const wornSleeve = (kind: SleeveName, side: number, bone: number) => {
 /** both sleeves, with what they leave bare */
 function sleeves(kind: SleeveName) {
   const from = BARE_FROM[kind];
-  return { cloth: LIMBS.map(([side, arm]) => wornSleeve(kind, side, arm)), skin: from ? LIMBS.map(([side, arm]) => bareArm(side, arm, from)) : [] };
+  return { cloth: LIMBS.map(([side, arm]) => wornSleeve(kind, side, arm)), skin: from ? LIMBS.map(([side]) => bareArm(side, from + 0.02)) : [] };
 }
 
 // ---- legs ----
@@ -333,24 +322,47 @@ const hoodCape = (depth: number) =>
   }));
 
 /** no scarf here, so nothing but the jaw and the collar shades it */
-const neckSkin = () => loft(NECK, { ...neck, shade: (y, _c, s, d) => { const jaw = ramp(1.55, 1.61, y) * clamp(0.5 + s), k = 0.95 + d * 14; return [k - 0.24 * jaw, k * 0.98 - 0.3 * jaw, k * 0.97 - 0.32 * jaw]; } });
-const neckAt = loftSurface(NECK, neck);
-/** an unlaced neck slit: skin in the V down to y, and the rolled edge of the cloth round it */
-function throat(at: Surface, y: number, wide = 0.36) {
-  const half = (v: number) => 0.012 + wide * v ** 0.8, skin = grid(10, 11, (u, w) => {
-    const v = Math.min(1, w * 1.222), a = FRONT + (u - 0.5) * 2 * half(v), on = v3(at(mix(y, 1.496, v), a, 0.0075)).lerp(v3(neckAt(1.516, a, -0.001)), Math.max(0, w - 0.818) * 5.5);
-    // the breastbone between its muscles, the notch above it, and the shade the neck stands in
-    const k = 0.97 - 0.5 * Math.abs(u - 0.5) ** 2 - 0.1 * bump(u - 0.5, 0.07) * (1 - v) - 0.16 * bump(v - 0.8, 0.13) * bump(u - 0.5, 0.14) - 0.08 * ramp(0.75, 1, v);
-    return { p: on.toArray(), uv: [u * 1.4, w * 1.9], c: [k, k * 0.96, k * 0.93] };
-  }, { flip: true }), side = [1, 0.8, 0.6, 0.4, 0.2, 0.05], edge = tube(smoothPath([...side.map((v) => [v, -1]), [-0.03, 0], ...[...side].reverse().map((v) => [v, 1])].map(([v, s]) => v3(at(mix(y, 1.496, v!), FRONT + s! * half(Math.max(0, v!)), 0.0075))), 3), { seg: 7, radius: () => [0.004, 0.0062], uRep: 0.2, vRep: 2, shade: (_t, a) => 1 + 0.08 * Math.cos(a * 2) });
-  // the cloth is really open there
+const hidden = (y: number, z: number) => y > 1.6 + 0.055 * ramp(0.03, -0.01, z); // inside the head
+const neckSkin = () => bareSkin(0.5, (x, y, z) => !hidden(y, z) && y > 1.462 && Math.hypot(x, z) < 0.088);
+/** an unlaced neck slit: down to y the cloth is really cut open over the chest, and its edge is rolled. `round` 1 is a V, near 0 a boat. */
+function throat(at: Surface, y: number, wide = 0.36, soft = 0.5, round = 0.8) {
+  const half = (v: number) => 0.012 + wide * v ** round, side = [1, 0.8, 0.6, 0.4, 0.2, 0.05],
+    skin = bareSkin(soft, (X, Y, Z, arm) => !arm && !hidden(Y, Z) && ((Y > 1.45 && Math.hypot(X, Z) < 0.115) || (Z > 0 && Y > y - 0.035 && Math.abs(Math.atan2(X, Z)) < half(clamp((Y - y) / (1.496 - y))) + 0.7))),
+    edge = tube(smoothPath([...side.map((v) => [v, -1]), [-0.03, 0], ...[...side].reverse().map((v) => [v, 1])].map(([v, s]) => v3(at(mix(y, 1.496, v!), FRONT + s! * half(Math.max(0, v!)), 0.001))), 3), { seg: 7, radius: () => [0.0042, 0.0062], uRep: 0.2, vRep: 2, shade: (_t, a) => 1 + 0.08 * Math.cos(a * 2) });
+  // Beside the slit the skin keeps under the cloth: two surfaces that nearly touch would cross in a ragged line.
+  const sp = skin.getAttribute("position");
+  for (let i = 0; i < sp.count; i++) {
+    const X = sp.getX(i), Y = sp.getY(i), Z = sp.getZ(i), a = Math.atan2(X, Z), q = at(Math.min(Y, 1.497), FRONT - a), lip = at(Y, FRONT + half(clamp((Y - y) / (1.496 - y)))),
+      beyond = Math.abs(a) - Math.abs(Math.atan2(lip[0], lip[2])), off = Math.hypot(X, Z), room = Math.min(Math.hypot(q[0], q[2]) - 0.005, mix(0.13, 0.069, ramp(1.455, 1.488, Y) * ramp(0.3, 0.8, beyond))), k = mix(1, room / off, ramp(0.05, 0.4, beyond));
+    if (Y < 1.53 && off > room) sp.setXYZ(i, X * k, Y, Z * k);
+  }
+  /** cuts the slit: what lies in it goes, and what lies near its edge is drawn to the edge */
   const slit = (cloth: BufferGeometry) => {
-    const p = cloth.getAttribute("position"), index = cloth.getIndex()!, kept: number[] = [], inside = (i: number) => { const v = (p.getY(i) - y) / (1.475 - y); return v > 0.12 && p.getZ(i) > 0 && Math.abs(Math.atan2(p.getX(i), p.getZ(i))) < half(Math.min(1, v)) - 0.02; };
-    for (let i = 0; i < index.count; i += 3) { const t = [index.getX(i), index.getX(i + 1), index.getX(i + 2)]; if (!t.every(inside)) kept.push(...t); }
+    const p = cloth.getAttribute("position"), index = cloth.getIndex()!, kept: number[] = [], edgeOf = new Set<number>(),
+      place = (i: number) => {
+        const Y = p.getY(i), v = (Y - y) / (1.496 - y), h = half(clamp(v)), side = at(Y, FRONT + h), a = Math.atan2(p.getX(i), p.getZ(i));
+        return { Y, a, h, within: v > 0 && v < 1.1 && p.getZ(i) > 0.02 ? Math.abs(a) / Math.abs(Math.atan2(side[0], side[2])) : 9 };
+      },
+      put = (i: number, Y: number, on: number) => p.setXYZ(i, ...at(2 * Y - at(Y, on)[1], on)),
+      inside = Array.from({ length: p.count }, (_, i) => place(i).within < 0.72),
+      lowest = Math.min(...inside.map((on, i) => (on ? p.getY(i) : 9)));
+    // the lowest row comes down to the point of the slit
+    inside.forEach((on, i) => { if (on && p.getY(i) < lowest + 0.012) { put(i, y, FRONT); inside[i] = false; edgeOf.add(i); } });
+    for (let i = 0; i < index.count; i += 3) { const t = [index.getX(i), index.getX(i + 1), index.getX(i + 2)]; if (t.some((v) => inside[v])) t.forEach((v) => { if (!inside[v]) edgeOf.add(v); }); else kept.push(...t); }
+    inside.forEach((on, i) => { if (!on && place(i).within < 1) edgeOf.add(i); });
+    for (const i of edgeOf) { const { Y, a, h, within } = place(i); if (Y > y + 0.0005 && within < 9) put(i, Y, FRONT + (a < 0 ? 1 : -1) * (h + 0.02)); }
     cloth.setIndex(kept);
+    const lip = [...edgeOf, ...edgeOf];
+    // the simplifier never moves a point that exists three times, so the edge stays whole on people far away
+    for (const [name, { array, itemSize, normalized }] of Object.entries(cloth.attributes) as [string, BufferAttribute][]) {
+      const all = new (array.constructor as Float32ArrayConstructor)(array.length + lip.length * itemSize);
+      all.set(array);
+      lip.forEach((v, k) => { for (let c = 0; c < itemSize; c++) all[array.length + k * itemSize + c] = array[v * itemSize + c]!; });
+      cloth.setAttribute(name, new BufferAttribute(all, itemSize, normalized));
+    }
     return cloth;
   };
-  return { skin: torso(skin), edge: torso(edge), slit };
+  return { skin, edge: torso(edge), slit };
 }
 const hood = (seed: number) => [
   roll(1.497, 0.096, 0.09, 0.017, 0.032, seed, 0.03),
@@ -361,9 +373,9 @@ const hood = (seed: number) => [
 
 // ---- the cuts ----
 const all = (g: Partial<Record<BodyMat, BufferGeometry[]>>): Cut => { layered(Object.values(g).flat(), (piece) => !!g.skin?.includes(piece)); return Object.fromEntries(Object.entries(g).filter(([, list]) => list.length).map(([slot, list]) => {
-  const piece = sewn(list);
-  // buttons, buckles and chains are made with no more triangles than they need, and avatar-lod leaves a geometry without float normals alone
-  if (slot === "metal") { const n = piece.getAttribute("normal"); piece.setAttribute("normal", new BufferAttribute(Int16Array.from(n.array, (v) => Math.round(v * 32767)), 3, true)); }
+  const piece = slot === "skin" ? eased(sewn(list)) : sewn(list);
+  // skin, buttons, buckles and chains have no more triangles than they need, and avatar-lod leaves a geometry without float normals alone
+  if (slot === "metal" || slot === "skin") { const n = piece.getAttribute("normal"); piece.setAttribute("normal", new BufferAttribute(Int16Array.from(n.array, (v) => Math.round(v * 32767)), 3, true)); }
   return [slot, piece];
 })); };
 const loose = (seed: number) => ({ opts: shirtBody(seed), at: loftSurface(WAISTED, shirtBody(seed)) });
@@ -374,8 +386,8 @@ const CUTS: Record<CutName, () => Cut> = {
     const { opts, at } = loose(1), arms = sleeves("rolled"), tails: SkirtLook = { hem: 0.86, flare: 1.6, seed: 2, dirt: 0.3 }, hole: Hole = { y: 1.35, up: 0.09, down: 0.14, half: 0.68 }, neckline = throat(at, 1.36);
     const vest = sheet(at, [1.02, 1.476], open(0.2, 0.62, 0.35), 46, 22, { hole, off: 0.011, thick: 0.014, lift: (u, v) => -0.035 * (1 - v) * (bump(u, 0.06) + bump(1 - u, 0.06)), shade: (_u, _v, y, a) => 1.04 - armpit(y, Math.cos(a)) + 22 * seedFold(1)(y, Math.cos(a), Math.sin(a)) });
     return all({
-      skin: [neckSkin(), neckline.skin, ...arms.skin],
-      shirt: [neckline.edge, neckline.slit(loft(SHIRT_BODY, opts)), ...arms.cloth, collar(0.62, 1.52), skirt(tails)],
+      skin: [neckline.skin, ...arms.skin],
+      shirt: [neckline.edge, neckline.slit(loft(SHIRT_BODY, opts)), ...arms.cloth, collar(0.62, 1.52, 0, 1, 0.42), skirt(tails)],
       jerkin: [torso(vest), ...binding(at, hole, 0.0115), ...[1.08, 1.14, 1.2].map((y) => torso(tube([-0.2, -0.1, 0, 0.12, 0.25].map((a, i) => v3(at(y - 0.004 * Math.sin((i * PI) / 4), FRONT + a, 0.0165))), { seg: 5, radius: () => 0.0028, vRep: 2, shade: () => 0.8 })))],
       metal: [1.08, 1.14, 1.2].map((y) => torso(button(at, y, FRONT + 0.25, 0.014, 0.0085))),
       trousers: trousers(BOUND_LEG, { shade: (y, _c, s, d) => soil(fold(d) - 0.25 * ramp(0.47, 0.43, y), 0.7 * bump(y - 0.52, 0.05) * clamp(s)) }),
@@ -390,9 +402,9 @@ const CUTS: Record<CutName, () => Cut> = {
     const brace = (s: number) => torso(ribbon(at, [[waist, 0.62], [1.2, 0.6], [1.35, 0.66], [1.44, 0.85], [1.474, 1.4], [1.45, 2.15], [1.35, 2.55], [1.2, 2.85], [waist, 3.0]], s, 0.034, 0.004, 0.005)),
       WIDE: Ring[] = [[0.985, E, E], [0.965, 0.07, 0.082], [0.9, 0.088, 0.104], [0.78, 0.088, 0.102, 0.003], [0.6, 0.08, 0.09, 0.005], [0.46, 0.074, 0.08, 0.003], [0.32, 0.069, 0.075, -0.003], [0.255, 0.067, 0.072, -0.003], [0.253, 0.074, 0.079, -0.003], [0.2, 0.073, 0.078, -0.003], [0.196, 0.066, 0.071, -0.003], [0.24, 0.055, 0.06, -0.003]];
     return all({
-      skin: [neckSkin(), neckline.skin, ...arms.skin],
-      shirt: [neckline.edge, neckline.slit(loft(SHIRT_BODY, opts)), ...arms.cloth, collar(0.72, 1.515)],
-      strap: [brace(1), brace(-1), ...lacing(at, 1.35, 1.45, 0.13, 3, 0.007)],
+      skin: [neckline.skin, ...arms.skin],
+      shirt: [neckline.edge, neckline.slit(loft(SHIRT_BODY, opts)), ...arms.cloth, collar(0.72, 1.515, 0, 1, 0.42)],
+      strap: [brace(1), brace(-1)],
       trousers: [
         ...trousers(WIDE, { shade: (y, _c, s, d) => soil(fold(d) - 0.35 * bump(y - 0.2545, 0.004), 0.8 * bump(y - 0.5, 0.06) * clamp(s) + 0.6 * ramp(0.32, 0.2, y)) }),
         torso(sheet(loftSurface(WAISTED, { ...opts, shape: undefined }), [0.97, waist + 0.02], across(PI, BACK), 40, 3, { off: 0.006, thick: 0.01 })),
@@ -405,14 +417,14 @@ const CUTS: Record<CutName, () => Cut> = {
   },
   // bare arms, a sleeveless shirt and a bull-hide apron scorched by the forge
   smith() {
-    const { opts, at } = loose(2), hide: SkirtLook = { hem: 0.5, flare: 0.55, seed: 5 }, front = skirtSurface(hide, 0.01), bibAt = loftSurface(WAISTED, { ...opts, shape: undefined }), neckline = throat(at, 1.39, 0.45);
+    const { opts, at } = loose(2), hide: SkirtLook = { hem: 0.5, flare: 0.55, seed: 5 }, front = skirtSurface(hide, 0.01), bibAt = loftSurface(WAISTED, { ...opts, shape: undefined }), neckline = throat(at, 1.39, 0.45, 0);
     const scorch = (y: number, a: number) => 0.95 - 0.22 * bump(y - 0.75 - 0.1 * Math.sin(a * 4), 0.12) - 0.25 * ramp(0.62, 0.5, y) + 0.12 * Math.sin(a * 17 + y * 40) * Math.sin(y * 90 - a * 9);
     const bib = sheet(bibAt, [1.03, 1.375], (v) => [FRONT - mix(1.05, 0.52, sm(v)), FRONT + mix(1.05, 0.52, sm(v))], 18, 12, { off: 0.011, thick: 0.012, shade: (_u, _v, y, a) => scorch(y, a) }),
       lap = sheet(front, [0.5, 1.045], across(1.3), 28, 14, { off: 0.004, thick: 0.012, shade: (_u, _v, y, a) => scorch(y, a), lift: (u, v) => 0.05 * (1 - v) * (bump(u, 0.1) + bump(1 - u, 0.1)) }),
       over = (s: number) => torso(ribbon(bibAt, [[1.35, 0.46], [1.43, 0.72], [1.47, 1.4], [1.44, 2.2], [1.3, 2.9], [1.15, 3.6], [1.06, 4.1]], s, 0.028, 0.004, (y) => 0.006 + 0.012 * bump(y - 1.35, 0.03), 0.9));
     const seat = bibAt;
     return all({
-      skin: [neckSkin(), neckline.skin, ...LIMBS.map(([side, arm]) => bareArm(side, arm, 1.48))],
+      skin: [neckline.skin, ...LIMBS.map(([side]) => bareArm(side, 1.437, 0))],
       shirt: [
         neckline.slit(loft(SHIRT_BODY, { ...opts, shade: (y, c, s, d) => soil(fold(d, 42) - armpit(y, c), 0.5 * bump(y - 1.3, 0.12) * clamp(s)) })), neckline.edge,
         // the armholes: cloth cut off at the shoulder, turned in
@@ -534,7 +546,7 @@ const CUTS: Record<CutName, () => Cut> = {
       shade: (u) => 0.94 - 0.42 * Math.max(...[0.1, 0.2, 0.34, 0.66, 0.8, 0.9].map((k) => bump(u - k, 0.009))) + 0.1 * bump(u, 0.05),
     })), smooth = loftSurface(WAISTED, { ...opts, shape: undefined }), strapOver = (s: number) => torso(ribbon(smooth, [[1.34, 0.72], [1.43, 0.92], [1.468, 1.5], [1.43, 2.15], [1.33, 2.4]], s, 0.036, 0.005, (y) => 0.004 + 0.007 * ramp(1.41, 1.35, y)));
     return all({
-      skin: [neckSkin(), neckline.skin, ...arms.skin],
+      skin: [neckline.skin, ...arms.skin],
       shirt: [neckline.edge, neckline.slit(loft(SHIRT_BODY, opts)), ...arms.cloth, petticoat(under, 0.24)],
       jerkin: [bodice, strapOver(1), strapOver(-1)],
       trousers: [skirt({ ...o, top: 1.04 })],
@@ -545,14 +557,14 @@ const CUTS: Record<CutName, () => Cut> = {
   },
   // a one-piece dress, short sleeves over the chemise, with a deep band at the hem and an apron tucked up
   kirtle() {
-    const o: SkirtLook = { hem: 0.12, flare: 1.2, seed: 9, folds: 8, dirt: 0.55 }, at = gownSurface(o, 0.002), arms = sleeves("under"), SHORT: Ring[] = [[1.449, E, E], [1.443, 0.039, 0.048], [1.43, 0.058, 0.065], [1.39, 0.067, 0.073], [1.3, 0.067, 0.073], [1.225, 0.068, 0.074], [1.222, 0.063, 0.069], [1.26, 0.057, 0.062]];
+    const o: SkirtLook = { hem: 0.12, flare: 1.2, seed: 9, folds: 8, dirt: 0.55 }, at = gownSurface(o, 0.002), neckline = throat(at, 1.39, 0.7, 0.5, 0.25), arms = sleeves("under"), SHORT: Ring[] = [[1.449, E, E], [1.443, 0.039, 0.048], [1.43, 0.058, 0.065], [1.39, 0.067, 0.073], [1.3, 0.067, 0.073], [1.225, 0.068, 0.074], [1.222, 0.063, 0.069], [1.26, 0.057, 0.062]];
     // the apron is tucked up at one side
     const low = (u: number) => 0.46 + 0.1 * (bump(u, 0.2) - bump(u - 0.6, 0.3));
     const lap = hang(sheet(at, [0.46, 1.04], (v) => [FRONT - mix(0.75, 1.0, v), FRONT + mix(0.75, 1.0, v)], 40, 12, { off: 0.015, thick: 0.017, lift: (u, v) => (1 - v) * (low(u) - 0.46), shade: (_u, v, y, a) => soil(0.94 + 26 * skirtOpts(o).shape!(y, Math.cos(a), Math.sin(a)), 0.4 * (1 - v)) }));
     return all({
-      skin: [neckSkin(), torso(patch(at, [1.395, 1.492], [FRONT - 0.62, FRONT + 0.62], 10, 6, 0.007, (u, v) => { const k = 0.95 - 0.35 * bump(Math.abs(u - 0.5) - 0.5, 0.08) - 0.12 * bump(v, 0.2); return [k, k * 0.97, k * 0.95]; }))],
-      shirt: [...arms.cloth, lap, torso(tube(smoothPath([[1.485, -0.72], [1.44, -0.68], [1.4, -0.45], [1.39, 0], [1.4, 0.45], [1.44, 0.68], [1.485, 0.72]].map(([y, a]) => v3(at(y!, FRONT + a!, 0.006))), 4), { seg: 6, radius: () => 0.0062, shade: (t) => 0.9 + 0.1 * Math.sin(t * 90) }))],
-      jerkin: [hollow(gown(o, 0.002), (y, off) => y > low(0.5 + off / 1.7) + 0.02 && y < 1.01 && Math.abs(off) < mix(0.7, 0.95, (y - 0.46) / 0.58)), ...LIMBS.map(([side, arm]) => loft(SHORT, { ...sleeve(side, arm), seg: 18, uRep: 2, vRep: 4, step: 0.03, lift: capSlope, shade: (y, c, _s, d) => fold(d, 40) - 0.24 * clamp(-c) ** 3 - 0.3 * bump(y - 1.238, 0.004) }))],
+      skin: [neckline.skin],
+      shirt: [...arms.cloth, lap, neckline.edge],
+      jerkin: [neckline.slit(hollow(gown(o, 0.002), (y, off) => y > low(0.5 + off / 1.7) + 0.02 && y < 1.01 && Math.abs(off) < mix(0.7, 0.95, (y - 0.46) / 0.58))), ...LIMBS.map(([side, arm]) => loft(SHORT, { ...sleeve(side, arm), seg: 18, uRep: 2, vRep: 4, step: 0.03, lift: capSlope, shade: (y, c, _s, d) => fold(d, 40) - 0.24 * clamp(-c) ** 3 - 0.3 * bump(y - 1.238, 0.004) }))],
       mantle: [border(o, 0.002, 0.15, 0.225, soil(0.95, 0.45))],
       strap: [belt(gownRings(o, 0.002), gownOpts(o), 1.045, 0.015, 0.017), ...lacing(at, 1.1, 1.36, 0.1, 6, 0.0075), hangingEnd(gownSurface(o, 0.014), FRONT + 0.5, 1.04, 0.7, [0.004, 0.013], 0.02), ...pouch(frameAt(at, 0.96, FRONT - 1.05, 0.012), 0.07, 0.08, 0.034).leather.map(torso)],
       metal: buckleOn(frameAt(at, 1.045, FRONT + 0.42, 0.016), 0.028, 0.024).map(torso),
@@ -622,13 +634,13 @@ const CUTS: Record<CutName, () => Cut> = {
       SHIN: Ring[] = [[0.5, E, E], [0.49, 0.05, 0.055, 0.004], [0.42, 0.05, 0.054, -0.006], [0.35, 0.051, 0.057, -0.01], [0.27, 0.045, 0.05, -0.008], [0.19, 0.036, 0.04, -0.003], [0.13, 0.034, 0.039, 0], [0.09, 0.037, 0.045, 0.003], [0.08, E, E]];
     const stain = (y: number, c: number, s: number) => clamp(0.35 + 0.4 * Math.sin(c * 7 + y * 13) * Math.sin(s * 5 - y * 9) + 0.5 * bump(y - 1.05, 0.12)), mend = (y0: number, y1: number, a: number, w: number) => sheet(at, [y0, y1], () => [a, a + w], 5, 5, { off: 0.005, thick: 0.006, lift: (u) => 0.02 * (u - 0.5), shade: () => soil(0.82, 0.5) });
     return all({
-      skin: [neckSkin(), neckline.skin, ...arms.skin, ...LIMBS.map(([side, , bone]) => loft(SHIN, { ...legSkin(bone), x0: side * HIP_X, seg: 14, uRep: 4, vRep: 9, step: 0.03, shape: (y, _c, s) => 0.003 * clamp(s) ** 4 * bump(y - 0.3, 0.12), shade: (y, c) => soil(0.95 - 0.35 * ramp(0.33, 0.42, y), 0.45 + 0.25 * Math.sin(y * 40 + c * 4)) }))],
+      skin: [neckline.skin, ...arms.skin, ...LIMBS.map(([side, , bone]) => loft(SHIN, { ...legSkin(bone), x0: side * HIP_X, seg: 14, uRep: 4, vRep: 9, step: 0.03, shape: (y, _c, s) => 0.003 * clamp(s) ** 4 * bump(y - 0.3, 0.12), shade: (y, c) => soil(0.95 - 0.35 * ramp(0.33, 0.42, y), 0.45 + 0.25 * Math.sin(y * 40 + c * 4)) }))],
       jerkin: [
         neckline.slit(loft(SHIRT_BODY, { ...opts, shade: (y, c, s, d) => soil(fold(d, 42) - armpit(y, c), stain(y, c, s)) })), ...arms.cloth, skirt(o), neckline.edge,
         torso(mend(1.14, 1.24, FRONT + 0.3, 0.5)), torso(mend(1.28, 1.36, BACK - 0.5, 0.4)),
       ],
       trousers: trousers(TORN, { seg: 22, lift: (y, c, s) => 0.05 * uneven(Math.atan2(s, c), 5) * ramp(0.42, 0.33, y), shade: (y, c, s, d) => soil(fold(d), clamp(0.3 + 0.7 * ramp(0.6, 0.33, y) + 0.5 * bump(y - 0.5, 0.05) * clamp(s) + 0.2 * Math.sin(c * 9 + y * 20))) }),
-      strap: [rope(at, 1.04, 0.0095, 0.005), hangingEnd(skirtSurface(o, 0.004), FRONT + 0.3, 1.04, 0.86, [0.008, 0.008]), ...lacing(at, 1.35, 1.44, 0.16, 2, 0.006)],
+      strap: [rope(at, 1.04, 0.0095, 0.005), hangingEnd(skirtSurface(o, 0.004), FRONT + 0.3, 1.04, 0.86, [0.008, 0.008])],
     });
   },
 };
@@ -637,16 +649,21 @@ function kerchief() {
   const head = { bone0: 2 }, cy = 1.54 + 0.135;
   const cap = grid(26, 12, (u, v) => {
     // from the crown down to a rim that runs above the brow and below the ears to the nape
-    const a = u * TAU + FRONT, s = Math.sin(a), rim = mix(1.12, 2.12, sm(0.5 - s * 0.62)), th = v * rim, r = Math.sin(th);
-    const edge = 0.004 * Math.sin(a * 7 + v * 5) * v;
-    return { p: [Math.cos(a) * r * (0.094 + edge), cy + Math.cos(th) * 0.12, 0.001 + s * r * (0.117 + edge)], uv: [u * 2.4, v], c: 0.95 - 0.3 * bump(v - 0.95, 0.03) + 8 * edge };
+    const a = u * TAU + FRONT, s = Math.sin(a), rim = mix(1.12, 2.12, sm(0.5 - s * 0.62)), th = v * rim, sin = Math.sin(th), cos = Math.cos(th),
+      // a skull is squarer than an egg: fuller between its axes
+      full = (Math.abs(Math.cos(a) * sin) ** 2.2 + Math.abs(cos) ** 2.2 + Math.abs(s * sin) ** 2.2) ** (-1 / 2.2), r = sin * full;
+    const edge = 0.002 * Math.sin(a * 7 + v * 5) * v;
+    return { p: [Math.cos(a) * r * (0.09 + edge), cy + cos * full * 0.1145, s * r * (0.113 + edge)], uv: [u * 2.4, v], c: 0.95 - 0.3 * bump(v - 0.95, 0.03) + 16 * edge };
   }, { wrapU: true }),
-    tail = tube(smoothPath([[0, 1.585, -0.1], [0.004, 1.55, -0.122], [0.008, 1.5, -0.125], [0.012, 1.44, -0.135]].map((p) => v3(p as V3)), 4), { seg: 10, up: new Vector3(0, 0, -1), radius: (t) => [0.007, mix(0.03, 0.045, bump(t - 0.6, 0.4)) * (1 - 0.7 * ramp(0.75, 1, t))], shade: (t, a) => 0.86 + 0.14 * Math.sin(a * 4 + t * 7) }),
+    tail = tube(smoothPath([[0, 1.612, -0.09], [0.003, 1.585, -0.103], [0.004, 1.55, -0.12], [0.008, 1.5, -0.125], [0.012, 1.44, -0.135]].map((p) => v3(p as V3)), 4), { seg: 10, up: new Vector3(0, 0, -1), radius: (t) => [0.007, mix(0.03, 0.045, bump(t - 0.6, 0.4)) * (1 - 0.7 * ramp(0.75, 1, t))], shade: (t, a) => 0.86 + 0.14 * Math.sin(a * 4 + t * 7) }),
     knot = G(new SphereGeometry(0.017, 9, 7), [0, 1.588, -0.106], [0, 0, 0.3], [1.5, 0.9, 0.8], 0.85);
   return [cap, tail, knot].map((g) => skinBy(g, head));
 }
 
 const made = new Map<CutName, Cut>();
+export const CUT_NAMES = Object.keys(CUTS) as CutName[];
+export const hasOutfit = (name: CutName) => made.has(name);
+export const keepOutfit = (name: CutName, cut: Cut) => { made.set(name, cut); };
 /** the skinned garments of a cut, one geometry per material slot; made the first time somebody wears it */
 export function outfitBody(name: CutName): Cut {
   let cut = made.get(name);

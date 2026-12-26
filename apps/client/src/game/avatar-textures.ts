@@ -1,6 +1,6 @@
 // Procedural surface detail for the hero: tileable fabric / skin albedo + normal maps and hair strand maps.
 import { noiseTexture } from "./wind";
-import { CanvasTexture, ClampToEdgeWrapping, NoColorSpace, RepeatWrapping, SRGBColorSpace } from "three";
+import { CanvasTexture, ClampToEdgeWrapping, ImageLoader, NoColorSpace, RepeatWrapping, SRGBColorSpace, Texture } from "three";
 
 export const hash = (n: number) => {
   const s = Math.sin(n * 12.9898 + 4.321) * 43758.5453;
@@ -128,10 +128,85 @@ function cached(key: string, make: () => CanvasTexture) {
   if (!t) cache.set(key, (t = make()));
   return t;
 }
+const skinMapCache = new Map<string, Texture>();
+let skinImageLoader: ImageLoader | null = null;
+function photoAvatarTexture(
+  url: string,
+  fallback: () => CanvasTexture,
+  srgb: boolean,
+  repeatX = 2.4,
+  repeatY = repeatX,
+  clampT = false,
+): Texture {
+  const existing = skinMapCache.get(url);
+  if (existing) return existing;
+  const t: Texture = fallback();
+  t.wrapS = RepeatWrapping;
+  t.wrapT = clampT ? ClampToEdgeWrapping : RepeatWrapping;
+  t.repeat.set(repeatX, repeatY);
+  t.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  // Track clones (e.g. handSkin calling base.clone()) so they receive the loaded WebP image too.
+  const followers: Texture[] = [t];
+  t.clone = function () {
+    const copy = Texture.prototype.clone.call(this);
+    followers.push(copy);
+    return copy;
+  };
+  if (typeof Image !== "undefined") {
+    if (!skinImageLoader) skinImageLoader = new ImageLoader();
+    skinImageLoader.load(
+      url,
+      (image) => {
+        const loaded = new Texture(image);
+        loaded.wrapS = RepeatWrapping;
+        loaded.wrapT = clampT ? ClampToEdgeWrapping : RepeatWrapping;
+        loaded.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
+        const source = loaded.source;
+        for (const f of followers) {
+          f.dispose();
+          f.source = source;
+          f.needsUpdate = true;
+        }
+      },
+      undefined,
+      () => {
+        // Keep the procedural canvas texture fallback if loading fails.
+      },
+    );
+  }
+  skinMapCache.set(url, t);
+  return t;
+}
 /** tiling grayscale albedo of a surface */
-export const tex = (k: Surface) => cached(k, () => albedo(getField(k), LOOK[k][0], LOOK[k][1]));
+export function tex(k: Exclude<Surface, "skin">): CanvasTexture;
+export function tex(k: Surface): Texture;
+export function tex(k: Surface): Texture {
+  return k === "skin"
+    ? photoAvatarTexture("/textures/skin/skin_albedo.webp", () => albedo(getField("skin"), LOOK.skin[0], LOOK.skin[1]), true)
+    : cached(k, () => albedo(getField(k), LOOK[k][0], LOOK[k][1]));
+}
 /** tiling normal map of a surface */
-export const nrm = (k: Surface) => cached(k + ":n", () => normals(getField(k), LOOK[k][2]));
+export function nrm(k: Exclude<Surface, "skin">): CanvasTexture;
+export function nrm(k: Surface): Texture;
+export function nrm(k: Surface): Texture {
+  return k === "skin"
+    ? photoAvatarTexture("/textures/skin/skin_normal.webp", () => normals(getField("skin"), LOOK.skin[2]), false)
+    : cached(k + ":n", () => normals(getField(k), LOOK[k][2]));
+}
+/** tiling skin roughness map (real CC0 micro-pore variation, procedural fallback) */
+export const skinRoughness = (): Texture =>
+  photoAvatarTexture(
+    "/textures/skin/skin_roughness.webp",
+    () => {
+      const f = getField("skin");
+      const t = grayTexture(N, N, (x, y) => 0.55 + 0.23 * (1 - f[y * N + x]));
+      t.colorSpace = NoColorSpace;
+      return t;
+    },
+    false,
+  );
 export const sharedTexture = cached;
 
 // How worn each point of the cape is, the same for every colour: [brightness, dust] pairs. Read from the
@@ -221,44 +296,103 @@ export function capeTexture(hex: string) {
 }
 
 /**
- * Hair strand map: bright opaque strands on a transparent ground, cut out with alphaTest.
+ * Hair strand map: CC0 real hair strands cut out with alphaTest, with procedural canvas fallback.
  */
-export function strandTexture(card: boolean, seed: number) {
-  const W = 128, H = 256;
-  return cached(`strands:${card}:${seed}`, () => {
-    const t = canvasTexture(W, H, (g) => {
-      g.clearRect(0, 0, W, H);
-      g.lineCap = "round";
-      const count = card ? 200 : 340;
-      for (let i = 0; i < count; i++) {
-        const r = (k: number) => hash(i * 7.13 + k * 31.7 + seed * 101),
-          x = r(1) * W, u = x / W,
-          taper = card ? 1 - 0.9 * Math.abs(u * 2 - 1) ** 1.6 : 1,
-          v0 = card ? 0.12 * r(2) ** 2 - 0.01 : i < 40 ? 0.12 * r(2) : 0.3 * (0.4 + 0.6 * r(2)),
-          v1 = card ? (0.3 + 0.7 * r(3)) * taper : 1.02,
-          shade = 142 + r(4) * 108, sway = (r(5) - 0.5) * 8, width = !card && i < 40 ? 1.0 : 0.9 + r(6) * 1.2;
-        const Y = (v: number) => (1 - v) * H;
-        for (const dx of [-W, 0, W]) {
-          g.strokeStyle = `rgb(${shade},${shade},${shade})`;
-          g.lineWidth = width;
-          g.beginPath();
-          g.moveTo(x + dx, Y(v0));
-          g.bezierCurveTo(x + dx + sway * 0.3, Y(mixv(v0, v1, 0.35)), x + dx + sway, Y(mixv(v0, v1, 0.7)), x + dx + sway * 0.6, Y(v1));
-          g.stroke();
+export function strandTexture(card: boolean, seed: number): Texture {
+  const url = card ? "/textures/hair/hair_card_albedo.webp" : "/textures/hair/hair_scalp_albedo.webp";
+  return photoAvatarTexture(
+    url,
+    () => {
+      const W = 128, H = 256;
+      const t = canvasTexture(W, H, (g) => {
+        g.clearRect(0, 0, W, H);
+        g.lineCap = "round";
+        const count = card ? 200 : 340;
+        for (let i = 0; i < count; i++) {
+          const r = (k: number) => hash(i * 7.13 + k * 31.7 + seed * 101),
+            x = r(1) * W, u = x / W,
+            taper = card ? 1 - 0.9 * Math.abs(u * 2 - 1) ** 1.6 : 1,
+            v0 = card ? 0.12 * r(2) ** 2 - 0.01 : i < 40 ? 0.12 * r(2) : 0.3 * (0.4 + 0.6 * r(2)),
+            v1 = card ? (0.3 + 0.7 * r(3)) * taper : 1.02,
+            shade = 142 + r(4) * 108, sway = (r(5) - 0.5) * 8, width = !card && i < 40 ? 1.0 : 0.9 + r(6) * 1.2;
+          const Y = (v: number) => (1 - v) * H;
+          for (const dx of [-W, 0, W]) {
+            g.strokeStyle = `rgb(${shade},${shade},${shade})`;
+            g.lineWidth = width;
+            g.beginPath();
+            g.moveTo(x + dx, Y(v0));
+            g.bezierCurveTo(x + dx + sway * 0.3, Y(mixv(v0, v1, 0.35)), x + dx + sway, Y(mixv(v0, v1, 0.7)), x + dx + sway * 0.6, Y(v1));
+            g.stroke();
+          }
         }
-      }
-      // roots sit in shadow, tips catch warm light
-      const grad = g.createLinearGradient(0, H, 0, 0);
-      grad.addColorStop(0, "rgba(0,0,0,0.4)");
-      grad.addColorStop(0.3, "rgba(0,0,0,0.08)");
-      grad.addColorStop(1, "rgba(0,0,0,0)");
-      g.globalCompositeOperation = "source-atop";
-      g.fillStyle = grad;
-      g.fillRect(0, 0, W, H);
-      g.globalCompositeOperation = "source-over";
-    });
-    t.wrapT = ClampToEdgeWrapping;
-    return t;
-  });
+        const grad = g.createLinearGradient(0, H, 0, 0);
+        grad.addColorStop(0, "rgba(0,0,0,0.4)");
+        grad.addColorStop(0.3, "rgba(0,0,0,0.08)");
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        g.globalCompositeOperation = "source-atop";
+        g.fillStyle = grad;
+        g.fillRect(0, 0, W, H);
+        g.globalCompositeOperation = "source-over";
+      });
+      t.wrapT = ClampToEdgeWrapping;
+      return t;
+    },
+    true,
+    1,
+    1,
+    true,
+  );
+}
+/** OpenGL tangent-space normal map for hair cards and scalp coverage. */
+export function strandNormalTexture(card: boolean): Texture {
+  const url = card ? "/textures/hair/hair_card_normal.webp" : "/textures/hair/hair_scalp_normal.webp";
+  return photoAvatarTexture(
+    url,
+    () =>
+      canvasTexture(
+        4,
+        4,
+        (g) => {
+          g.fillStyle = "#8080ff";
+          g.fillRect(0, 0, 4, 4);
+        },
+        true,
+        false,
+      ),
+    false,
+    1,
+    1,
+    true,
+  );
+}
+/** Seamlessly tiling fine body-hair alpha mask (alpha stores strand density). */
+export function bodyHairTexture(): Texture {
+  return photoAvatarTexture(
+    "/textures/hair/body_hair_detail.webp",
+    () =>
+      canvasTexture(
+        64,
+        64,
+        (g) => {
+          g.clearRect(0, 0, 64, 64);
+          g.strokeStyle = "rgba(255,255,255,0.45)";
+          g.lineWidth = 1;
+          for (let i = 0; i < 48; i++) {
+            const x = hash(i * 3.7) * 64;
+            const y = hash(i * 7.1) * 64;
+            g.beginPath();
+            g.moveTo(x, y);
+            g.lineTo(x + (hash(i * 2.3) - 0.5) * 3, y + 4 + hash(i * 5.9) * 4);
+            g.stroke();
+          }
+        },
+        true,
+        false,
+      ),
+    false,
+    1,
+    1,
+    false,
+  );
 }
 const mixv = (a: number, b: number, t: number) => a + (b - a) * t;

@@ -1,13 +1,20 @@
-// Who has which face: a seed always gives the same person on every client. The shape of the head is a smooth
-// warp over positions in head-bone space (metres, origin at the top of the neck, +z forward), so it works on
-// any head whose features sit near the landmarks named here.
+// Who has which face: a seed always gives the same person on every client. The traits named
+// here are turned into the shape of a head by head-mesh.ts.
 import { HAIR_COLORS, SKIN_COLORS, type Appearance } from "@clash/shared";
+import { Color } from "three";
 import type { V3 } from "./avatar-geo";
-import { bump, clamp, mix, ramp } from "./avatar-geo";
+import { clamp, mix } from "./avatar-geo";
+export { eyePlace, warpHead } from "./head-mesh";
 
 /** each trait runs from -1 to 1, the ends being the edge of what is common among people */
 const TRAITS = ["skullW", "skullL", "faceLen", "slope", "brow", "eyeX", "eyeZ", "eyeSize", "noseL", "noseW", "bridge", "tip", "cheekbone", "cheek", "jaw", "chin", "chinW", "lips", "mouthW", "ears"] as const;
-export type FaceShape = Record<(typeof TRAITS)[number], number> & { female: boolean; age: number };
+export type FaceShape = Record<(typeof TRAITS)[number], number> & { female: boolean; age: number; /** -1 a thin person, 1 a fat one */ flesh?: number };
+/** A swatch is picked on a white page; skin throws back hardly more than half the light, or it would glare in the sun like chalk. */
+export function skinTone(hex: string) {
+  const c = new Color(hex), luma = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, over = Math.max(0, luma - 0.48) * 0.8;
+  if (over) { c.multiplyScalar(1 - over / luma); c.r *= 1 + 0.2 * over; c.g *= 1 - 0.3 * over; c.b *= 1 - over; }
+  return `#${c.getHexString()}`;
+}
 export type HairStyle = "swept" | "side" | "crop" | "curly" | "neck" | "tied" | "balding" | "bald" | "long" | "bun" | "braid" | "bob";
 export type BeardStyle = "none" | "stubble" | "moustache" | "short" | "full";
 export interface FaceLook {
@@ -33,6 +40,10 @@ export interface FaceLook {
   seed: number;
   /** one string per distinct look, for caches */
   key: string;
+  /** how much flesh the body puts on the face, -1 to 1 */
+  flesh?: number;
+  /** 0 to 1: a broader nose with a lower bridge and fuller lips, as among many dark-skinned people */
+  wide?: number;
   /** width, height and depth of the whole person against the hero */
   build: V3;
 }
@@ -73,87 +84,19 @@ export const FACE_SHAPES: FaceShape[] = [...pool(false, AGES.male), ...pool(true
 const MEN = AGES.male.length, WOMEN = AGES.female.length;
 
 const NEUTRAL = { ...Object.fromEntries(TRAITS.map((k) => [k, 0])), female: false, age: 30 } as FaceShape;
-/** where the right eye sits before the warp */
-export const EYE_AT: V3 = [0.0315, 0.121, 0.0722];
-
-/** how one eye moves with the face: its centre and its size. The lids and lashes must move with it. */
-export function eyePlace(s: FaceShape): { at: V3; scale: number } {
-  const f = s.female ? 1 : 0;
-  return { at: [EYE_AT[0] + s.eyeX * 0.0018 - f * 0.0006, EYE_AT[1] + f * 0.0006, EYE_AT[2] + s.eyeZ * 0.0022 + f * 0.001], scale: 1 + s.eyeSize * 0.05 + f * 0.075 };
+const FLESHED = new Map<string, FaceShape>();
+/** one string per geometry of a head */
+export const shapeKey = (look?: FaceLook) => (look ? `${look.shape}/${look.flesh ?? 0}/${look.wide ?? 0}` : "plain");
+export function shapeOf(look?: FaceLook): FaceShape {
+  const own = look && FACE_SHAPES[look.shape];
+  if (!own) return NEUTRAL;
+  const { flesh = 0, wide = 0 } = look;
+  if (!flesh && !wide) return own;
+  let s = FLESHED.get(shapeKey(look));
+  // the cheeks follow the body, whatever the bones under them
+  if (!s) FLESHED.set(shapeKey(look), (s = { ...own, flesh, cheek: flesh ? own.cheek * 0.5 + flesh * 0.8 : own.cheek, noseW: own.noseW + wide * 0.9, bridge: own.bridge - wide * 0.7, noseL: own.noseL - wide * 0.3, lips: own.lips + wide * 0.5 }));
+  return s;
 }
-
-/** moves one point of a head from the plain face to face `s`; writes the result into `out` */
-export function warpHead(px: number, py: number, pz: number, s: FaceShape, out: V3): V3 {
-  const side = px < 0 ? -1 : 1, ax = Math.abs(px), f = s.female ? 1 : 0, old = clamp((s.age - 35) / 35),
-    front = ramp(0, 0.05, pz), low = ramp(0.1, 0.03, py), inside = ramp(-0.03, 0.0, py);
-  let x = ax, y = py, z = pz;
-  // skull
-  x *= 1 + (s.skullW * 0.045 - f * 0.012) * ramp(0.06, 0.14, py);
-  z += (pz + 0.008) * (s.skullL * 0.045 - f * 0.025) * ramp(0.09, 0.15, py);
-  y += (s.skullW * -0.003 - f * 0.002) * ramp(0.16, 0.238, py);
-  z += (-0.005 * (s.slope + 0.35 - f * 1.1)) * ramp(0.145, 0.2, py) * front;
-  // jaw, chin and the length of the lower face
-  y -= (s.faceLen * 0.0055 - f * 0.0085) * low * inside;
-  x *= 1 + (s.jaw * 0.085 - f * 0.05 + old * 0.03) * ramp(0.095, 0.045, py) * inside;
-  const chin = bump(py - 0.014, 0.017) * bump(ax, 0.034) * front;
-  z += (s.chin * 0.0055 - f * 0.002) * chin;
-  x *= 1 + (s.chinW * 0.14 - f * 0.1) * bump(py - 0.014, 0.02) * front;
-  // the angle of the jaw flares on heavy faces
-  x += (0.003 * s.jaw - f * 0.0015) * bump(py - 0.05, 0.016) * bump(pz - 0.02, 0.03);
-  // everything further on is on the front of the face
-  if (front > 0) {
-    // cheeks: bone high at the side, flesh lower and further in; with age the flesh slides to the jaw
-    const bone = bump(py - 0.1, 0.017) * front, flesh = bump(py - 0.066, 0.023) * front;
-    x += (s.cheekbone * 0.0032 + f * 0.0008) * bone * bump(ax - 0.066, 0.02);
-    z += (s.cheekbone * 0.003 + f * 0.0012) * bone * bump(ax - 0.048, 0.018);
-    x += (s.cheek * 0.0048 + f * 0.0032 - old * 0.002) * flesh * bump(ax - 0.06, 0.024);
-    z += (s.cheek * 0.0042 + f * 0.0046 - old * 0.003) * flesh * bump(ax - 0.04, 0.018);
-    x += old * 0.0036 * bump(py - 0.03, 0.014) * bump(ax - 0.045, 0.022) * front;
-    x -= old * 0.003 * bump(py - 0.15, 0.022) * bump(ax - 0.068, 0.02) * front;
-    // brow ridge
-    z += (s.brow * 0.0028 - f * 0.0036) * bump(py - 0.1365, 0.0095) * bump(ax - 0.026, 0.028) * front;
-    // nose
-    const nose = bump(ax, 0.017) * front, wings = bump(py - 0.0765, 0.012) * bump(ax, 0.024) * ramp(0.075, 0.09, pz);
-    x *= 1 + (s.noseW * 0.17 - f * 0.17 + old * 0.05) * wings;
-    x *= 1 + (s.noseW * 0.1 - f * 0.12) * bump(py - 0.1, 0.018) * bump(ax, 0.014) * front;
-    z += (s.bridge * 0.0036 - f * 0.0024) * bump(py - 0.102, 0.014) * nose;
-    z += (s.noseL * 0.0042 - f * 0.0044 + old * 0.0015) * bump(py - 0.0805, 0.013) * nose;
-    y += (s.tip * 0.0028 + f * 0.003 - old * 0.0016) * bump(py - 0.079, 0.011) * nose;
-    // mouth
-    const mouth = bump(py - 0.0465, 0.011) * front;
-    x *= 1 + (s.mouthW * 0.1 - f * 0.04) * mouth * bump(ax, 0.036);
-    y += (py - 0.0466) * (s.lips * 0.26 + f * 0.24 - old * 0.18) * mouth * bump(ax, 0.026);
-    z += (s.lips * 0.0021 + f * 0.0015 - old * 0.0012) * mouth * bump(ax, 0.022);
-    y -= old * 0.0018 * bump(py - 0.046, 0.008) * bump(ax - 0.027, 0.01) * front;
-    y += f * 0.0011 * clamp(1 - old * 2) * bump(py - 0.046, 0.007) * bump(ax - 0.026, 0.009) * front;
-  }
-  // around the eye everything moves as one, or the lids would leave the eyeball
-  const eye = eyePlace(s), dx = ax - EYE_AT[0], dy = py - EYE_AT[1], w = ramp(0.03, 0.0165, Math.hypot(dx, dy * 1.15)) * ramp(0.03, 0.05, pz);
-  if (w > 0) {
-    x = mix(x, eye.at[0] + dx * eye.scale, w);
-    y = mix(y, eye.at[1] + dy * eye.scale, w);
-    z = mix(z, eye.at[2] + (pz - EYE_AT[2]) * eye.scale, w);
-  }
-  out[0] = x * side;
-  out[1] = y;
-  out[2] = z;
-  return out;
-}
-
-const EAR: V3 = [0.076, 0.1165, 0.003], _ear: V3 = [0, 0, 0];
-/** ears keep their form: they ride on the side of the head and only change in size and stance */
-export function warpEar(px: number, py: number, pz: number, s: FaceShape, out: V3): V3 {
-  const side = px < 0 ? -1 : 1, c = warpHead(EAR[0], EAR[1], EAR[2], s, _ear), old = clamp((s.age - 35) / 35),
-    k = 0.92 + s.ears * 0.1 + old * 0.07 - (s.female ? 0.07 : 0), dx = Math.abs(px) - EAR[0];
-  out[0] = side * (c[0] + dx * (0.8 + 0.3 * clamp(s.ears + 0.4)));
-  out[1] = c[1] + (py - EAR[1]) * k;
-  out[2] = c[2] + (pz - EAR[2]) * k;
-  return out;
-}
-
-/** how thick the neck is against the hero's */
-export const neckWidth = (s: FaceShape) => (s.female ? 0.73 : 0.9) + s.jaw * 0.045 + s.cheek * 0.02;
-export const shapeOf = (look?: FaceLook) => (look && FACE_SHAPES[look.shape]) ?? NEUTRAL;
 
 /** townswomen by first name, since the roster does not say */
 const WOMEN_NAMES = new Set("ada adela aelindra amira astrid clara edith elara elena elowen elsa elsin faye fiona freya gwen ingrid iona iris lena lirael lyra lyriel mabel maeve mara merrin mira nadia nell nora nyra odette orla petra rhea rose sable sage selene sylvara sylvi tess vessa wenna wren".split(" "));
@@ -194,11 +137,11 @@ export function faceLook(id: string, o: LookOptions): FaceLook {
     beard = female ? "none" : pick<BeardStyle>(age < 26 ? ["none", "stubble", "none"] : o.fighter ? ["stubble", "short", "full", "moustache", "short", "none"] : ["none", "stubble", "short", "full", "moustache", "short", "full"]),
     height = female ? 0.93 + r() * 0.07 : 0.965 + r() * 0.085, girth = (female ? 0.9 : 0.96) + r() * 0.1,
     look: Omit<FaceLook, "key"> = {
-      shape, female, age, skinHex: o.skinHex, hairHex, browHex: lerpHex(lerpHex(natural, "#1a1310", 0.35), hairHex, grey * 0.6), iris: pick(fair ? FAIR_EYES : DARK_EYES), hair, beard,
-      brow: [female ? 0.82 + r() * 0.36 : 0.8 + r() * 0.65, female ? 0.2 + r() * 0.45 : r() * 0.7, r() * 2 - 1],
+      shape, female, age, skinHex: skinTone(o.skinHex), hairHex, browHex: lerpHex(lerpHex(natural, "#1a1310", 0.35), hairHex, grey * 0.6), iris: pick(fair ? FAIR_EYES : DARK_EYES), hair, beard,
+      brow: [female ? 0.82 + r() * 0.36 : 0.7 + r() * 0.55, female ? 0.2 + r() * 0.45 : r() * 0.7, r() * 2 - 1],
       eye: [mix(0.68, 0.88, r()) + (female ? 0.04 : 0) - clamp((age - 45) / 40) * 0.12, r() * 1.6 - 0.6],
       flush: 0.35 + r() * 0.65, lips: female ? 0.7 + r() * 0.3 : 0.25 + r() * 0.4, freckles: fair && r() < 0.3 ? 0.5 + r() * 0.5 : 0, scar: o.fighter && r() < 0.5 ? 1 + Math.floor(r() * 3) : 0,
-      seed, build: [girth, height, mix(1, girth, 0.7)],
+      seed, wide: light < 0.5 ? ((seed >>> 5) % 3) / 2 : 0, build: [girth, height, mix(1, girth, 0.7)],
     };
   return { ...look, key: `${seed.toString(36)}.${o.skinHex}.${hairHex}.${shape}` };
 }

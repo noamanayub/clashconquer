@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vector3 } from "three";
-import { BAR, BAR_GRIP, BOTTLE, BOTTLE_GRIP, GRIP_AXIS, PINCH, firstPersonHands } from "./hand-model";
+import { BAR, BAR_GRIP, BOTTLE, BOTTLE_GRIP, GRIP_AXIS, PINCH, bodyHands, firstPersonHands } from "./hand-model";
 
 const hands = firstPersonHands();
 
@@ -16,6 +16,22 @@ test("each hand is one closed skin within the triangle budget", () => {
     }
     const torn = [...sides].filter(([side, times]) => times !== (sides.get(side.split(",").reverse().join()) ?? 0));
     assert.equal(torn.length, 0);
+  }
+});
+
+test("hands seen from outside are light, and close round what they hold", () => {
+  for (const far of [false, true]) for (const woman of [false, true]) {
+    const hand = bodyHands(far, woman)[1], closed = hand.morphAttributes.position![0]!, p = new Vector3();
+    assert.ok(hand.getIndex()!.count / 3 <= (far ? 720 : 2300));
+    assert.equal(closed.count, hand.getAttribute("position").count);
+    let low = 0, sunk = 0;
+    for (let i = 0; i < closed.count; i++) {
+      low = Math.min(low, hand.getAttribute("position").getY(i));
+      p.fromBufferAttribute(closed, i).sub(new Vector3(...BAR.at));
+      sunk = Math.max(sunk, BAR.radius - p.addScaledVector(GRIP_AXIS, -p.dot(GRIP_AXIS)).length());
+    }
+    assert.ok(low < -0.14 && low > -0.2, `fingertips at ${low}`);
+    assert.ok(sunk < 0.003, `sinks ${sunk}`);
   }
 });
 

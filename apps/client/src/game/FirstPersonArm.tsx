@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import type { Group, Mesh } from "three";
-import { DRINK_TIME_MS, isArtisanGear, isPotion, isShield, type Appearance, type ItemId, type PublicEquippedItems } from "@clash/shared";
+import { DRINK_TIME_MS, HAIR_COLORS, isArtisanGear, isPotion, isShield, type Appearance, type ItemId, type PublicEquippedItems } from "@clash/shared";
 import { avatarMaterials } from "./Avatar";
 import { createGearModel } from "./GearModel";
 import { firstPersonSleeve, type BodyMat } from "./avatar-body";
@@ -53,7 +53,7 @@ export function FirstPersonArm({ armRef, side, appearance, equipment, item, redu
   return (
     <group ref={armRef} dispose={null}>
       <group quaternion={wristRotations[index]}>
-        <mesh ref={fingers} args={[hand, handSkin(materials.skin)]} />
+        <mesh ref={fingers} args={[hand, handSkin(materials.skin, appearance.body === "man" ? HAIR_COLORS[appearance.hair] : undefined)]} />
         {clothes ? clothes.map(([slot, geometry]) => <mesh key={slot} geometry={geometry} material={materials[slot as BodyMat]} />) : <>
           <mesh geometry={sleeve.sleeve} material={materials.shirt} />
           <mesh geometry={sleeve.leather} material={materials.jerkin} />

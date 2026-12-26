@@ -26,8 +26,8 @@ export const CLOTHES = {
   clothes_merchant: { cut: "merchant", look: 0, buy: 42, rarity: "rare", name: "Merchant's Long Coat", description: "Madder-red wool worn open over a silk sash." },
   clothes_merchant_blue: { cut: "merchant", look: 1, buy: 42, rarity: "rare", name: "Harbor Long Coat", description: "Deep blue wool with a brick-red sash." },
   clothes_magician: { cut: "magician", look: 0, buy: 56, rarity: "epic", name: "Starwatcher's Robe", description: "Midnight wool with bell sleeves and a deep hood." },
-  clothes_noble: { cut: "noble", look: 0, buy: 60, rarity: "epic", name: "Court Doublet in Red", description: "Fitted red wool with a silk belt, cut for the court." },
-  clothes_noble_blue: { cut: "noble", look: 1, buy: 60, rarity: "epic", name: "Court Doublet in Blue", description: "Fitted blue wool with a silk belt, cut for the court." },
+  clothes_noble: { cut: "noble", look: 0, buy: 60, rarity: "epic", name: "Court Doublet in Red", description: "Fitted red velvet with a silk belt, cut for the court." },
+  clothes_noble_blue: { cut: "noble", look: 1, buy: 60, rarity: "epic", name: "Court Doublet in Blue", description: "Fitted blue velvet with a silk belt, cut for the court." },
   clothes_warrior: { cut: "warrior", look: 0, buy: 90, rarity: "epic", name: "Wayfarer's War Garb", description: "Laced leather, bracers, pauldron and the cape in your own colour." },
 } as const satisfies Record<string, { cut: string; look: number; buy: number; rarity: ItemDefinition["rarity"]; name: string; description: string }>;
 export type ClothesId = keyof typeof CLOTHES;

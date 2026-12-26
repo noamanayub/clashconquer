@@ -9,7 +9,7 @@ import { outfitOf } from "./outfits";
 export type AvatarLook = Pick<Appearance, "cape" | "hair" | "skin"> & Partial<Appearance>;
 
 /** the build under a player's clothes, and how tall */
-export const playerBody = (a: AvatarLook) => personBody({ id: "hero", female: a.body === "woman" });
+export const playerBody = (a: AvatarLook) => personBody({ id: "hero", female: a.body === "woman", type: a.build ?? "athletic", bust: a.bust ?? "medium" });
 
 const DRESSED = new Map<string, RoleGear>();
 /**
@@ -19,7 +19,7 @@ const DRESSED = new Map<string, RoleGear>();
 export function playerDress(a: AvatarLook, equipment?: PublicEquippedItems): RoleGear {
   const bought = isClothes(equipment?.outfit) ? CLOTHES[equipment.outfit] : null, armored = !!(equipment?.chest ?? equipment?.pants),
     cut: string = bought ? bought.cut : armored ? "warrior" : a.clothes ?? DEFAULT_APPEARANCE.clothes, look = bought?.look ?? 0,
-    key = `${a.body}|${a.face}|${a.skin}|${a.hair}|${cut}|${look}`;
+    key = `${a.body}|${a.build}|${a.bust}|${a.face}|${a.skin}|${a.hair}|${cut}|${look}`;
   let gear = DRESSED.get(key);
   if (!gear) {
     gear = { player: true, face: playerLook(a), body: playerBody(a) };
