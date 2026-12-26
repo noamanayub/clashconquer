@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
-import type { PerformanceCue } from "@clash/shared";
+import { DRINK_TIME_MS, type PerformanceCue } from "@clash/shared";
+import { CORK_POP, MOUTHFULS, type UsingKind } from "./using";
+import { bindAudioEngine, getMasterBus, setAudioVolume } from "./sfx";
 
 function playInstrument(context: AudioContext, itemId: PerformanceCue["itemId"], volume: number) {
   const drum = itemId === "ironbeat_drum", flute = itemId === "wayfarer_flute";
@@ -14,11 +16,78 @@ function playInstrument(context: AudioContext, itemId: PerformanceCue["itemId"],
     envelope.gain.setValueAtTime(0.001, start);
     envelope.gain.linearRampToValueAtTime(Math.max(0.001, volume * (drum ? 0.28 : 0.14)), start + (flute ? 0.045 : 0.012));
     envelope.gain.exponentialRampToValueAtTime(0.001, start + duration);
-    note.connect(envelope).connect(context.destination);
+    note.connect(envelope).connect(getMasterBus() ?? context.destination);
     note.start(start);
     note.stop(start + duration);
     note.onended = () => { note.disconnect(); envelope.disconnect(); };
   });
+}
+
+/** a burst of filtered noise: breath, cloth, crust and glass */
+function hiss(context: BaseAudioContext, out: AudioNode, at: number, length: number, from: number, to: number, q: number, level: number, attack = 0.2) {
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * length), context.sampleRate), data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) {
+    const x = i / data.length;
+    data[i] = (Math.random() * 2 - 1) * Math.min(1, x / attack) * (1 - x) ** 1.5;
+  }
+  const source = context.createBufferSource(), filter = context.createBiquadFilter(), gain = context.createGain();
+  source.buffer = buffer;
+  filter.type = "bandpass";
+  filter.Q.value = q;
+  filter.frequency.setValueAtTime(from, at);
+  filter.frequency.exponentialRampToValueAtTime(to, at + length);
+  gain.gain.value = level;
+  source.connect(filter).connect(gain).connect(out);
+  source.start(at);
+}
+/** a short ringing tone that slides in pitch: a bubble when it rises, a knock when it falls */
+function blip(context: BaseAudioContext, out: AudioNode, at: number, length: number, from: number, to: number, level: number) {
+  const tone = context.createOscillator(), gain = context.createGain();
+  tone.frequency.setValueAtTime(from, at);
+  tone.frequency.exponentialRampToValueAtTime(to, at + length);
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(level, at + Math.min(0.012, length * 0.2));
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+  tone.connect(gain).connect(out);
+  tone.start(at);
+  tone.stop(at + length);
+}
+/** everything one drink or meal sounds like, laid out along the timeline in using.ts */
+export function scoreUsing(context: BaseAudioContext, out: AudioNode, kind: UsingKind, start = context.currentTime) {
+  const at = (u: number) => start + (u * DRINK_TIME_MS) / 1000, vary = () => 0.92 + Math.random() * 0.16;
+  if (kind === "drink") {
+    // the cork squeaks round, pops, and the neck of the bottle rings
+    for (const u of [0.155, 0.185, 0.215]) hiss(context, out, at(u), 0.06, 1500 * vary(), 2300 * vary(), 14, 0.5);
+    hiss(context, out, at(CORK_POP), 0.03, 2600, 900, 0.8, 0.55, 0.02);
+    blip(context, out, at(CORK_POP), 0.11, 950, 430, 0.5);
+  }
+  for (const u of MOUTHFULS[kind]) {
+    if (kind === "eat") {
+      // crust cracks in a few uneven snaps, then chewing
+      for (let i = 0; i < 7; i++) hiss(context, out, at(u) - 0.05 + i * 0.016 + Math.random() * 0.012, 0.025, 3400 * vary(), 1500 * vary(), 1.2, 0.65 * Math.random() + 0.25, 0.03);
+      for (const chew of [0.16, 0.3]) hiss(context, out, at(u) + chew, 0.09, 1100 * vary(), 600, 1.5, 0.3, 0.3);
+      continue;
+    }
+    if (kind === "sup") hiss(context, out, at(u) - 0.2, 0.2, 900, 2600 * vary(), 2.5, 0.5, 0.7);
+    // liquid lets air back into the bottle: a run of rising bubbles, then the throat closes
+    else for (let i = 0; i < 3; i++) blip(context, out, at(u) - 0.1 + i * 0.045 * vary(), 0.06, (240 + i * 55) * vary(), (430 + i * 90) * vary(), 0.34 - i * 0.07);
+    blip(context, out, at(u) + 0.045, 0.1, 210 * vary(), 95, 0.75);
+    hiss(context, out, at(u) + 0.04, 0.07, 700, 300, 1.4, 0.5);
+  }
+  // a satisfied breath
+  if (kind !== "eat") hiss(context, out, at(0.86), 0.34, 1500, 750, 1.1, 0.34, 0.25);
+}
+
+let speaker: { context: AudioContext; volume: number } | null = null;
+/** plays the sound of drinking or eating, unless the player muted the game; returns how to stop it */
+export function playUsing(kind: UsingKind) {
+  if (!speaker || speaker.volume <= 0) return undefined;
+  const { context, volume } = speaker, out = context.createGain();
+  void context.resume().catch(() => {});
+  out.gain.value = (volume / 100) ** 2 * 0.9;
+  out.connect(getMasterBus() ?? context.destination);
+  scoreUsing(context, out, kind);
+  return () => { if (context.state !== "closed") out.gain.setTargetAtTime(0, context.currentTime, 0.02); };
 }
 
 function createCheer(context: AudioContext) {
@@ -91,15 +160,21 @@ export function useAmbience(volume: number, enabled: boolean, cheerAt = 0, cheer
     const resume = () => { if (context.state === "suspended") void context.resume().catch(() => {}); };
     window.addEventListener("pointerdown", resume);
     audio.current = { context, gain, source };
+    speaker = { context, volume: 0 };
+    bindAudioEngine(context, volume);
     return () => {
       source.stop();
       window.removeEventListener("pointerdown", resume);
+      bindAudioEngine(null, 0);
       void context.close();
       audio.current = null;
+      speaker = null;
     };
   }, [enabled]);
   useEffect(() => {
     const a = audio.current;
+    if (speaker) speaker.volume = volume;
+    setAudioVolume(volume);
     if (a)
       a.gain.gain.setTargetAtTime(
         (volume / 100) * 0.04,

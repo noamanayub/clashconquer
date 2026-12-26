@@ -1,11 +1,34 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, Mesh, ShaderMaterial, Vector3, type Object3D } from "three";
-import { ELEMENT_COLORS, ITEM_DEFINITIONS, npcAttackProgress, npcCombatProfile } from "@clash/shared";
+import {
+  BIOME_SETTLEMENT_HOUSES,
+  CAMPFIRE_HAZARD_RADIUS,
+  DECOR,
+  ELEMENT_COLORS,
+  ITEM_DEFINITIONS,
+  MONSTER_VALLEY_STRUCTURES,
+  isShield,
+  npcAttackProgress,
+  npcCombatProfile,
+  npcFightsBack,
+  type Element,
+} from "@clash/shared";
 import type { RealmConnection } from "../network/connection";
 import { worldDaylightFactor } from "./materials";
 import { npcRenderTime } from "./NpcCombat";
+import { combat } from "./doors";
+import { isWoman } from "./face-looks";
+import { playPainSfx, playSfx, playSpatialSfx } from "./sfx";
 import { VfxPool, flush, vfxGeometry, vfxMaterial, type EffectName } from "./vfx-pool";
+
+const VILLAGE_FIRES: readonly { x: number; z: number }[] = [
+  { x: DECOR.campfire[0], z: DECOR.campfire[1] },
+  ...BIOME_SETTLEMENT_HOUSES.filter((h) => h.kind === "hearth_fire").map((h) => ({ x: h.x, z: h.z })),
+];
+const MONSTER_VALLEY_FIRES: readonly { x: number; z: number }[] = MONSTER_VALLEY_STRUCTURES.filter(
+  (s) => s.kind === "goblin_campfire" || s.kind === "orc_firepit",
+).map((s) => ({ x: s.x, z: s.z }));
 
 const pool = new VfxPool();
 const clock = () => performance.now() / 1000;
@@ -16,13 +39,115 @@ export const emitVfx = (name: EffectName, x: number, y: number, z: number, dx = 
 export default memo(function Vfx({ connection, reduced = false }: { connection?: RealmConnection; reduced?: boolean }) {
   const geometry = useMemo(() => vfxGeometry(pool), []), material = useMemo(() => vfxMaterial(), []);
   useEffect(() => () => { geometry.dispose(); material.dispose(); }, [geometry, material]);
-  const seen = useRef({ health: new Map<string, number>(), attacks: new Map<string, number>(), beat: 0 });
+  const seen = useRef({
+    health: new Map<string, number>(),
+    attacks: new Map<string, number>(),
+    releases: new Map<string, number>(),
+    activeElements: new Map<string, Element>(),
+    prevEffects: new Set<string>(),
+    nextEffects: new Set<string>(),
+    launchedShots: new Set<string>(),
+    playerHp: -1,
+    fireClock: 0,
+    beat: 0,
+    camRight: { x: 1, z: 0 },
+  });
   useFrame(({ camera }, dt) => {
     material.uniforms.uTime.value = clock() % 4096;
     material.uniforms.uLight.value = 0.12 + 0.75 * worldDaylightFactor.value;
     const civic = connection?.latest?.civic;
     if (civic) {
-      const { health, attacks } = seen.current, now = npcRenderTime(connection!), eye = camera.position;
+      const { health, attacks, releases, activeElements, prevEffects, nextEffects, launchedShots, camRight } = seen.current;
+      const now = npcRenderTime(connection!), eye = camera.position;
+      camRight.x = camera.matrixWorld.elements[0];
+      camRight.z = camera.matrixWorld.elements[2];
+      const crLen = Math.hypot(camRight.x, camRight.z) || 1;
+      camRight.x /= crLen;
+      camRight.z /= crLen;
+      const listener = { x: eye.x, z: eye.z };
+
+      // Ambient fire crackling near campfires and hearth pits
+      seen.current.fireClock += dt;
+      if (seen.current.fireClock >= 1.25) {
+        seen.current.fireClock = 0;
+        const fires = civic.zone === "monster_valley" ? MONSTER_VALLEY_FIRES : civic.zone === "village" ? VILLAGE_FIRES : null;
+        if (fires) {
+          let bestFire: { x: number; z: number } | null = null;
+          let bestDist = 14;
+          for (const f of fires) {
+            const d = Math.hypot(f.x - eye.x, f.z - eye.z);
+            if (d < bestDist) {
+              bestDist = d;
+              bestFire = f;
+            }
+          }
+          if (bestFire) {
+            playSpatialSfx("fire_crackle", bestFire, listener, camRight, Math.max(0.25, 1 - bestDist / 14));
+          }
+        }
+      }
+
+      // Track active elemental effects and trigger onset bursts immediately
+      activeElements.clear();
+      nextEffects.clear();
+      for (const effect of civic.effects ?? []) {
+        if (effect.expiresAt <= now) continue;
+        activeElements.set(effect.targetId, effect.element);
+        const key = `${effect.targetId}:${effect.element}`;
+        nextEffects.add(key);
+        if (!prevEffects.has(key)) {
+          const target =
+            connection!.npcById(effect.targetId) ??
+            (effect.targetId === connection!.userId
+              ? connection!.latest!.self
+              : connection!.latest!.players.find((p) => p.id === effect.targetId));
+          if (target) {
+            const ev =
+              effect.element === "fire"
+                ? "fire_burst"
+                : effect.element === "lightning"
+                  ? "lightning_strike"
+                  : "poison_tick";
+            if (effect.targetId === connection!.userId) playSfx(ev);
+            else playSpatialSfx(ev, target, listener, camRight);
+          }
+        }
+      }
+      prevEffects.clear();
+      for (const key of nextEffects) prevEffects.add(key);
+
+      // Player pain, elemental burn, shield block, and death audio
+      const playerVitals = connection!.latest?.vitals;
+      const selfPos = connection!.latest?.self;
+      if (playerVitals) {
+        const inCampfire =
+          civic.zone === "village" &&
+          !!selfPos &&
+          selfPos.y < 1.8 &&
+          Math.hypot(selfPos.x - DECOR.campfire[0], selfPos.z - DECOR.campfire[1]) <= CAMPFIRE_HAZARD_RADIUS + 0.6;
+        const playerElement = activeElements.get(connection!.userId) ?? (inCampfire ? "fire" : null);
+        const prevHp = seen.current.playerHp;
+        seen.current.playerHp = playerVitals.hp;
+        if (prevHp > 0 && playerVitals.hp < prevHp - 0.5) {
+          const dead = playerVitals.hp <= 0;
+          const blocking =
+            !inCampfire &&
+            !dead &&
+            combat.defend &&
+            isShield(connection!.getView().inventory.publicEquipment.offhand);
+          if (blocking) {
+            playSfx("shield_clash");
+            if (playerElement === "fire") playSfx("fire_burn", { volume: 0.65 });
+            else if (playerElement === "lightning") playSfx("lightning_zap", { volume: 0.7 });
+          } else {
+            playPainSfx("player", { element: playerElement, dead });
+          }
+        }
+        if (playerVitals.hp > 0 && playerVitals.maxHp > 0 && playerVitals.hp / playerVitals.maxHp < 0.25) {
+          playSfx("low_health");
+        }
+      }
+
       seen.current.beat += dt;
       const beat = seen.current.beat > (reduced ? 0.2 : 0.05);
       if (beat) seen.current.beat = 0;
@@ -34,6 +159,17 @@ export default memo(function Vfx({ connection, reduced = false }: { connection?:
           if (before !== undefined && npc.health < before - 0.5 && near(npc)) {
             const away = Math.hypot(npc.x - eye.x, npc.z - eye.z) || 1;
             emitVfx("hit", npc.x - (npc.x - eye.x) / away * 0.25, (npc.elevation ?? 0) + 1.25, npc.z - (npc.z - eye.z) / away * 0.25, -(npc.x - eye.x) / away, 0.5, -(npc.z - eye.z) / away);
+            const npcElement = activeElements.get(npc.id) ?? null;
+            const role = npc.race ? "monster" : npcFightsBack(npc.job) || npc.combatant ? "warrior" : "civilian";
+            playPainSfx(role, {
+              element: npcElement,
+              dead: npc.health <= 0,
+              female: isWoman(npc.name),
+              source: npc,
+              listener,
+              camRight,
+            });
+            if (!npcElement) playSpatialSfx("melee_hit", npc, listener, camRight, 0.85);
           }
         }
         const attack = npc.attack;
@@ -41,6 +177,17 @@ export default memo(function Vfx({ connection, reduced = false }: { connection?:
         const profile = npcCombatProfile(npc);
         if (!profile) continue;
         if (attack.outcome === "pending") {
+          if (now >= attack.releasedAt && releases.get(npc.id) !== attack.startedAt) {
+            releases.set(npc.id, attack.startedAt);
+            if (npc.race === "deo" || npc.race === "dragon" || npc.race === "orc") {
+              playSpatialSfx("monster_roar", npc, listener, camRight, 0.82);
+            }
+            if (profile.projectileSpeed) {
+              playSpatialSfx(npc.race === "dragon" ? "dragonfire" : npc.job === "magician" || npc.race === "elf" ? "spell_cast" : "magic_shot", npc, listener, camRight);
+            } else {
+              playSpatialSfx(npc.race === "deo" || npc.race === "orc" ? "heavy_swing" : "sword_swing", npc, listener, camRight);
+            }
+          }
           if (beat && profile.projectileSpeed && now >= attack.releasedAt && now <= attack.impactAt) {
             const { flight } = npcAttackProgress(attack, now), { from, to } = attack;
             emitVfx("trail", from.x + (to.x - from.x) * flight, from.y + (to.y - from.y) * flight, from.z + (to.z - from.z) * flight, 0, 0, 0, profile.color);
@@ -48,14 +195,35 @@ export default memo(function Vfx({ connection, reduced = false }: { connection?:
         } else if (attacks.get(npc.id) !== attack.startedAt) {
           const fresh = attack.finishedAt !== null && now - attack.finishedAt < 400;
           attacks.set(npc.id, attack.startedAt);
-          if (fresh && attack.outcome === "hit") emitVfx(profile.projectileSpeed ? "spell" : "hit", attack.to.x, attack.to.y + 0.2, attack.to.z, 0, 0.6, 0, profile.color);
+          if (fresh && attack.outcome === "hit") {
+            emitVfx(profile.projectileSpeed ? "spell" : "hit", attack.to.x, attack.to.y + 0.2, attack.to.z, 0, 0.6, 0, profile.color);
+            if (attack.targetId === connection!.userId) {
+              const blocking = combat.defend && isShield(connection!.getView().inventory.publicEquipment.offhand);
+              if (blocking) playSfx("shield_clash");
+              else playSfx("melee_hit");
+            } else {
+              playSpatialSfx(profile.projectileSpeed ? "heavy_hit" : "melee_hit", attack.to, listener, camRight, 0.85);
+            }
+          }
         }
       }
       if (beat) {
         for (const shot of civic.projectiles ?? []) {
+          const el = ITEM_DEFINITIONS[shot.itemId].element ?? "fire";
+          if (!launchedShots.has(shot.id) && near(shot.from)) {
+            launchedShots.add(shot.id);
+            playSpatialSfx(
+              el === "fire" ? "fire_burst" : el === "lightning" ? "lightning_zap" : "poison_tick",
+              shot.from,
+              listener,
+              camRight,
+              0.75,
+            );
+            if (launchedShots.size > 120) launchedShots.clear();
+          }
           const t = (now - shot.startedAt) / (shot.impactAt - shot.startedAt);
           if (t < 0 || t > 1) continue;
-          emitVfx("trail", shot.from.x + (shot.to.x - shot.from.x) * t, shot.from.y + (shot.to.y - shot.from.y) * t, shot.from.z + (shot.to.z - shot.from.z) * t, 0, 0, 0, ELEMENT_COLORS[ITEM_DEFINITIONS[shot.itemId].element ?? "fire"]);
+          emitVfx("trail", shot.from.x + (shot.to.x - shot.from.x) * t, shot.from.y + (shot.to.y - shot.from.y) * t, shot.from.z + (shot.to.z - shot.from.z) * t, 0, 0, 0, ELEMENT_COLORS[el]);
         }
         for (const effect of civic.effects ?? []) {
           const target = connection!.npcById(effect.targetId) ?? (effect.targetId === connection!.userId ? connection!.latest!.self : connection!.latest!.players.find((p) => p.id === effect.targetId));
