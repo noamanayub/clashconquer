@@ -1,16 +1,22 @@
 import {
   BUILD_PROJECTS, CROP_GROW_MS, CROP_PLOTS, ITEM_DEFINITIONS, ITEM_IDS, OUTLAW_BY_ID, OUTLAW_ROUTE, SHOP_STOCK_LIMIT, WORLD_MINUTE_MS,
-  WORK_SOURCES, WORLD_SHOP_BY_ID, type BuildProject, type CropPlot, type CropView,
-  type ItemId, type MarketView, type NpcDefinition,
+  WORK_SOURCES, WORLD_SHOPS, WORLD_SHOP_BY_ID, hashId, shopAttendantPosition, type BuildProject, type CropPlot, type CropView,
+  type HUNTING_GROUNDS, type ItemId, type MarketView, type NpcDefinition,
 } from "@clash/shared";
 import { z } from "zod";
 import type { InventoryService, StockChange, StockRow } from "./inventory.js";
+import { HuntingGrounds } from "./npc-hunt.js";
 
 type Point = { x: number; z: number };
-type Task = { key: string; goal: Point; activity: string; complete: () => void | Promise<void>; duration: number };
+type Task = {
+  key: string; goal: Point; activity: string; complete: () => void | Promise<void>; duration: number;
+  /** what the walk there is called, how close is close enough, and a hurried or careful step */
+  approach?: string; reach?: number; pace?: number;
+};
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 const nonnegative = z.number().int().nonnegative();
-const cargoSchema = z.object({ item: z.enum(ITEM_IDS), quantity: nonnegative, shopId: z.string() });
+const load = { item: z.enum(ITEM_IDS), quantity: nonnegative, shopId: z.string() };
+const cargoSchema = z.object({ ...load, game: z.enum(["deer", "rabbit"]).optional(), next: z.object(load).optional() });
 export const economySaveSchema = z.object({
   fields: z.record(z.string(), nonnegative).default({}),
   fieldCare: z.record(z.string(), z.enum(["seed", "water"])).default({}),
@@ -29,10 +35,26 @@ const farmers: Record<string, { area: CropPlot["area"]; shopId: string }> = {
   "farm-leif": { area: "east", shopId: "farm-tomas" },
   "farm-wren": { area: "village", shopId: "farmer-ada" },
 };
-const extraction: Record<string, { item: keyof typeof WORK_SOURCES; shopId: string; activity: string }> = {
-  "timber-hale": { item: "wood", shopId: "wood-iona", activity: "Chopping timber" },
-  "quarry-gwen": { item: "stone", shopId: "quarry-nell", activity: "Breaking slate" },
-  "mine-marek": { item: "iron", shopId: "mine-flint", activity: "Mining iron ore" },
+const extraction: Record<string, { item: ItemId; at: Point; shopId: string; activity: string; amount?: number; limit?: number }> = {
+  "timber-hale": { item: "wood", at: WORK_SOURCES.wood, shopId: "wood-iona", activity: "Chopping timber" },
+  "quarry-gwen": { item: "stone", at: WORK_SOURCES.stone, shopId: "quarry-nell", activity: "Breaking slate" },
+  "mine-marek": { item: "iron", at: WORK_SOURCES.iron, shopId: "mine-flint", activity: "Mining iron ore" },
+  "shrine-sage": { item: "healing_potion", at: { x: 172, z: -74 }, shopId: "stall-vendor-3", activity: "Gathering herbs", amount: 1, limit: 12 },
+  "homes-rose": { item: "cabbage", at: { x: -104, z: 158 }, shopId: "stall-vendor-7", activity: "Picking garden cabbages", limit: 24 },
+};
+const hunters: Record<string, keyof typeof HUNTING_GROUNDS> = { "hunter-selene": "woods", "hunter-joss": "woods", "hunter-ewan": "meadow" };
+const GAME = { deer: { meat: 4, leather: 2 }, rabbit: { meat: 1, leather: 1 } };
+const BUTCHER = "stall-vendor-1", TANNER = "market-mira", MEAT_LIMIT = 24, BOW_RANGE = 11;
+/** carriers keep the bazaar stalls filled from the farm, the mine, the quarry and the timber yard */
+const hauls: Record<string, readonly { from: string; to: string; item: ItemId }[]> = {
+  "caravan-nell": [
+    { from: "farm-tomas", to: "stall-vendor-0", item: "wheat" }, { from: "farm-tomas", to: "stall-vendor-7", item: "pumpkin" },
+    { from: "farm-tomas", to: "stall-vendor-1", item: "corn" }, { from: "farm-tomas", to: "stall-vendor-0", item: "cabbage" },
+  ],
+  "harbor-finn": [
+    { from: "wood-iona", to: "stall-vendor-5", item: "wood" }, { from: "quarry-nell", to: "stall-vendor-2", item: "stone" },
+    { from: "mine-flint", to: "stall-vendor-2", item: "iron" },
+  ],
 };
 const builders = ["builder-mara", "builder-gareth", "builder-elsa"];
 const produceImports = (["wheat", "corn", "cabbage", "pumpkin"] as const).map((item) => ({ from: "farm-tomas", item }));
@@ -48,9 +70,16 @@ const supplyRoutes: Record<string, readonly { from: string; item: ItemId }[]> = 
   "outlaw-inn": [{ from: "outlaw-stew", item: "blackglass_stew" }, { from: "outlaw-bakery", item: "blackglass_bread" }, { from: "outlaw-healer", item: "healing_potion" }],
 };
 const meals = {
-  "outlaw-bakery": { ingredient: "wheat", product: "blackglass_bread", activity: "Baking flatbread" },
-  "outlaw-stew": { ingredient: "cabbage", product: "blackglass_stew", activity: "Cooking stew" },
+  "outlaw-bakery": { ingredient: "wheat", product: "blackglass_bread", activity: "Baking flatbread", keep: 0 },
+  "outlaw-stew": { ingredient: "cabbage", product: "blackglass_stew", activity: "Cooking stew", keep: 0 },
+  // some fresh game stays on the counter for customers
+  [BUTCHER]: { ingredient: "raw_meat", product: "blackglass_stew", activity: "Roasting game stew", keep: 2 },
 } as const;
+const FOOD: readonly ItemId[] = ["blackglass_stew", "blackglass_bread", "corn", "pumpkin", "cabbage", "wheat"];
+const kitchens = WORLD_SHOPS.filter((shop) => shop.offers.some((offer) => FOOD.includes(offer.item)));
+/** where a customer stands: before a stall's counter, beside a shop's */
+const customerSpot = (shop: (typeof WORLD_SHOPS)[number]) => shop.stall ? { x: shop.x, z: shop.z } : { x: shop.x, z: shop.z + 0.9 };
+const deliverySpot = (shop: (typeof WORLD_SHOPS)[number]) => shop.stall ? { x: shop.x, z: shop.z } : { x: shop.x + 1.15, z: shop.z + 0.35 };
 
 export class SettlementEconomy {
   private state: EconomySave = economySaveSchema.parse({});
@@ -60,10 +89,17 @@ export class SettlementEconomy {
   private readonly restUntil = new Map<string, number>();
   private readonly gatheringUntil = new Map<string, number>();
   private readonly pending = new Set<string>();
+  private readonly hungryAt = new Map<string, number>();
+  private meatSoldAt = 0;
+  private now = 0;
   private lastBondPulse = 0;
   private dirty = false;
 
-  constructor(private readonly inventory: InventoryService, private readonly shard: number) {}
+  private readonly game: HuntingGrounds;
+  constructor(private readonly inventory: InventoryService, private readonly shard: number, random?: () => number) { this.game = new HuntingGrounds(random); }
+
+  tick(now: number, dt: number, walkers: readonly Point[]) { this.now = now; this.game.tick(now, dt, walkers); }
+  animals(point: Point) { return this.game.view(point); }
 
   async open() { this.applyStock(await this.inventory.openMarket(this.shard)); }
   load(state: EconomySave | undefined) { if (state) this.state = structuredClone(state); }
@@ -150,34 +186,119 @@ export class SettlementEconomy {
   private delivery(id: string, cargo: Cargo): Task {
     const shop = WORLD_SHOP_BY_ID.get(cargo.shopId)!;
     const offer = shop.offers.find((entry) => entry.item === cargo.item)!;
-    return { key: `deliver-${cargo.item}`, goal: { x: shop.x + 1.15, z: shop.z + 0.35 }, activity: `Delivering ${ITEM_DEFINITIONS[cargo.item].name}`, duration: 1100, complete: async () => {
-      if (this.quantity(shop.id, cargo.item) + cargo.quantity > SHOP_STOCK_LIMIT) {
-        delete this.state.cargo[id];
-        this.dirty = true;
-        return;
-      }
+    const unload = () => {
+      if (cargo.next) this.state.cargo[id] = cargo.next;
+      else delete this.state.cargo[id];
+      this.dirty = true;
+    };
+    return { key: `deliver-${cargo.item}`, goal: deliverySpot(shop), reach: shop.stall ? 1.6 : undefined, activity: `Delivering ${ITEM_DEFINITIONS[cargo.item].name}`, duration: 1100, complete: async () => {
+      if (this.quantity(shop.id, cargo.item) + cargo.quantity > SHOP_STOCK_LIMIT) { unload(); return; }
       if (!await this.trade([{ shopId: shop.id, itemId: cargo.item, delta: cargo.quantity }])) return;
-      delete this.state.cargo[id];
+      unload();
+      if (cargo.item === "raw_meat") this.meatSoldAt = this.now;
       this.earn(id, offer.sell * cargo.quantity);
     } };
+  }
+
+  private hunt(id: string, pos: Point, now: number, level: number): Task | null {
+    if (this.quantity(BUTCHER, "raw_meat") >= MEAT_LIMIT) return null;
+    const prey = this.game.claim(id, hunters[id]!, pos, now);
+    if (!prey) return null;
+    const { species } = prey, goal = { x: prey.x, z: prey.z };
+    if (prey.state === "down") return { key: `bind-${prey.id}`, goal, reach: 1, approach: `Fetching the ${species}`, activity: `Binding the ${species}`, duration: 2600, complete: () => {
+      if (!this.game.take(prey.id, now)) return;
+      this.state.cargo[id] = { item: "raw_meat", quantity: GAME[species].meat, shopId: BUTCHER, game: species, next: { item: "leather", quantity: GAME[species].leather, shopId: TANNER } };
+      this.dirty = true;
+    } };
+    const far = distance(pos, prey), range = this.effort.get(id)?.key === `aim-${prey.id}` ? BOW_RANGE + 2 : BOW_RANGE;
+    if (far <= range) this.game.still(prey.id, now);
+    return { key: `aim-${prey.id}`, goal, reach: range, pace: far < 25 ? 1.2 : undefined, approach: `Stalking a ${species}`, activity: `Aiming at a ${species}`, duration: 1600,
+      complete: () => this.game.loose(prey.id, pos, now, level) };
+  }
+
+  private haul(id: string): Task | null {
+    const route = hauls[id]?.find(({ from, to, item }) =>
+      this.quantity(to, item) < WORLD_SHOP_BY_ID.get(to)!.offers.find((entry) => entry.item === item)!.openingStock + 6 && this.quantity(from, item) >= 8);
+    if (!route) return null;
+    const { from, to, item } = route, shop = WORLD_SHOP_BY_ID.get(from)!;
+    const price = shop.offers.find((entry) => entry.item === item)!.sell * 3;
+    if (this.purse(id) < price) return null;
+    const name = ITEM_DEFINITIONS[item].name;
+    return { key: `load-${item}`, goal: deliverySpot(shop), approach: `Collecting ${name}`, activity: `Loading ${name}`, duration: 2000, complete: async () => {
+      if (!await this.trade([{ shopId: from, itemId: item, delta: -3, minimum: 5 }])) return;
+      this.earn(id, -price);
+      this.earn(from, price);
+      this.state.cargo[id] = { item, quantity: 3, shopId: to };
+    } };
+  }
+
+  /** townsfolk buy their own food, so what is grown, hunted and cooked gets eaten */
+  private meal(def: NpcDefinition, now: number): Task | null {
+    const { id } = def;
+    if (WORLD_SHOP_BY_ID.has(id)) return null;
+    const regular = id === "teacher-elara" || id === "outlaw-vale";
+    const hungry = this.hungryAt.get(id) ?? (regular ? 0 : now + 30_000 + hashId(id) % 210_000);
+    this.hungryAt.set(id, hungry);
+    if (now < hungry) return null;
+    const lawless = OUTLAW_BY_ID.has(id);
+    let best: { shop: (typeof WORLD_SHOPS)[number]; item: ItemId; price: number; far: number } | undefined;
+    for (const shop of kitchens) {
+      const far = distance(def, shop);
+      if (!!shop.outlaw !== lawless || far > 48 || (best && far > best.far)) continue;
+      for (const item of FOOD) {
+        const price = shop.offers.find((offer) => offer.item === item)?.buy;
+        if (!price || price > this.purse(id) || this.quantity(shop.id, item) <= 3) continue;
+        best = { shop, item, price, far };
+        break;
+      }
+    }
+    if (!best) { this.hungryAt.set(id, now + 60_000); return null; }
+    const { shop, item, price } = best, name = ITEM_DEFINITIONS[item].name;
+    return { key: `buy-${item}`, goal: customerSpot(shop), reach: shop.stall ? 1.6 : 1.2, approach: `Off to buy ${name}`, activity: `Buying ${name}`, duration: 1500, complete: async () => {
+      if (!await this.trade([{ shopId: shop.id, itemId: item, delta: -1, minimum: 2 }])) { this.hungryAt.set(id, now + 30_000); return; }
+      this.earn(id, -price);
+      this.earn(shop.id, price);
+      this.hungryAt.set(id, now + (regular ? 65_000 : 240_000 + hashId(id) % 60_000));
+    } };
+  }
+
+  /** what people have to talk about */
+  news(): string[] {
+    const news: string[] = [], short = (shopId: string, item: ItemId) => this.quantity(shopId, item) < 4;
+    if (this.meatSoldAt && this.now - this.meatSoldAt < 6 * 60_000) news.push("Fresh venison at the Hearth Oven.");
+    if (!short(BUTCHER, "blackglass_stew")) news.push("Clara has a pot of stew on.");
+    if (short(BUTCHER, "raw_meat")) news.push("The hunters are late with the meat.");
+    if (short("mine-flint", "iron")) news.push("Iron is short this week.");
+    if (short("wood-iona", "wood")) news.push("The timber yard is nearly bare.");
+    if (short(TANNER, "leather")) news.push("Mira is asking for more leather.");
+    if (!short(TANNER, "leather")) news.push("Good leather at Mira's, I hear.");
+    for (const project of BUILD_PROJECTS) {
+      const stage = this.state.stages[project.id] ?? 0;
+      news.push(stage >= 3 ? `The ${project.name} is finished at last.` : stage > 0 ? `The ${project.name} is coming along.` : `They mean to build a ${project.name}.`);
+    }
+    return news;
   }
 
   private forge(id: string, now: number): Task | null {
     const shop = WORLD_SHOP_BY_ID.get(id);
     if (!shop) return null;
-    const recipes = [
+    const recipes: readonly { item: ItemId; source: string; material: ItemId; price: number; amount: number; limit?: number }[] = id === TANNER ? [
+      { item: "leather_satchel", source: TANNER, material: "leather", price: 24, amount: 3, limit: 4 },
+    ] : [
+      { item: "leather_tunic", source: TANNER, material: "leather", price: 18, amount: 2 },
       { item: "sword", source: "mine-flint", material: "iron", price: 16, amount: 2 },
       { item: "iron_shield", source: "mine-flint", material: "iron", price: 16, amount: 2 },
       { item: "stone_sword", source: "quarry-nell", material: "stone", price: 8, amount: 2 },
       { item: "wooden_sword", source: "wood-iona", material: "wood", price: 8, amount: 2 },
-    ] as const;
-    const suppliers = id === "outlaw-forge" ? recipes.map((recipe) => ({ ...recipe, source: "outlaw-stone" })) : recipes;
-    const recipe = suppliers.find((r) => this.quantity(id, r.item) < 7 && this.purse(id) >= r.price && this.quantity(r.source, r.material) >= r.amount + 2);
+    ];
+    const suppliers = id === "outlaw-forge" ? recipes.map((recipe) => recipe.material === "leather" ? recipe : { ...recipe, source: "outlaw-stone" }) : recipes;
+    const recipe = suppliers.find((r) => this.quantity(id, r.item) < (r.limit ?? 7) && this.purse(id) >= r.price && this.quantity(r.source, r.material) >= r.amount + 2);
     if (!recipe) return null;
     const { item, source, material, price, amount } = recipe;
-    return { key: `forge-${item}`, goal: { x: shop.x + 1.55, z: shop.z + 0.3 }, activity: `Forging ${ITEM_DEFINITIONS[item].name}`, duration: 4200, complete: async () => {
+    return { key: `forge-${item}`, goal: { x: shop.x + 1.55, z: shop.z + 0.3 }, activity: `${material === "leather" ? "Stitching" : "Forging"} ${ITEM_DEFINITIONS[item].name}`, duration: 4200, complete: async () => {
       if (!await this.trade([{ shopId: source, itemId: material, delta: -amount, minimum: 2 }, { shopId: id, itemId: item, delta: 1 }])) return;
       this.earn(id, (shop.offers.find((offer) => offer.item === item)?.buy ?? price) - price);
+      if (source !== id) this.earn(source, price);
       this.restUntil.set(id, now + 18_000);
     } };
   }
@@ -210,7 +331,7 @@ export class SettlementEconomy {
 
   private constructionTask(id: string, project: BuildProject, canBuild: (project: BuildProject, stage: number) => boolean): Task | null {
     const stage = this.state.stages[project.id] ?? 0;
-    if (stage >= 3) return null;
+    if (stage >= 3) return this.upkeep(id, project);
     const wood = Math.floor(project.wood * (stage + 1) / 3) - Math.floor(project.wood * stage / 3);
     const stone = Math.floor(project.stone * (stage + 1) / 3) - Math.floor(project.stone * stage / 3);
     const price = (wood + stone) * 4;
@@ -220,6 +341,16 @@ export class SettlementEconomy {
       if (!await this.trade([{ shopId: "wood-iona", itemId: "wood", delta: -wood, minimum: 2 }, { shopId: "quarry-nell", itemId: "stone", delta: -stone, minimum: 2 }])) return;
       this.state.stages[project.id] = stage + 1;
       this.earn(id, -price);
+    } };
+  }
+
+  /** a finished building still needs a plank and a stone now and then */
+  private upkeep(id: string, project: BuildProject): Task | null {
+    if (this.quantity("wood-iona", "wood") < 8 || this.quantity("quarry-nell", "stone") < 8 || this.purse(id) < 8) return null;
+    return { key: `mend-${project.id}`, goal: { x: project.x, z: project.z + 4.5 }, activity: `Mending ${project.name}`, duration: 9000, complete: async () => {
+      if (!await this.trade([{ shopId: "wood-iona", itemId: "wood", delta: -1, minimum: 6 }, { shopId: "quarry-nell", itemId: "stone", delta: -1, minimum: 6 }])) return;
+      this.earn(id, -8);
+      this.restUntil.set(id, this.now + 60_000);
     } };
   }
 
@@ -246,40 +377,36 @@ export class SettlementEconomy {
         this.state.cargo[id] = { item: plot.crop, quantity: plot.quantity + Math.min(2, Math.floor(level / 3)), shopId: farmer.shopId };
       } };
     }
+    if (hunters[id]) {
+      const prey = this.hunt(id, pos, now, level);
+      if (prey) return prey;
+    }
     const source = extraction[id];
-    if (source && now >= (this.gatheringUntil.get(id) ?? 0) && this.quantity(source.shopId, source.item) < 42) {
-      return { key: source.item, goal: WORK_SOURCES[source.item], activity: source.activity, duration: 2500, complete: () => {
+    if (source && now >= (this.gatheringUntil.get(id) ?? 0) && this.quantity(source.shopId, source.item) < (source.limit ?? 42)) {
+      return { key: source.item, goal: source.at, activity: source.activity, duration: 2500, complete: () => {
         this.gatheringUntil.set(id, now + 7000);
         const item = source.item === "iron" && Math.floor(now / 20_000) % 5 === 0 && this.quantity(source.shopId, "rare_gem") < 6 ? "rare_gem" : source.item;
-        this.state.cargo[id] = { item, quantity: item === "rare_gem" ? 1 : 3 + Math.min(2, Math.floor(level / 4)), shopId: source.shopId };
+        this.state.cargo[id] = { item, quantity: item === "rare_gem" ? 1 : source.amount ?? 3 + Math.min(2, Math.floor(level / 4)), shopId: source.shopId };
         this.dirty = true;
       } };
     }
-    if (def.job === "smith" || id === "outlaw-forge") return this.forge(id, now);
+    if (def.job === "smith" || id === "outlaw-forge" || id === TANNER) {
+      const forged = this.forge(id, now);
+      if (forged || id !== TANNER) return forged;
+    }
     if (id === "outlaw-healer") return this.brew(now);
     const meal = meals[id as keyof typeof meals];
-    if (meal && this.quantity(id, meal.product) < 12 && this.quantity(id, meal.ingredient) >= 2) {
+    if (meal && this.quantity(id, meal.product) < 12 && this.quantity(id, meal.ingredient) >= 2 + meal.keep) {
       const shop = WORLD_SHOP_BY_ID.get(id)!;
-      return { key: meal.product, goal: { x: shop.x + 1.1, z: shop.z + 0.5 }, activity: meal.activity, duration: 3_000,
+      return { key: meal.product, goal: shop.stall ? shopAttendantPosition(shop) : { x: shop.x + 1.1, z: shop.z + 0.5 }, activity: meal.activity, duration: 3_000,
         complete: async () => {
           if (await this.trade([{ shopId: id, itemId: meal.ingredient, delta: -2 }, { shopId: id, itemId: meal.product, delta: 3 }]))
             this.restUntil.set(id, now + 12_000);
         } };
     }
     const project = BUILD_PROJECTS[builders.indexOf(id)];
-    if (project) return this.constructionTask(id, project, canBuild);
-    const restock = this.restock(id, now);
-    if (restock) return restock;
-    if (id !== "teacher-elara" && id !== "outlaw-vale") return null;
-    const shopId = id === "outlaw-vale" ? "outlaw-produce" : "farmer-ada";
-    const shop = WORLD_SHOP_BY_ID.get(shopId)!;
-    const produce = shop.offers.find((offer) => offer.buy <= this.purse(id) && this.quantity(shopId, offer.item) > 3);
-    if (!produce) return null;
-    return { key: `buy-${produce.item}`, goal: { x: shop.x, z: shop.z + 0.9 }, activity: `Buying ${ITEM_DEFINITIONS[produce.item].name}`, duration: 1500, complete: async () => {
-      if (!await this.trade([{ shopId, itemId: produce.item, delta: -1, minimum: 2 }])) return;
-      this.earn(id, -produce.buy);
-      this.restUntil.set(id, now + 65_000);
-    } };
+    if (project) return this.constructionTask(id, project, canBuild) ?? this.meal(def, now);
+    return this.haul(id) ?? this.restock(id, now) ?? this.meal(def, now);
   }
 
   work(def: NpcDefinition, pos: Point, now: number, level: number, canBuild: (project: BuildProject, stage: number) => boolean) {
@@ -290,10 +417,12 @@ export class SettlementEconomy {
     }
     if (now < (this.restUntil.get(def.id) ?? 0) || this.pending.has(def.id)) return null;
     const task = this.task(def, pos, now, level, canBuild);
-    if (!task) return null;
-    if (distance(pos, task.goal) > 0.75) {
+    // with nothing to do, look again in half a second rather than every tick
+    if (!task) { this.restUntil.set(def.id, now + 500); return null; }
+    const { pace, reach = 0.75 } = task, cargo = this.state.cargo[def.id], carrying = cargo?.game ?? cargo?.item;
+    if (distance(pos, task.goal) > reach) {
       this.effort.delete(def.id);
-      return { goal: task.goal, activity: task.activity };
+      return { goal: task.goal, activity: task.approach ?? task.activity, pace, carrying };
     }
     const effort = this.effort.get(def.id);
     if (effort?.key !== task.key) this.effort.set(def.id, { key: task.key, since: now });
@@ -302,7 +431,8 @@ export class SettlementEconomy {
       this.pending.add(def.id);
       void Promise.resolve(task.complete()).catch(() => { this.restUntil.set(def.id, now + 4000); }).finally(() => { this.pending.delete(def.id); });
     }
-    return { goal: task.goal, activity: task.activity };
+    // whoever is close enough stands still and looks at the work
+    return { goal: reach > 0.75 ? { x: pos.x, z: pos.z } : task.goal, activity: task.activity, face: reach > 0.75 ? task.goal : undefined, carrying };
   }
 
   custody(id: string) { return this.state.custody[id] ?? 0; }

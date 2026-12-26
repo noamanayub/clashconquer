@@ -1,4 +1,4 @@
-import { NPC_ROSTER, isCastleGuardian, worldClock, type NpcDefinition, type SettlementState } from "@clash/shared";
+import { NPC_ROSTER, WORLD_SHOP_BY_ID, hashId, isCastleGuardian, worldClock, type NpcDefinition, type SettlementState } from "@clash/shared";
 import { z } from "zod";
 import { economySaveSchema } from "./settlement-economy.js";
 
@@ -27,22 +27,28 @@ type Work = {
   onDuty?: boolean;
 };
 
-const professions: Partial<Record<NpcDefinition["job"], { activity: string; provisions: number; materials: number }>> = {
-  farmer: { activity: "Tending crops", provisions: 4, materials: 0 },
-  merchant: { activity: "Stocking the market", provisions: 2, materials: 1 },
-  smith: { activity: "Working the forge", provisions: 0, materials: 3 },
-  miner: { activity: "Gathering ore", provisions: 0, materials: 4 },
-  stonebreaker: { activity: "Inspecting quarry stock", provisions: 0, materials: 4 },
-  woodcutter: { activity: "Sorting timber", provisions: 0, materials: 3 },
-  builder: { activity: "Checking building supplies", provisions: 0, materials: 1 },
-  healer: { activity: "Preparing remedies", provisions: 1, materials: 0 },
-  teacher: { activity: "Preparing lessons", provisions: 0, materials: 0 },
-  warrior: { activity: "Patrolling the district", provisions: 0, materials: 0 },
-  magician: { activity: "Checking the wards", provisions: 0, materials: 0 },
-  criminal: { activity: "Repairing equipment", provisions: 0, materials: 0 },
-  jail_guard: { activity: "On watch", provisions: 0, materials: 0 },
+const professions: Partial<Record<NpcDefinition["job"], { activities: readonly string[]; provisions: number; materials: number }>> = {
+  farmer: { activities: ["Tending crops", "Raking the beds", "Mending a basket"], provisions: 4, materials: 0 },
+  merchant: { activities: ["Counting stock", "Checking the ledger", "Tying up parcels"], provisions: 2, materials: 1 },
+  smith: { activities: ["Working the forge", "Sharpening a blade", "Hammering a horseshoe"], provisions: 0, materials: 3 },
+  miner: { activities: ["Sorting ore", "Sharpening a pick", "Resting the back"], provisions: 0, materials: 4 },
+  stonebreaker: { activities: ["Chipping a block", "Stacking stone", "Inspecting quarry stock"], provisions: 0, materials: 4 },
+  woodcutter: { activities: ["Stacking timber", "Sharpening an axe", "Sorting timber"], provisions: 0, materials: 3 },
+  builder: { activities: ["Hammering pegs", "Studying the plans", "Checking building supplies"], provisions: 0, materials: 1 },
+  healer: { activities: ["Preparing remedies", "Gathering herbs", "Grinding roots"], provisions: 1, materials: 0 },
+  hunter: { activities: ["Fletching arrows", "Stringing the bow", "Scraping a hide"], provisions: 2, materials: 1 },
+  fool: { activities: ["Juggling", "Singing a silly song", "Dancing a jig", "Taking a deep bow"], provisions: 0, materials: 0 },
+  teacher: { activities: ["Teaching letters", "Reading aloud", "Preparing lessons"], provisions: 0, materials: 0 },
+  warrior: { activities: ["Patrolling the district", "On watch"], provisions: 0, materials: 0 },
+  magician: { activities: ["Checking the wards", "Reading the runes"], provisions: 0, materials: 0 },
+  criminal: { activities: ["Repairing equipment"], provisions: 0, materials: 0 },
+  jail_guard: { activities: ["On watch"], provisions: 0, materials: 0 },
 };
 
+const counterWork = ["Serving at the stall", "Arranging the wares", "Counting the takings"];
+const tailorWork = ["Sewing a hem", "Measuring cloth", "Folding shirts"];
+/** where the fool puts on his show */
+const STAGES = [{ x: 9, z: 8 }, { x: -112, z: 22 }, { x: 0, z: 70 }] as const;
 const scheduleOffset = new Map(NPC_ROSTER.map((def, index) => [def.id, (index * 29) % 100 - 50]));
 
 export class Settlement {
@@ -94,8 +100,11 @@ export class Settlement {
     if (!nightWatch && !guard && (localTime >= 19 * 60 || localTime < 7 * 60)) {
       return { activity: "Taking a break", goal: home, sleeping: false, healing: false };
     }
-    const phase = minute / (guard ? 6 : 14) + def.x;
-    const radius = guard ? 3.2 : 1.7;
+    // A person works at one spot for a while, then moves on; the odd lengths keep the town out of step.
+    const seed = hashId(def.id), turn = Math.floor((minute + seed % 97) / (guard ? 11 : 16 + seed % 9));
+    const angle = turn * 2.39996 + seed % 7, radius = guard ? 4 + (turn * 37 + seed) % 8 : 0.7 + ((turn * 13 + seed) % 10) / 8;
+    const stage = def.job === "fool" ? STAGES[Math.floor(turn / 5) % STAGES.length] : undefined;
+    const tasks = WORLD_SHOP_BY_ID.has(def.id) && def.job === "merchant" ? def.id.includes("tailor") ? tailorWork : counterWork : profession.activities;
     if (record.hour < hour && Math.hypot(pos.x - home.x, pos.z - home.z) < 7) {
       record.hour = hour;
       record.practice++;
@@ -110,7 +119,7 @@ export class Settlement {
       }
       this.dirty = true;
     }
-    return { activity: profession.activity, goal: { x: home.x + Math.sin(phase) * radius, z: home.z + Math.cos(phase) * radius }, sleeping: false, healing: false, onDuty: true };
+    return { activity: tasks[(turn + seed) % tasks.length]!, goal: stage ?? { x: home.x + Math.sin(angle) * radius, z: home.z + Math.cos(angle) * radius }, sleeping: false, healing: false, onDuty: true };
   }
 
   load(save: SettlementSave) {

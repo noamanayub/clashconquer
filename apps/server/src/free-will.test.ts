@@ -74,7 +74,7 @@ test("a timid villager refuses a challenge; a brave one duels until yielding and
     f.civic.will.mind(rose.def.id, "farmer").personality = timid;
     await f.command(player, "challenge", rose.def.id, 10_000);
     assert.match(f.notices().at(-1)!, /Rose Meadow refuses/);
-    assert.match(f.civic.snapshot(player, 10_100).npcs.find((n) => n.id === rose.def.id)!.activity, /^Refuses/);
+    assert.match(f.civic.snapshot(player, 10_100).npcs.find((n) => n.id === rose.def.id)!.saying ?? "", /^Refuses/);
     assert.equal(rose.enemy, null);
 
     f.civic.will.mind(ada.def.id, "farmer").personality = brave;

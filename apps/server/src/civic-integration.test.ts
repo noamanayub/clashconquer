@@ -7,6 +7,7 @@ import { readConfig } from "./config.js";
 import { CivicController, civicState } from "./multiplayer/civic.js";
 import type { Lease } from "./multiplayer/service.js";
 import { initializePhysics, WorldPhysics } from "./multiplayer/physics.js";
+import { emptyBag } from "./test-bag.js";
 
 test("NPC jobs atomically consume the right supplies, grant rewards once, reduce wanted stars, and persist arrest/concealment", { timeout: 30000 }, async () => {
   const { app, prisma, multiplayer } = buildApp(readConfig({ ...process.env, NODE_ENV: "test", GAME_PORT: "3121" }));
@@ -17,6 +18,7 @@ test("NPC jobs atomically consume the right supplies, grant rewards once, reduce
     const unique = randomUUID();
     const user = await prisma.user.create({ data: { email: `civic-${unique}@example.test`, username: `civic_${unique.slice(0, 8)}`, passwordHash: "test-account-no-login" } });
     id = user.id;
+    await emptyBag(prisma, id);
     const lease = { userId: id, generation: randomUUID(), mode: "public", locationState: "WORLD", connected: true, revoked: false, vitals: { ...INITIAL_VITALS }, civic: freshCivicSave(), inputs: [], mutationQueue: Promise.resolve() } as unknown as Lease;
     const position = await multiplayer.loadPosition(lease, 0);
     physics = new WorldPhysics(); physics.add(id, position); physics.teleport(id, { x: 0, y: 1.1, z: 12 });
@@ -148,6 +150,10 @@ test("dropping a bag repacks items that still fit and spills the rest instead of
     const unique = randomUUID();
     id = (await prisma.user.create({ data: { email: `bag-${unique}@example.test`, username: `bag_${unique.slice(0, 8)}`, passwordHash: "test-account-no-login" } })).id;
     let snap = await multiplayer.inventory.getOrCreateSnapshot(id);
+    assert.equal(snap.publicEquipment.weapon, "wooden_sword", "a new player starts with a wooden sword in hand");
+    const sword = snap.items[0]!;
+    snap = (await multiplayer.inventory.dropItem({ userId: id, requestId: randomUUID(), stackId: sword.id, quantity: 1, expectedRevision: snap.revision })).snapshot;
+    assert.equal(snap.publicEquipment.weapon, null);
     snap = await multiplayer.inventory.grantItem(id, "PUBLIC", "public", "royal_pack", 1);
     const bag = snap.items.find((i) => i.definitionId === "royal_pack")!;
     snap = (await multiplayer.inventory.setEquipment({ userId: id, requestId: randomUUID(), equipmentSlot: "bag", itemInstanceId: bag.id, expectedRevision: snap.revision })).snapshot;

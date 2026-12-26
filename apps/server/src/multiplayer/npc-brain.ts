@@ -205,8 +205,8 @@ export class NpcNeuralSom {
       if (options.guard && intent === "patrol") logit += 0.45;
       if (options.guard && options.hasThreat && intent === "assist") logit += 0.65;
       if (!options.guard && !options.combatant && options.hasThreat) {
-        if (intent === "flee") logit += 2.2;
-        if (intent === "patrol") logit = -99;
+        if (intent === "flee") logit += 3.5;
+        else logit = -99;
       }
 
       // Hysteresis: small inertia bonus prevents rapid flip-flopping

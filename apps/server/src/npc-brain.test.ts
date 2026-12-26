@@ -99,3 +99,24 @@ test("FreeWill.think uses NPC/player perception to plan movement goals and task 
   assert.ok(mind.goal && Math.hypot(mind.goal.x, mind.goal.z) > 5);
   assert.equal(will.label(mind), "Evading Outlaw");
 });
+
+test("full-HP peaceful villager flees wanted player instead of socializing", () => {
+  const will = new FreeWill();
+  const now = 600_000;
+  const mind = will.think(
+    "merchant-test",
+    "merchant",
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { guard: false, hpFraction: 1, ward: false },
+    now,
+    {
+      ...emptyPerception(),
+      nearestPlayer: { id: "p-wanted", name: "Bandit", x: 3, z: 2, dist: 3.6, hostile: true, injured: false, isPlayer: true },
+      nearestThreat: { id: "p-wanted", name: "Bandit", x: 3, z: 2, dist: 3.6, hostile: true, injured: false, isPlayer: true },
+      nearbyPlayerCount: 1,
+    },
+  );
+  assert.equal(mind.intent, "flee");
+  assert.ok(mind.goal && mind.goal.x < 0 && mind.goal.z < 0, "flee goal points away from wanted player");
+});

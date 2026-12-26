@@ -23,6 +23,7 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const temper: Partial<Record<NpcJob, Partial<Personality>>> = {
   warrior: { bravery: 0.3, lawfulness: 0.35 }, magician: { bravery: 0.2, lawfulness: 0.35 },
   jail_guard: { bravery: 0.25, lawfulness: 0.3 }, criminal: { aggression: 0.3, lawfulness: -0.45 },
+  hunter: { bravery: 0.1 }, fool: { bravery: 0.2, aggression: -0.3 },
   farmer: { aggression: -0.15 }, healer: { aggression: -0.25, bravery: -0.1 }, teacher: { aggression: -0.15 },
   smith: { bravery: 0.1 }, miner: { bravery: 0.1 }, stonebreaker: { bravery: 0.1 }, merchant: { bravery: -0.1, ambition: 0.15 },
 };

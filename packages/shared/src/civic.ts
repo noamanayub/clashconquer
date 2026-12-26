@@ -2,7 +2,9 @@ import { z } from "zod";
 import { ITEM_IDS, type ItemId } from "./inventory.ts";
 import type { ArenaActivity, ChampionsArenaState, SettlementState } from "./living-world.ts";
 import { OUTLAW_CROSSING, WORLD_HALF } from "./hub.ts";
-import { OUTLAWS, WORK_SOURCES, WORLD_SHOPS, shopAttendantPosition, stallAttendants, type ConstructionView, type CropView, type MarketView } from "./settlement-trade.ts";
+import { OUTLAWS, WORK_SOURCES, WORLD_SHOPS, shopAttendantPosition, stallAttendants, type ConstructionView, type CropView, type GameAnimalView, type GameSpecies, type MarketView } from "./settlement-trade.ts";
+import { MONSTER_VALLEY_ROSTER, type MonsterRace } from "./monster-valley.ts";
+import { BIOME_NPC_ROSTER, type BiomeClimate } from "./biome-settlements.ts";
 
 export const CIVIC_HOLD_MS = 1800;
 export const ATTACK_CANCEL_WINDOW_MS = 10_000;
@@ -12,11 +14,12 @@ export const npcFightsBack = (job: NpcJob) => job === "warrior" || job === "magi
 export const NPC_RESPAWN_MS = 60_000;
 export const WANTED_CONCEAL_MS = 24 * 60 * 60 * 1000;
 export const JOB_COOLDOWN_MS = 5 * 60_000;
-export type CivicZone = "village" | "jail";
-export type NpcJob = "farmer" | "smith" | "teacher" | "warrior" | "magician" | "merchant" | "miner" | "healer" | "criminal" | "jail_guard" | "woodcutter" | "stonebreaker" | "builder";
+export type CivicZone = "village" | "jail" | "monster_valley";
+export type NpcJob = "farmer" | "smith" | "teacher" | "warrior" | "magician" | "merchant" | "miner" | "healer" | "criminal" | "jail_guard" | "woodcutter" | "stonebreaker" | "builder" | "hunter" | "fool";
 export interface NpcDefinition {
   id: string; name: string; job: NpcJob; title: string; zone: CivicZone;
   x: number; z: number; color: string; hp: number;
+  race?: MonsterRace; hostile?: boolean; scale?: number; climate?: BiomeClimate;
   request: { item: ItemId; quantity: number; reason: string; reward: ItemId; rewardQuantity: number };
 }
 const jobs: Record<NpcJob, Omit<NpcDefinition, "id" | "name" | "x" | "z" | "zone" | "job">> = {
@@ -30,11 +33,15 @@ const jobs: Record<NpcJob, Omit<NpcDefinition, "id" | "name" | "x" | "z" | "zone
   woodcutter: { title: "Woodcutter · harvests timber", color: "#7c7354", hp: 100, request: { item: "stone", quantity: 4, reason: "Repair the timber yard path", reward: "wood", rewardQuantity: 5 } },
   stonebreaker: { title: "Stonebreaker · works the quarry", color: "#8e8178", hp: 120, request: { item: "wood", quantity: 5, reason: "Build frames for hauling stone", reward: "stone", rewardQuantity: 5 } },
   builder: { title: "Builder · raises new buildings", color: "#a47955", hp: 110, request: { item: "wood", quantity: 5, reason: "Supply the builders’ workshop", reward: "healing_potion", rewardQuantity: 1 } },
+  hunter: { title: "Hunter · brings game meat and hides to market", color: "#6b6a3f", hp: 100, request: { item: "wood", quantity: 6, reason: "Carve new arrow shafts", reward: "leather", rewardQuantity: 3 } },
+  fool: { title: "Village fool · juggles, sings and dresses up for a laugh", color: "#b0567a", hp: 80, request: { item: "wood", quantity: 3, reason: "Mend the little stage", reward: "healing_potion", rewardQuantity: 1 } },
   healer: { title: "Healer · prepares crystal remedies", color: "#74958c", hp: 80, request: { item: "rare_gem", quantity: 1, reason: "Grind a crystal for restorative medicine", reward: "healing_potion", rewardQuantity: 3 } },
   criminal: { title: "Prisoner · trades contraband for keys & gear", color: "#96714b", hp: 100, request: { item: "stone", quantity: 2, reason: "Trade contraband for prison supplies", reward: "key_cell", rewardQuantity: 1 } },
   jail_guard: { title: "Prison Watch · attacks escaped prisoners", color: "#9c2b2b", hp: 160, request: { item: "iron", quantity: 10, reason: "Prison guard duty", reward: "healing_potion", rewardQuantity: 1 } },
 };
 const npc = (id: string, name: string, job: NpcJob, x: number, z: number, zone: CivicZone = "village"): NpcDefinition => ({ id, name, job, x, z, zone, ...jobs[job] });
+/** the one person who wears the other sex's clothes: his act, and he loves it */
+export const VILLAGE_FOOL_ID = "fool-tam";
 /** Treasure & reliquary guardians: undead skeleton monsters that attack intruders, never trade or befriend. */
 export const isCastleGuardian = (id: string) => id.startsWith("castle-watch-") || id.includes("reliquary");
 const guardian = (id: string, name: string, x: number, z: number): NpcDefinition => ({ ...npc(id, name, "warrior", x, z), title: "Skeleton warrior · guards the castle vault", color: "#d8d0b8", hp: 200 });
@@ -45,6 +52,8 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("watch-rowan", "Captain Rowan", "warrior", -3, 12),
   npc("watch-lyra", "Warden Lyra", "magician", 4, 8),
   npc("market-mira", "Mira Goldleaf", "merchant", -110, 42),
+  npc("tailor-wenna", "Wenna Threadgood", "merchant", -14, 15),
+  npc("tailor-idris", "Idris Weaver", "merchant", -126, 28),
   npc("craft-doran", "Doran Emberforge", "smith", -182, 71),
   npc("academy-iris", "Professor Iris", "teacher", 114, -100),
   npc("academy-sol", "Sentinel Sol", "magician", 110, -94),
@@ -65,7 +74,7 @@ export const NPC_ROSTER: NpcDefinition[] = [
   ...WORLD_SHOPS.filter((shop) => shop.outlaw).map((shop) => npc(shop.id, ({
     "outlaw-produce": "Iris Crowfoot", "outlaw-stone": "Merrin Flint", "outlaw-forge": "Bram Redsteel",
     "outlaw-healer": "Vessa Nightglass", "outlaw-trader": "Sable Locke", "outlaw-bakery": "Elsin Crow",
-    "outlaw-stew": "Mara Cinder", "outlaw-armourer": "Petra Rivet", "outlaw-inn": "Nell Lamplight",
+    "outlaw-stew": "Mara Cinder", "outlaw-armourer": "Petra Rivet", "outlaw-tailor": "Odette Moth", "outlaw-inn": "Nell Lamplight",
   })[shop.id] ?? "Blackglass Trader", shop.id === "outlaw-forge" ? "smith" : "merchant", shop.x, shop.z)),
   ...WORLD_SHOPS.filter((shop) => shop.stall).map((shop) => {
     const { x, z } = shopAttendantPosition(shop);
@@ -122,6 +131,12 @@ export const NPC_ROSTER: NpcDefinition[] = [
   npc("chamber-brawler-1", "Krag the Crusher", "criminal", -8, -240, "jail"),
   npc("chamber-brawler-2", "Vex Ironjaw", "criminal", 0, -236, "jail"),
   npc("chamber-brawler-3", "Sable the Viper", "criminal", 8, -240, "jail"),
+  ...MONSTER_VALLEY_ROSTER,
+  ...BIOME_NPC_ROSTER,
+  npc("hunter-selene", "Selene Hart", "hunter", -180, 86),
+  npc("hunter-joss", "Joss Thorne", "hunter", -186, 96),
+  npc("hunter-ewan", "Ewan Burrow", "hunter", -66, 46),
+  npc(VILLAGE_FOOL_ID, "Tam Motley", "fool", 8, -4),
 ];
 
 export const NPC_TRADE_COOLDOWN_MS = 24 * 60 * 60_000;
@@ -214,6 +229,7 @@ export const civicSaveSchema = z.object({
   kills: z.number().int().min(0).default(0),
   concealedUntil: z.number().nonnegative().default(0),
   jailed: z.boolean().default(false),
+  inMonsterValley: z.boolean().default(false),
   prisonFeared: z.boolean().default(false),
   blackglassRespect: z.number().int().nonnegative().default(0),
   friends: z.array(z.string().max(100)).max(100).default([]),
@@ -226,6 +242,12 @@ export const civicSaveSchema = z.object({
 export type CivicSave = z.infer<typeof civicSaveSchema>;
 export const freshCivicSave = (): CivicSave => civicSaveSchema.parse({});
 export interface NpcState extends NpcDefinition { health: number; respawnAt: number | null; facing: number; activity: string; friend: boolean; attackAgreed: boolean; tier?: number; level?: number; fightingPlayer?: boolean; attack?: import("./npc-combat.ts").NpcAttackState | null; arenaActivity?: ArenaActivity; elevation?: number; pose?: "sitting" | "sleeping"; actionAt?: number; honor?: string; defense?: number; strength?: number; guarding?: boolean; punchHand?: number; /** a peaceful villager who has fought and now defends themself */ combatant?: boolean; /** killed someone; guards hunt them outside the Blackglass Ward */ criminal?: boolean }
+export interface NpcState {
+  /** words for the speech bubble */
+  saying?: string;
+  /** goods on the way to a shop */
+  carrying?: ItemId | GameSpecies;
+}
 export interface NpcState { blackglassCheering?: boolean; wardAlly?: boolean; sleepingBedId?: string }
 export interface CivicSnapshot {
   performances?: import("./gear.ts").PerformanceCue[];
@@ -243,6 +265,8 @@ export interface CivicSnapshot {
   crops?: CropView[];
   shops?: MarketView;
   construction?: ConstructionView;
+  /** game animals within sight */
+  game?: GameAnimalView[];
   arena?: ChampionsArenaState;
   settlement?: SettlementState;
   legendaryChests?: { id: string; opened: boolean }[];
@@ -270,7 +294,7 @@ export interface CivicSnapshot {
 }
 export const civicCommandSchema = z.object({
   locationRevision: z.string().max(100),
-  action: z.enum(["attack", "cancel_attack", "friend", "trade", "strike", "throw_potion", "perform", "loot_legendary", "exchange", "escape", "unlock_door", "loot_jail", "sleep", "spar_join", "spar_leave", "shop_buy", "shop_sell", "shop_gift", "harvest_crop", "seed_crop", "water_crop", "challenge", "pit_accept", "pit_decline"]),
+  action: z.enum(["attack", "cancel_attack", "friend", "trade", "strike", "throw_potion", "perform", "loot_legendary", "exchange", "escape", "dungeon_gate", "unlock_door", "loot_jail", "sleep", "spar_join", "spar_leave", "shop_buy", "shop_sell", "shop_gift", "harvest_crop", "seed_crop", "water_crop", "challenge", "pit_accept", "pit_decline"]),
   phase: z.enum(["begin", "pulse", "cancel", "complete"]),
   targetId: z.string().min(1).max(100),
   requestId: z.string().uuid(),
@@ -471,7 +495,7 @@ function civicSightGrid(boxes: readonly SightBox[]) {
   const grid = new Map<string, SightBox[]>();
   for (const box of boxes) {
     const { position: p, size: s } = box;
-    if (p[1] + s[1] / 2 < 0.95 || p[1] - s[1] / 2 > 1.8) continue;
+    if (p[1] + s[1] / 2 < WALK_LOW || p[1] - s[1] / 2 > 1.8) continue;
     const left = Math.floor((p[0] - s[0] / 2 - 0.2) / SIGHT_CELL);
     const right = Math.floor((p[0] + s[0] / 2 + 0.2) / SIGHT_CELL);
     const front = Math.floor((p[2] - s[2] / 2 - 0.2) / SIGHT_CELL);
@@ -488,11 +512,13 @@ function civicSightGrid(boxes: readonly SightBox[]) {
   return grid;
 }
 
-export function civicLineOfSight(a: { x: number; z: number }, b: { x: number; z: number }, boxes: readonly SightBox[]) {
+/** Walkers go round shop counters and workbenches (0.94 m), which people see and fight over. */
+export const WALK_LOW = 0.9;
+export function civicLineOfSight(a: { x: number; z: number }, b: { x: number; z: number }, boxes: readonly SightBox[], low = 0.95) {
   const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x);
   const minZ = Math.min(a.z, b.z), maxZ = Math.max(a.z, b.z);
   const blocks = ({ position: p, size: s }: SightBox) => {
-    if (p[1] + s[1] / 2 < 0.95 || p[1] - s[1] / 2 > 1.8) return false;
+    if (p[1] + s[1] / 2 < low || p[1] - s[1] / 2 > 1.8) return false;
     const halfX = s[0] / 2 + 0.2, halfZ = s[2] / 2 + 0.2;
     if (p[0] + halfX < minX || p[0] - halfX > maxX || p[2] + halfZ < minZ || p[2] - halfZ > maxZ) return false;
     let lo = 0, hi = 1;

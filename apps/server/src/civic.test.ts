@@ -824,3 +824,42 @@ test("a door uses up its key and escaping confiscates every prison key", async (
     assert.deepEqual(l.inventory.items.map((i) => i.definitionId), ["treasure_key"]);
   } finally { f.close(); }
 });
+
+test("wizards persist wanted aggro, track moving players during windup, and hit with arcane bolt", () => {
+  const f = combatFixture("magician", 24);
+  try {
+    civicState(f.l).stars = 1;
+    f.npc.enemy = null;
+    f.civic.tick(12_000);
+    assert.equal(f.npc.enemy, f.l.userId, "wizard persists wanted player as enemy");
+    const attack = f.npc.attackState!;
+    assert.equal(attack.abilityId, "arcane_bolt");
+    // Player sidesteps slightly during windup before release; bolt should track during windup
+    f.physics.teleport(f.l.userId, { x: 1.5, y: 1.1, z: 12 });
+    f.civic.tick(12_400);
+    assert.equal(attack.to.x, 1.5, "bolt tracks player while still winding up");
+    assert.equal(f.l.vitals.hp, 100, "no damage before release");
+    f.civic.tick(12_650);
+    assert.equal(f.l.vitals.hp, 100, "no damage at release");
+    f.civic.tick(Math.ceil(attack.impactAt));
+    assert.equal(attack.outcome, "hit");
+    assert.equal(f.l.vitals.hp, 78);
+  } finally { f.close(); }
+});
+
+test("peaceful villagers flee immediately on sight of a wanted player without turning hostile", () => {
+  const f = fixture();
+  try {
+    const l = f.player();
+    civicState(l).stars = 2;
+    const farmer = f.civic.residents.get("farmer-ada")!;
+    farmer.x = 0; farmer.z = 16;
+    const startDist = Math.hypot(farmer.x - 0, farmer.z - 12);
+    for (let t = 10_000; t <= 12_000; t += 100) f.civic.tick(t);
+    const endDist = Math.hypot(farmer.x - 0, farmer.z - 12);
+    assert.ok(endDist > startDist + 3, `expected farmer to run away (start ${startDist.toFixed(2)}, end ${endDist.toFixed(2)})`);
+    const snap = f.civic.snapshot(l, 12_000).npcs.find((n) => n.id === farmer.def.id)!;
+    assert.equal(snap.activity, "Fleeing");
+    assert.equal(snap.fightingPlayer, false);
+  } finally { f.close(); }
+});

@@ -22,6 +22,8 @@ export interface Mind {
   intentUntil: number;
   nextThinkAt: number;
   trainedAt: number;
+  /** no new visit before this, so company never replaces the day's work */
+  socialAfter: number;
   say: { text: string; until: number } | null;
   duel: { userId: string; until: number } | null;
   brain: NpcNeuralSom;
@@ -74,7 +76,7 @@ export class FreeWill {
     if (!mind) {
       mind = {
         personality: npcPersonality(id, job), combatant: false, criminal: false, role: null, arenaXp: 0,
-        intent: "work", goal: null, intentUntil: 0, nextThinkAt: hashId(id) % THINK_MS, trainedAt: -TRAIN_REST_MS,
+        intent: "work", goal: null, intentUntil: 0, nextThinkAt: hashId(id) % THINK_MS, trainedAt: -TRAIN_REST_MS, socialAfter: 0,
         say: null, duel: null, brain: new NpcNeuralSom(), somState: "calm_duty",
       };
       this.minds.set(id, mind);
@@ -84,7 +86,7 @@ export class FreeWill {
   peek(id: string) { return this.minds.get(id); }
   level(id: string) { return arenaLevel({ xp: this.minds.get(id)?.arenaXp ?? 0, training: 0 }); }
   criminal(id: string) { return !!this.minds.get(id)?.criminal; }
-  say(id: string, text: string, now: number) { this.mind(id).say = { text, until: now + 5000 }; }
+  say(id: string, text: string, now: number, ms = 5000) { this.mind(id).say = { text, until: now + ms }; }
   /** the speech bubble, when one is showing */
   saying(id: string, now: number) { const say = this.minds.get(id)?.say; return say && say.until > now ? say.text : undefined; }
 
@@ -143,19 +145,31 @@ export class FreeWill {
 
     if (!mind.criminal && !(s.guard && s.ward && (inOutlawWard(pos) || nearWard(pos)))) {
       const inputs = buildBrainInputs(s.hpFraction, mind.personality, job, perception, baseIntent === "work");
-      const socialTarget = perception.nearestNpc ?? perception.nearestPlayer;
+      const safeNpc = perception.nearestNpc && !perception.nearestNpc.hostile ? perception.nearestNpc : null;
+      const safePlayer = perception.nearestPlayer && !perception.nearestPlayer.hostile ? perception.nearestPlayer : null;
+      const socialTarget = safeNpc ?? safePlayer;
       const decision = mind.brain.decide(inputs, mind.intent, {
         guard: s.guard,
         combatant: mind.combatant,
-        canTrain: now - mind.trainedAt >= TRAIN_REST_MS && s.hpFraction >= 0.75,
+        // tradespeople only go when their own roll says so
+        canTrain: now - mind.trainedAt >= TRAIN_REST_MS && s.hpFraction >= 0.75 && (s.guard || mind.role === "fighter"),
         hasTargetEntity: !!socialTarget,
         hasThreat: !!perception.nearestThreat,
-        hasAllyInNeed: !!perception.nearestAllyInNeed,
+        // nobody runs to help while badly hurt: two wounded friends would nurse each other for ever
+        hasAllyInNeed: !!perception.nearestAllyInNeed && s.hpFraction >= 0.65,
       });
       mind.somState = decision.somState;
       mind.brain.learn(inputs, 0.035);
       // Keep explicit train/wander rolls if neural policy chose work, otherwise use neural/SOM decision
       intent = decision.intent === "work" && (baseIntent === "train" || baseIntent === "wander") ? baseIntent : decision.intent;
+      // Peaceful non-combatants always flee immediately upon spotting a threat instead of socializing or working
+      if (!s.guard && !mind.combatant && perception.nearestThreat) {
+        intent = "flee";
+      }
+      if (intent === "socialize") {
+        if (now < mind.socialAfter || (!s.guard && !mind.combatant && perception.nearestThreat)) intent = "work";
+        else mind.socialAfter = now + 60_000 + roll * 60_000;
+      }
     }
 
     const kept = intent === mind.intent && mind.goal;
@@ -178,7 +192,7 @@ export class FreeWill {
         mind.targetName = perception.nearestThreat.name;
         const dx = pos.x - perception.nearestThreat.x, dz = pos.z - perception.nearestThreat.z;
         const len = Math.hypot(dx, dz) || 1;
-        mind.goal = { x: pos.x + (dx / len) * 12, z: pos.z + (dz / len) * 12 };
+        mind.goal = { x: pos.x + (dx / len) * 16, z: pos.z + (dz / len) * 16 };
       } else {
         mind.goal = mind.criminal
           ? { x: OUTLAW_WARD.x + Math.sin(spread) * 8, z: OUTLAW_WARD.z + Math.cos(spread) * 8 }
@@ -187,7 +201,9 @@ export class FreeWill {
     } else if (intent === "outlaw") {
       mind.goal = { x: OUTLAW_WARD.x + Math.sin(spread + now / 60_000) * OUTLAW_WARD.radius * 0.5, z: OUTLAW_WARD.z + Math.cos(spread + now / 60_000) * OUTLAW_WARD.radius * 0.5 };
     } else if (intent === "socialize") {
-      const target = perception.nearestNpc ?? perception.nearestPlayer;
+      const safeNpc = perception.nearestNpc && !perception.nearestNpc.hostile ? perception.nearestNpc : null;
+      const safePlayer = perception.nearestPlayer && !perception.nearestPlayer.hostile ? perception.nearestPlayer : null;
+      const target = safeNpc ?? safePlayer;
       if (target) {
         mind.targetName = target.name;
         mind.goal = standoff(target, 1.9);
@@ -203,13 +219,10 @@ export class FreeWill {
         mind.goal = null;
       }
     } else if (intent === "patrol") {
-      const poi = perception.nearestPlayer ?? perception.nearestNpc;
-      if (poi) {
-        mind.targetName = poi.name;
-        mind.goal = standoff(poi, 3.2);
-      } else {
-        mind.goal = kept ? kept : { x: home.x + Math.sin(spread + now / 12_000) * 10, z: home.z + Math.cos(spread + now / 12_000) * 10 };
-      }
+      // with nothing amiss the ordinary beat is the patrol
+      const threat = perception.nearestThreat;
+      mind.targetName = threat?.name;
+      mind.goal = threat ? standoff(threat, 3.2) : null;
     } else if (intent === "wander") {
       mind.goal = kept ? kept : { x: home.x + Math.sin(spread + roll * 6) * (10 + roll * 15), z: home.z + Math.cos(spread + roll * 6) * (10 + roll * 15) };
     } else {

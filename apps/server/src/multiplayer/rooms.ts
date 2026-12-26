@@ -4,6 +4,7 @@ import {
   CAMPFIRE_HAZARD_RADIUS,
   CONTENT_VERSION,
   DECOR,
+  DUNGEON_GATE_MONSTER_VALLEY,
   INITIAL_VITALS,
   JAIL_BOXES,
   MAX_HP,
@@ -17,6 +18,7 @@ import {
   civicCommandSchema,
   civicLineOfSight,
   isShield,
+  type CivicZone,
 } from "@clash/shared";
 import { initialMotion, NEUTRAL_INPUT, WORLD_HZ } from "@clash/shared/motion";
 import {
@@ -393,7 +395,7 @@ export class PublicWorldRoom extends SessionRoom {
   private snapshotPhase = 0;
   private nextMotionPhase = 0;
   private readonly motionSubscribers = new Map<string, {
-    phase: number; revision?: string; zone?: "village" | "jail"; residentIds?: string[]; inventoryRevision?: number;
+    phase: number; revision?: string; zone?: CivicZone; residentIds?: string[]; inventoryRevision?: number;
   }>();
 
   private loadProgress() {
@@ -694,10 +696,12 @@ export class PublicWorldRoom extends SessionRoom {
             "PLAYER_DEFEATED",
             "Cannot gather resources while defeated.",
           );
-        const jailed = civicState(lease).jailed;
+        const zone = this.civic!.zone(lease);
+        const jailed = zone === "jail";
         const actor = this.civic!.physics(lease.userId).actors.get(lease.userId);
         if (
           !actor ||
+          zone === "monster_valley" ||
           jailed !== nodeState.def.id.startsWith("jail-node-") ||
           !canGatherNode(
             nodeState.def,
@@ -1224,9 +1228,12 @@ export class PublicWorldRoom extends SessionRoom {
     const nextHp = Math.round(lease.vitals.hp - amount);
     if (nextHp <= 0) {
       lease.vitals = { ...INITIAL_VITALS };
+      const respawn = this.civic!.zone(lease) === "monster_valley"
+        ? DUNGEON_GATE_MONSTER_VALLEY.spawn
+        : { x: SPAWN[0], y: SPAWN[1], z: SPAWN[2] };
       physics.teleport(
         userId,
-        { x: SPAWN[0], y: SPAWN[1], z: SPAWN[2] },
+        respawn,
         INITIAL_VITALS.stamina,
       );
     } else {
@@ -1293,6 +1300,7 @@ export class PublicWorldRoom extends SessionRoom {
     }
     let anyMoved = false;
     let jailMoved = false;
+    let monsterValleyMoved = false;
     for (const lease of this.members.values()) {
       const physics = this.civic!.physics(lease.userId);
       const command =
@@ -1301,16 +1309,18 @@ export class PublicWorldRoom extends SessionRoom {
       if (input.forward || input.right || input.jump || input.dodge) this.civic!.stopResting(lease.userId);
       if (physics.move(lease.userId, input, isShield(this.civic!.visibleEquipment(lease).offhand))) {
         if (physics === this.physics) anyMoved = true;
-        else jailMoved = true;
+        else if (physics === this.civic!.jail) jailMoved = true;
+        else monsterValleyMoved = true;
       }
       if (command) lease.lastInputSeq = command.inputSeq;
       const actor = physics.actors.get(lease.userId);
       if (actor) {
         lease.vitals.stamina = actor.motion.stamina;
+        const inVillage = this.civic!.zone(lease) === "village";
         // Standing directly in the campfire flames (9, 5) deals 10 heat damage per second down to 10 HP.
         if (
           this.serverTick % WORLD_HZ === 0 &&
-          !civicState(lease).jailed &&
+          inVillage &&
           (lease.returnImmuneUntil === null || lease.returnImmuneUntil <= now) &&
           lease.vitals.hp > 10 &&
           actor.motion.y < 1.8 &&
@@ -1323,7 +1333,7 @@ export class PublicWorldRoom extends SessionRoom {
         }
         if (
           this.serverTick % WORLD_HZ === 0 &&
-          !civicState(lease).jailed &&
+          inVillage &&
           lease.locationState === "WORLD"
         ) {
           void this.service.expansion
@@ -1351,6 +1361,7 @@ export class PublicWorldRoom extends SessionRoom {
       this.physics.step();
     }
     if (jailMoved) this.civic!.jail.step();
+    if (monsterValleyMoved) this.civic!.monsterValley.step();
     this.civic!.tick(now);
     this.timings.push(performance.now() - start);
     if (this.timings.length > 900) this.timings.shift();
@@ -1365,7 +1376,7 @@ export class PublicWorldRoom extends SessionRoom {
     if (this.nodesDirty) {
       this.nodesDirty = false;
     }
-    const worldPeers: { zone: "village" | "jail"; player: PublicPlayer }[] = [];
+    const worldPeers: { zone: CivicZone; player: PublicPlayer }[] = [];
     for (const peer of this.members.values()) {
       if (peer.locationState !== "WORLD") continue;
       const m = civic.physics(peer.userId).actors.get(peer.userId)?.motion;
@@ -1453,9 +1464,10 @@ export class PublicWorldRoom extends SessionRoom {
           this.nodes.values(),
           owner.userId,
           now,
-        ).filter(
-          (node) => civicState(owner).jailed === node.id.startsWith("jail-node-"),
-        ),
+        ).filter((node) => {
+          if (zone === "monster_valley") return false;
+          return (zone === "jail") === node.id.startsWith("jail-node-");
+        }),
         lastProcessedInputSeq: owner.lastInputSeq,
         players,
         population: this.members.size,

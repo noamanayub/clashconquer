@@ -1,4 +1,4 @@
-import { HUB_ROADS, MOVE, civicLineOfSight } from "@clash/shared";
+import { HUB_ROADS, MOVE, WALK_LOW, civicLineOfSight } from "@clash/shared";
 
 type Point = { x: number; z: number };
 type Obstacles = Parameters<typeof civicLineOfSight>[2];
@@ -18,6 +18,10 @@ function clearLine(a: number, b: number) {
   return true;
 }
 
+/** A free straight walk; whoever ended up inside a counter may still step out of it. */
+export const canWalk = (from: Point, to: Point, obstacles: Obstacles) => civicLineOfSight(from, to, obstacles, WALK_LOW) ||
+  (!civicLineOfSight(from, from, obstacles, WALK_LOW) && civicLineOfSight(from, to, obstacles));
+
 /** The next point to walk to on the way round whatever stands between `from` and `goal`, or null if boxed in. */
 export function wayAround(from: Point, goal: Point, obstacles: Obstacles): Point | null {
   const left = from.x - HALF * CELL, top = from.z - HALF * CELL;
@@ -27,8 +31,8 @@ export function wayAround(from: Point, goal: Point, obstacles: Obstacles): Point
   const reach = HALF * CELL + RADIUS;
   for (const { position: p, size: s } of obstacles) {
     if (Math.abs(p[0]! - from.x) > s[0]! / 2 + reach || Math.abs(p[2]! - from.z) > s[2]! / 2 + reach) continue;
-    // the same height band the line of sight uses, so both agree on what is a wall
-    if (p[1] + s[1] / 2 < 0.95 || p[1] - s[1] / 2 > 1.8) continue;
+    // the same height band canWalk uses, so both agree on what is a wall
+    if (p[1] + s[1] / 2 < WALK_LOW || p[1] - s[1] / 2 > 1.8) continue;
     const x0 = Math.ceil((p[0] - s[0] / 2 - RADIUS - left) / CELL), x1 = Math.floor((p[0] + s[0] / 2 + RADIUS - left) / CELL);
     const z0 = Math.ceil((p[2] - s[2] / 2 - RADIUS - top) / CELL), z1 = Math.floor((p[2] + s[2] / 2 + RADIUS - top) / CELL);
     for (let z = column(z0); z <= column(z1); z++) blocked.fill(1, z * SIDE + column(x0), z * SIDE + column(x1) + 1);
@@ -76,7 +80,7 @@ export function wayAround(from: Point, goal: Point, obstacles: Obstacles): Point
   if (end < 0 || end === start) return null;
   for (let cell = end; cell !== start; cell = parent[cell]!) {
     const point = at(cell);
-    if (clearLine(start, cell) && civicLineOfSight(from, point, obstacles)) return point;
+    if (clearLine(start, cell) && canWalk(from, point, obstacles)) return point;
     if (parent[cell] === start) return point;
   }
   return null;
@@ -87,11 +91,22 @@ const RIVER = -29, BANK = 7;
 export function overBridge(from: Point, goal: Point): Point {
   const side = Math.sign(from.z - RIVER) || 1;
   if ((goal.z - RIVER) * side >= 0) return goal;
-  const detour = (x: number) => Math.abs(from.x - x) + Math.abs(goal.x - x);
+  // between two equal ways the nearer bridge wins
+  const detour = (x: number) => Math.abs(from.x - x) * 1.01 + Math.abs(goal.x - x);
   const x = HUB_ROADS.reduce((a, b) => (detour(b) < detour(a) ? b : a));
   const lane = Math.max(x - 1, Math.min(x + 1, from.x));
   const lined = Math.abs(from.x - x) <= 1.5;
   return { x: lane, z: RIVER + (lined ? -side : side) * BANK };
+}
+
+const TURN_RATE = 6, GATHER = 4, BRAKE = 6, CREEP = 0.4;
+/** One tick of an unhurried walk: turn first, gather speed, ease off for corners and before the goal. */
+export function stride(facing: number, speed: number, yaw: number, pace: number, left: number, dt: number) {
+  const off = Math.atan2(Math.sin(yaw - facing), Math.cos(yaw - facing));
+  const turn = Math.sign(off) * Math.min(Math.abs(off), TURN_RATE * dt);
+  const align = Math.max(0, Math.cos(off - turn)) ** 2;
+  const wanted = align * Math.min(pace, Math.max(CREEP, Math.sqrt(2 * GATHER * left)));
+  return { facing: Math.atan2(Math.sin(facing + turn), Math.cos(facing + turn)), speed: speed < wanted ? Math.min(wanted, speed + GATHER * dt) : Math.max(wanted, speed - BRAKE * dt) };
 }
 
 const PERSONAL_SPACE = 0.8;
