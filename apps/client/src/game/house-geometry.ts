@@ -133,7 +133,15 @@ function caps(k: Kit, from: V, to: V, radius = 0.115) {
 
 /** how far each gable roof reaches past the walls and how steep it is; `rot` turns the ridge to run along x */
 const GABLES: Record<string, { over: number; pitch: number; rot?: boolean }> = {
-  forge: { over: 0.5, pitch: 0.69, rot: true }, lodge: { over: 0.7, pitch: 0.58 }, barn: { over: 0.7, pitch: 0.63 }, tudor: { over: 0.5, pitch: 0.9 }, "blackglass-lodging": { over: 0.5, pitch: 0.545 },
+  forge: { over: 0.5, pitch: 0.69, rot: true },
+  lodge: { over: 0.7, pitch: 0.58 },
+  barn: { over: 0.7, pitch: 0.63 },
+  tudor: { over: 0.5, pitch: 0.9 },
+  "blackglass-lodging": { over: 0.5, pitch: 0.545 },
+  snow_lodge: { over: 0.6, pitch: 0.62 },
+  desert_adobe: { over: 0.45, pitch: 0.48 },
+  forest_cabin: { over: 0.6, pitch: 0.58 },
+  highland_croft: { over: 0.5, pitch: 0.55 },
 };
 interface Gable { y: number; z?: number; w: number; d: number; over: number; pitch: number; rot?: boolean; wall: (c: [V, V, V, V], drop: number[], out: boolean) => void }
 function gable(k: Kit, { y, z = 0, w, d, pitch, over, rot, wall }: Gable) {
@@ -377,9 +385,13 @@ export function houseShell(def: BuildingDef, near: boolean): HouseShell {
     if (!logs) return walls.quad(c, uv0, drop.map((v): Extra => [0, v, out ? 1 : 0, 0]));
     // upright boards over the logs, their joints covered with battens
     timber.quad(c, c.map((p) => [p[0] * 2.4, p[1]] as [number, number]), wood("#6a5038"));
-    if (near && out) for (let x = 0.2; x < Math.abs(c[1][0] - c[0][0]) - 0.1; x += 0.36) {
-      const bx = Math.sign(c[0][0] + c[1][0]) * x, high = top + (roof.over + 4.5 - x) * roof.pitch;
-      timber.box(bx, (top + high) / 2, c[0][2] + Math.sign(c[0][2]) * 0.012, 0.055, high - top, 0.03, beam);
+    if (near && out) {
+      const gRoof = roof ?? { over: 0.55, pitch: 0.58 };
+      const halfSpan = (f.x1 - f.x0) / 2;
+      for (let x = 0.2; x < Math.abs(c[1][0] - c[0][0]) - 0.1; x += 0.36) {
+        const bx = Math.sign(c[0][0] + c[1][0]) * x, high = top + (gRoof.over + halfSpan - x) * gRoof.pitch;
+        timber.box(bx, (top + high) / 2, c[0][2] + Math.sign(c[0][2]) * 0.012, 0.055, high - top, 0.03, beam);
+      }
     }
   };
   // a wall plate closes the gap between the wall tops and a roof that starts further out
@@ -448,11 +460,18 @@ export function houseShell(def: BuildingDef, near: boolean): HouseShell {
         }
         chimney(-2.6, top - 0.2, -1.6, 4.4);
       } else {
-        gable(k, { y: top, w: f.x1 - f.x0, d: f.z1 - f.z0, ...roof, wall: wallEnd });
+        const gRoof = roof ?? { over: 0.5, pitch: 0.55 };
+        const spanW = f.x1 - f.x0, spanD = f.z1 - f.z0, halfW = spanW / 2, halfD = spanD / 2;
+        gable(k, { y: top, w: spanW, d: spanD, ...gRoof, wall: wallEnd });
         // tie beams across the open room
-        if (near) for (const z of [-2.2, 0.6]) timber.box(0, top - 0.02, z, f.x1 - f.x0, 0.2, 0.17, beam);
+        if (near) for (const z of [-halfD * 0.48, halfD * 0.14]) timber.box(0, top - 0.02, z, spanW, 0.2, 0.17, beam);
         // roof beams run through the gable wall and show their ends
-        for (const e of [-1, 1]) for (const [x, y] of [[0, 2.62], [2.7, 1.12], [-2.7, 1.12]]) timber.box(x, top + y, e * (4.5 + th / 2), 0.16, 0.17, 0.5, beam);
+        const ridgeH = (halfW + gRoof.over) * gRoof.pitch;
+        for (const e of [-1, 1]) {
+          for (const [x, y] of [[0, ridgeH * 0.86], [halfW * 0.54, ridgeH * 0.37], [-halfW * 0.54, ridgeH * 0.37]]) {
+            timber.box(x, top + y, e * (halfD + th / 2), 0.16, 0.17, 0.5, beam);
+          }
+        }
       }
   }
   shell = { walls: walls.build(), roof: k.roof.build()!, stone: stone.build()!, timber: timber.build()!, glass: glass.length ? mergeGeometries(glass) : null, drift: drift.build() };

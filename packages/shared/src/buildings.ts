@@ -722,6 +722,7 @@ function biomeSettlementBuilding(house: BiomeHouseDef): BuildingDef {
           : "#665c52";
   return {
     id: house.id,
+    template: house.kind,
     style,
     x: house.x,
     z: house.z,
