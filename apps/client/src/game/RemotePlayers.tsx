@@ -3,9 +3,8 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { MathUtils, Vector3, type Group } from "three";
 import { BLACKGLASS_BED_BY_ID } from "@clash/shared";
 import type { PublicPlayer } from "@clash/shared/multiplayer";
-import type { MotionAnimation } from "@clash/shared/motion";
 import type { RealmConnection } from "../network/connection";
-import Avatar from "./Avatar";
+import Avatar, { type AnimationName } from "./Avatar";
 
 function RemotePlayer({
   player,
@@ -21,7 +20,7 @@ function RemotePlayer({
     sleeping = useRef(false),
     prevHp = useRef(player.hp),
     hitUntil = useRef(0);
-  const [animation, setAnimation] = useState<MotionAnimation>("Idle");
+  const [animation, setAnimation] = useState<AnimationName>("Idle");
   const { camera, size } = useThree();
   useFrame((_, delta) => {
     const frames = connection.frames;

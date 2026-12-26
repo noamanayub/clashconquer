@@ -1,5 +1,5 @@
 // Verlet cloth for the hero's optional drapery (cape, tassets, scarf): collides with body proxies and trails with motion.
-import { BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, type MeshStandardMaterial, Vector3 } from "three";
+import { Bone, BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, type MeshStandardMaterial, Skeleton, Vector3 } from "three";
 
 /** a sphere, or a capsule when it has a second end */
 export interface ClothCollider { p: Vector3; q?: Vector3; r: number }
@@ -87,7 +87,7 @@ export class Cloth {
     time: number,
     // follow: how much of the body's motion the cloth is carried along with each frame; the rest it
     // has to catch up with through its links, which is what makes it swing and trail
-    o: { gravity: number; wind: number; drag: number; damp: number; airflow?: Vector3; follow?: number },
+    o: { gravity: number; wind: number; drag: number; damp: number; airflow?: Vector3; follow?: number; floor?: number },
     surface: ClothSurface,
     frame?: Matrix4,
   ) {
@@ -201,6 +201,8 @@ export class Cloth {
     }
     // the body moves on every rendered frame, the simulation only every 1/60 s
     this.collide(colliders, surface);
+    // in a roll the cloth drags over the ground
+    if (o.floor !== undefined) for (let k = nx * 3 + 1; k < n * 3; k += 3) pos[k] = Math.max(pos[k]!, o.floor);
     const attr = this.geo.getAttribute("position"),
       v = this.particle;
     for (let p = 0; p < n; p++) {
@@ -276,4 +278,90 @@ export class Cloth {
     attr.needsUpdate = true;
     this.geo.computeVertexNormals();
   }
+}
+
+// ---- skirts, robes and coat tails ----
+/**
+ * A skirt is eight panels round the hips, each hinged at the waist and again at the knee. They are bones
+ * of the skeleton after the fifteen of the body, two per panel, and geometry is skinned to them by outfit-cuts.
+ * Heights and radii are those of the rest pose in root space.
+ */
+export const SKIRT = { firstBone: 15, panels: 8, waist: 1, knee: 0.5, rx: 0.165, rz: 0.112 };
+const HIPS_Y = 0.93, REST = 0.03;
+
+/** angle from straight down of a line that just clears a circle of radius r, `out` outward and `down` below its start */
+const clear = (out: number, down: number, r: number) => Math.atan2(out, down) + Math.asin(Math.min(1, r / (Math.hypot(out, down) || 1e-6)));
+
+/** The body's skeleton with a skirt on it: whenever it is drawn, the legs push the panels out and gravity lets them fall. */
+export class SkirtSkeleton extends Skeleton {
+  /** upper and lower angle of each panel, and how fast they change */
+  readonly angle = new Float32Array(SKIRT.panels * 2);
+  private speed = new Float32Array(SKIRT.panels * 2);
+  private goal = new Float32Array(SKIRT.panels);
+  private legs = Array.from({ length: 4 }, () => new Vector3());
+  private inverse = new Matrix4();
+  private local = new Matrix4();
+  private axis = new Vector3();
+  private last = -1;
+  override update() {
+    const now = performance.now() / 1000;
+    this.drape(this.last < 0 ? 0 : Math.min(0.05, now - this.last), now);
+    this.last = now;
+    super.update();
+  }
+  /** dt 0 puts the cloth straight where it would come to rest */
+  drape(dt: number, time = 0) {
+    const { bones, goal, legs, inverse, local, axis } = this, hips = bones[0]!.matrixWorld, n = SKIRT.panels, drop = SKIRT.waist - SKIRT.knee, hinge = SKIRT.waist - HIPS_Y;
+    inverse.copy(hips).invert();
+    // knees and ankles seen from the hips
+    for (let i = 0; i < 4; i++) legs[i]!.setFromMatrixPosition(bones[[10, 13, 11, 14][i]!]!.matrixWorld).applyMatrix4(inverse);
+    for (let p = 0; p < n; p++) {
+      const c = Math.cos((p / n) * Math.PI * 2), s = Math.sin((p / n) * Math.PI * 2), edge = c * c * SKIRT.rx + s * s * SKIRT.rz;
+      let t = REST + 0.012 * Math.sin(time * 1.3 + p * 2);
+      for (let i = 0; i < 4; i++) {
+        const q = legs[i]!, out = q.x * c + q.z * s - edge, down = hinge - q.y;
+        if (i < 2) t = Math.max(t, clear(out, down, 0.085));
+        // a foot swung up above the fold lifts the upper half as well
+        else if (out > 0 && down < drop + 0.1) t = Math.max(t, clear(out, down, 0.07) * Math.min(1, (drop + 0.1 - down) * 5));
+      }
+      goal[p] = Math.min(1.8, t);
+    }
+    for (let p = 0; p < n; p++) {
+      const c = Math.cos((p / n) * Math.PI * 2), s = Math.sin((p / n) * Math.PI * 2), edge = c * c * SKIRT.rx + s * s * SKIRT.rz,
+        upper = this.swing(p * 2, Math.max(goal[p]!, 0.38 * Math.max(goal[(p + 1) % n]!, goal[(p + n - 1) % n]!)), dt),
+        foldOut = edge + Math.sin(upper) * drop, foldDown = Math.cos(upper) * drop;
+      let t = REST;
+      for (let i = 2; i < 4; i++) {
+        const q = legs[i]!, out = q.x * c + q.z * s - foldOut, down = hinge - q.y - foldDown;
+        if (out > -0.2) t = Math.max(t, clear(out, down, 0.085) * Math.min(1, Math.max(0, down * 5 + 0.5)));
+      }
+      const lower = this.swing(p * 2 + 1, Math.min(1.5, t), dt);
+      axis.set(-s, 0, c);
+      local.makeRotationAxis(axis, upper).setPosition(c * SKIRT.rx, hinge, s * SKIRT.rz);
+      bones[SKIRT.firstBone + p * 2]!.matrixWorld.multiplyMatrices(hips, local);
+      const grow = Math.sin(upper) * drop;
+      local.makeRotationAxis(axis, lower).setPosition(c * (SKIRT.rx + grow), hinge - foldDown, s * (SKIRT.rz + grow));
+      bones[SKIRT.firstBone + p * 2 + 1]!.matrixWorld.multiplyMatrices(hips, local);
+    }
+  }
+  /** cloth is pushed out at once, falls back on a loose spring, and never goes through what pushed it */
+  private swing(i: number, goal: number, dt: number) {
+    const { angle, speed } = this;
+    if (!dt) { speed[i] = 0; return (angle[i] = goal); }
+    speed[i]! += ((goal - angle[i]!) * 70 - speed[i]! * 9) * dt;
+    angle[i]! += speed[i]! * dt;
+    if (angle[i]! < goal) { speed[i] = Math.max(0, speed[i]!, Math.min(2.5, (goal - angle[i]!) / dt)); angle[i] = goal; }
+    return angle[i]!;
+  }
+}
+/** `body` are the fifteen bones in their rest pose; the panels are not in the scene, so they cost nothing to traverse */
+export function skirtSkeleton(body: Bone[]) {
+  const hips = body[0]!.matrixWorld, at = new Matrix4(),
+    panels = Array.from({ length: SKIRT.panels * 2 }, (_, i) => {
+      const bone = new Bone(), a = ((i >> 1) / SKIRT.panels) * Math.PI * 2;
+      at.makeTranslation(Math.cos(a) * SKIRT.rx, (i % 2 ? SKIRT.knee : SKIRT.waist) - HIPS_Y, Math.sin(a) * SKIRT.rz);
+      bone.matrixWorld.multiplyMatrices(hips, at);
+      return bone;
+    });
+  return new SkirtSkeleton([...body, ...panels]);
 }

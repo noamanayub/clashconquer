@@ -3,7 +3,7 @@
 // layered pauldron and the sword strap. Everything is modelled in the rest pose (root space, metres)
 // and skinned by height, so details (lacing, straps, seams) bend with the limbs instead of floating
 // on rigid bones.
-import { BoxGeometry, type BufferGeometry, CylinderGeometry, Matrix4, SphereGeometry, Vector3 } from "three";
+import { BoxGeometry, BufferAttribute, type BufferGeometry, CylinderGeometry, Matrix4, SphereGeometry, Vector3 } from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
@@ -14,20 +14,27 @@ import {
 // bone order of the skeleton: hips chest head | shoulder elbow hand (L, R) | thigh knee foot (L, R)
 export const SHOULDER_X = 0.19, HIP_X = 0.088;
 const WAIST: Joint[] = [[1, 0.99, 0.12]];
-const TORSO: Skinning = { bone0: 0, joints: WAIST };
-const legSkin = (b: number): Skinning => ({ bone0: b, dir: -1, joints: [[b + 1, 0.48, 0.115], [b + 2, 0.06, 0.045]], top: [0, 0.9, 0.975, 0.55] });
-const armSkin = (b: number): Skinning => ({ bone0: b, dir: -1, joints: [[b + 1, 1.13, 0.095], [b + 2, 0.87, 0.045]], top: [1, 1.39, 1.462, 0.5] });
-const LIMBS = [[-1, 3, 9], [1, 6, 12]] as const; // side, shoulder bone, thigh bone
+export const TORSO: Skinning = { bone0: 0, joints: WAIST };
+export const legSkin = (b: number): Skinning => ({ bone0: b, dir: -1, joints: [[b + 1, 0.48, 0.115], [b + 2, 0.06, 0.045]], top: [0, 0.9, 0.975, 0.55] });
+export const armSkin = (b: number): Skinning => ({ bone0: b, dir: -1, joints: [[b + 1, 1.13, 0.095], [b + 2, 0.87, 0.045]], top: [1, 1.39, 1.462, 0.5] });
+export const LIMBS = [[-1, 3, 9], [1, 6, 12]] as const; // side, shoulder bone, thigh bone
 
 // The shoulder line slopes: garments around the neck sit lower in front than at the nape.
-const tilt = (y: number, s: number) => -0.022 * s * ramp(1.4, 1.48, y);
-const fold = (d: number, gain = 55) => 1 + clamp(d * gain, -0.32, 0.18);
-const FRONT = PI / 2;
+export const tilt = (y: number, s: number) => -0.022 * s * ramp(1.4, 1.48, y);
+export const fold = (d: number, gain = 55) => 1 + clamp(d * gain, -0.32, 0.18);
+export const FRONT = PI / 2;
+/** how cloth buckles: broad round crests that meet in narrow valleys, 0.4 above the surface to 0.6 below it, once every PI */
+export const buckle = (x: number) => Math.abs(Math.sin(x)) ** 0.8 - 0.6;
+/** a sleeve around a bent arm: tight folds that fan out from the crook of the elbow, a twist round the upper arm and one below */
+export const sleeveFolds = (y: number, a: number, s: number, side: number) =>
+  0.012 * buckle((y - 1.135) / mix(0.0155, 0.026, 0.5 - 0.5 * s) + side) * bump(y - 1.135, 0.075) * (0.6 + 0.4 * s) +
+  0.009 * buckle(a * 1.5 + y * 34 + side) * bump(y - 1.31, 0.085) +
+  0.007 * buckle(a - y * 42 + side) * bump(y - 1.0, 0.07);
 /** angle from the centre front of the torso: 0 at the navel, PI at the spine */
-const fromFront = (c: number, s: number) => Math.abs(Math.atan2(c, s));
+export const fromFront = (c: number, s: number) => Math.abs(Math.atan2(c, s));
 
 // ---- rings: [height, half-width, half-depth, depth offset] ----
-const NECK: Ring[] = [[1.44, E, E], [1.45, 0.078, 0.07, -0.006], [1.49, 0.066, 0.062, -0.006], [1.52, 0.061, 0.057, -0.004], [1.56, 0.058, 0.053, -0.002], [1.6, 0.056, 0.051, 0], [1.625, 0.054, 0.05, 0.002], [1.635, E, E]],
+export const NECK: Ring[] = [[1.44, E, E], [1.45, 0.078, 0.07, -0.006], [1.49, 0.066, 0.062, -0.006], [1.52, 0.061, 0.057, -0.004], [1.56, 0.058, 0.053, -0.002], [1.6, 0.056, 0.051, 0], [1.625, 0.054, 0.05, 0.002], [1.635, E, E]],
   // trousers: fuller than the leg, gathered into the boot top
   LEG: Ring[] = [[0.985, E, E], [0.965, 0.066, 0.078], [0.91, 0.083, 0.098, 0], [0.84, 0.084, 0.098, 0.003], [0.74, 0.079, 0.09, 0.006], [0.62, 0.07, 0.078, 0.005], [0.53, 0.064, 0.07, 0.007], [0.48, 0.062, 0.066, 0.008], [0.45, 0.06, 0.064, 0.005], [0.42, 0.056, 0.06, 0], [0.405, E, E]],
   // tall boot: a turned-down cuff below the knee, then the shaft down to the ankle
@@ -45,7 +52,7 @@ const NECK: Ring[] = [[1.44, E, E], [1.45, 0.078, 0.07, -0.006], [1.49, 0.066, 0
   BRACER: Ring[] = [[1.098, E, E], [1.092, 0.056, 0.059], [1.066, 0.05, 0.053], [1.0, 0.044, 0.047], [0.94, 0.038, 0.041], [0.908, 0.0345, 0.038], [0.902, E, E]];
 
 /** rings of a short band hugging a loft between two heights, `grow` proud of it */
-function band(rings: Ring[], y0: number, y1: number, grow: number, n = 2): Ring[] {
+export function band(rings: Ring[], y0: number, y1: number, grow: number, n = 2): Ring[] {
   const full = rings.filter((r) => r[1] > E * 2),
     at = (y: number): Ring => {
       let i = 0;
@@ -58,27 +65,29 @@ function band(rings: Ring[], y0: number, y1: number, grow: number, n = 2): Ring[
 }
 
 // ---- garment surfaces ----
-const trouserLeg = (side: number, bone: number): LoftOpts => ({
+export const trouserLeg = (side: number, bone: number): LoftOpts => ({
   ...legSkin(bone),
   x0: side * HIP_X,
-  seg: 14,
+  seg: 18,
   uRep: 5,
   vRep: 10,
-  step: 0.024,
+  step: 0.02,
   shape: (y, c, s) => {
     const a = Math.atan2(s, c);
     return (
       0.0016 * (bump(1 - c, 0.02) + bump(1 + c, 0.02)) + // out- and in-seam
-      0.0045 * Math.sin((y - 0.5) * 135 + c * 1.5) * bump(y - 0.5, 0.07) * clamp(0.2 - s) + // folds behind the knee
-      0.003 * Math.sin((y - 0.52) * 120 - Math.abs(c) * 2.5) * bump(y - 0.52, 0.07) * clamp(s) + // bagging at the knee cap
+      0.013 * buckle((y - 0.5) * 72 + c * 0.8) * bump(y - 0.5, 0.075) * clamp(0.3 - s) + // folds behind the knee
+      0.008 * buckle((y - 0.56) * 50 - Math.abs(c) * 1.5) * bump(y - 0.56, 0.085) * clamp(s) + // bagging at the knee cap
+      0.006 * buckle(a * 1.5 + y * 17) * bump(y - 0.72, 0.12) + // hanging from the hip
+      0.01 * buckle(y * 68 + 1.2 * Math.sin(a * 2)) * bump(y - 0.487, 0.04) + // piled up over the boot
       0.005 * bump(y - 0.478, 0.03) * (1 + 0.5 * Math.sin(a * 5 + 1)) + // bloused over the boot top
-      0.004 * Math.sin((y + c * 0.07) * 125) * bump(y - 0.86, 0.05) * clamp(s + 0.2) + // whiskers at the hip crease
+      0.01 * buckle((y + c * 0.09) * 58) * bump(y - 0.86, 0.055) * clamp(s + 0.2) + // whiskers at the hip crease
       0.002 * Math.sin(a * 3 + y * 11)
     );
   },
   shade: (y, c, s, d) => fold(d) + 0.1 * bump(y - 0.52, 0.06) * clamp(s) ** 1.5 + 0.1 * (bump(1 - c, 0.02) + bump(1 + c, 0.02)) - 0.3 * ramp(0.5, 0.45, y),
 });
-const bootShaft = (side: number, bone: number): LoftOpts => ({
+export const bootShaft = (side: number, bone: number): LoftOpts => ({
   ...legSkin(bone),
   x0: side * HIP_X,
   seg: 14,
@@ -97,7 +106,7 @@ const bootShaft = (side: number, bone: number): LoftOpts => ({
   // the cuff shades the shaft under it; scuffed and dusty toward the sole
   shade: (y, _c, s, d) => fold(d, 50) - 0.34 * bump(y - 0.366, 0.012) + 0.16 * ramp(0.385, 0.44, y) - 0.2 * ramp(0.15, 0.07, y) + 0.1 * bump(y - 0.2, 0.06) * clamp(s),
 });
-const pelvis: LoftOpts = {
+export const pelvis: LoftOpts = {
   ...TORSO,
   seg: 20,
   sq: 2.3,
@@ -122,7 +131,7 @@ const skirt: LoftOpts = {
   lift: (y, c, s) => 0.02 * bump(tabs(c, s), 0.3) * ramp(0.99, 0.91, y),
   shade: (y, c, s) => 1 - 0.5 * bump(tabs(c, s), 0.12) * ramp(1.02, 0.97, y) - 0.3 * ramp(1.0, 1.03, y) + 0.22 * ramp(0.93, 0.91, y) * (1 - bump(tabs(c, s), 0.3)),
 };
-const jerkin: LoftOpts = {
+export const jerkin: LoftOpts = {
   ...TORSO,
   seg: 28,
   sq: 2.25,
@@ -145,7 +154,7 @@ const jerkin: LoftOpts = {
     0.12 * bump(fromFront(c, s) - 0.42, 0.3) * bump(y - 1.335, 0.07) * clamp(s) - // worn where it stands proud
     0.14 * ramp(1.075, 1.045, y),
 };
-const belt: LoftOpts = { ...TORSO, seg: 28, sq: 2.25, uRep: 10, vRep: 10, step: 0.016, shade: (y) => 1 - 0.32 * (bump(y - 1.034, 0.003) + bump(y - 1.066, 0.003)) };
+export const belt: LoftOpts = { ...TORSO, seg: 28, sq: 2.25, uRep: 10, vRep: 10, step: 0.016, shade: (y) => 1 - 0.32 * (bump(y - 1.034, 0.003) + bump(y - 1.066, 0.003)) };
 const cowl: LoftOpts = {
   ...TORSO,
   seg: 28,
@@ -161,19 +170,17 @@ const cowl: LoftOpts = {
   },
   shade: (y, _c, _s, d) => fold(d, 45) - 0.28 * ramp(1.47, 1.5, y) - 0.12 * ramp(1.37, 1.345, y),
 };
-const sleeve = (side: number, bone: number): LoftOpts => ({
+export const sleeve = (side: number, bone: number): LoftOpts => ({
   ...armSkin(bone),
   x0: side * SHOULDER_X,
-  seg: 14,
+  seg: 22,
   uRep: 4,
   vRep: 9,
-  step: 0.022,
+  step: 0.018,
   shape: (y, c, s) => {
-    const a = Math.atan2(s, c),
-      // ruching: compressed folds, deepest in the elbow crook
-      amount = 0.3 + 0.7 * bump(y - 1.13, 0.09) * clamp(0.6 + s);
+    const a = Math.atan2(s, c);
     return (
-      0.0028 * Math.sin(y * 100 + 2.4 * Math.sin(a * 2 + y * 6)) * amount * ramp(1.43, 1.36, y) +
+      sleeveFolds(y, a, s, side) +
       0.0022 * Math.sin(a * 8 + 1) * bump(y - 1.125, 0.03) + // pleats gathered into the bracer
       0.004 * bump(y - 1.115, 0.03) // the sleeve bags over the bracer's edge
     );
@@ -181,7 +188,7 @@ const sleeve = (side: number, bone: number): LoftOpts => ({
   // shaded in the armhole and against the body
   shade: (y, c, _s, d) => fold(d, 45) - 0.2 * clamp(-c) ** 3 * ramp(1.05, 1.3, y) - 0.28 * ramp(1.4, 1.45, y) - 0.2 * ramp(1.1, 1.075, y),
 });
-const bracer = (side: number, bone: number): LoftOpts => ({
+export const bracer = (side: number, bone: number): LoftOpts => ({
   ...armSkin(bone),
   x0: side * SHOULDER_X,
   seg: 14,
@@ -192,7 +199,7 @@ const bracer = (side: number, bone: number): LoftOpts => ({
   shape: (y, c) => 0.0028 * clamp(c * 1.6) * bump(y - 0.995, 0.085) + 0.0014 * bump(1 + c, 0.06),
   shade: (y, c) => 0.94 + 0.16 * clamp(c * 1.6) * bump(y - 0.995, 0.085) - 0.4 * bump(1 + c, 0.06) * (0.5 + 0.5 * Math.sin(y * 330)),
 });
-const neck: LoftOpts = {
+export const neck: LoftOpts = {
   bone0: 1,
   joints: [[2, 1.54, 0.055]],
   seg: 16,
@@ -216,9 +223,9 @@ const neck: LoftOpts = {
 };
 
 // ---- details that lie on a garment surface ----
-type Surface = ReturnType<typeof loftSurface>;
+export type Surface = ReturnType<typeof loftSurface>;
 /** a pillowed patch on a loft surface between two heights and two angles */
-function patch(
+export function patch(
   surface: Surface,
   [y0, y1]: [number, number],
   [a0, a1]: [number, number],
@@ -242,20 +249,20 @@ function patch(
 const seam = (surface: Surface, ys: [number, number], a: number, width = 0.013, shade = 1.08) =>
   patch(surface, ys, [a - width, a + width], 2, 26, 0.0018, (_u, _v, i) => (i === 1 ? shade : 0.5));
 
-interface Frame {
+export interface Frame {
   p: Vector3;
   n: Vector3;
   t: Vector3;
   side: Vector3;
 }
 /** a frame on a loft surface: n out of it, t around it, side up along it */
-function frameAt(surface: Surface, y: number, a: number, lift = 0): Frame {
+export function frameAt(surface: Surface, y: number, a: number, lift = 0): Frame {
   return { p: new Vector3(...surface(y, a, lift)), n: new Vector3(Math.cos(a), 0, Math.sin(a)), t: new Vector3(-Math.sin(a), 0, Math.cos(a)), side: new Vector3(0, 1, 0) };
 }
-const shift = (f: Frame, across: number, along: number): Frame => ({ ...f, p: f.p.clone().addScaledVector(f.side, across).addScaledVector(f.t, along) });
+export const shift = (f: Frame, across: number, along: number): Frame => ({ ...f, p: f.p.clone().addScaledVector(f.side, across).addScaledVector(f.t, along) });
 
 /** a flat bevelled strap following surface points; returns the frames so hardware can be mounted on it */
-function strap(points: { p: Vector3; n: Vector3 }[], width: number, thick: number, shade: Shade) {
+export function strap(points: { p: Vector3; n: Vector3 }[], width: number, thick: number, shade: Shade) {
   const frames: Frame[] = points.map(({ p, n }, i) => {
     const t = points[Math.min(points.length - 1, i + 1)].p.clone().sub(points[Math.max(0, i - 1)].p).normalize(),
       side = new Vector3().crossVectors(t, n).normalize();
@@ -275,12 +282,12 @@ function strap(points: { p: Vector3; n: Vector3 }[], width: number, thick: numbe
 
 const _basis = new Matrix4();
 /** move a primitive onto a frame: local x across (up the surface), y along, z out of the surface */
-function mount(geo: BufferGeometry, f: Frame, lift = 0, shade: Shade = 1) {
+export function mount(geo: BufferGeometry, f: Frame, lift = 0, shade: Shade = 1) {
   _basis.makeBasis(f.side, f.t, f.n).setPosition(f.p.clone().addScaledVector(f.n, lift));
   return G(geo.applyMatrix4(_basis), [0, 0, 0], [0, 0, 0], [1, 1, 1], shade);
 }
 /** a rectangular buckle with its prong */
-const buckleOn = (f: Frame, across: number, along: number, bar = 0.004, lift = 0.005) => [
+export const buckleOn = (f: Frame, across: number, along: number, bar = 0.004, lift = 0.005) => [
   ...[-1, 1].map((s) => mount(new BoxGeometry(bar, along + bar, bar * 1.25), shift(f, (s * across) / 2, 0), lift)),
   ...[-1, 1].map((s) => mount(new BoxGeometry(across, bar, bar * 1.25), shift(f, 0, (s * along) / 2), lift)),
   mount(new BoxGeometry(bar * 0.75, along, bar), f, lift + bar * 0.5),
@@ -308,7 +315,9 @@ function clothedArm(side: number, bone: number) {
 }
 
 // ---- shalwar kameez: a plain long shirt with full sleeves and loose trousers gathered at the ankle ----
-const KAMEEZ_SLEEVE: Ring[] = [...SLEEVE.slice(0, 5), [1.22, 0.057, 0.061, 0.002], [1.13, 0.054, 0.058], [1.04, 0.052, 0.055], [0.95, 0.049, 0.052], [0.9, 0.047, 0.05], [0.893, E, E]],
+/** the cap of a sleeve or a bare shoulder carries on the slope of the neck instead of standing up from it */
+export const capSlope = (y: number, c: number) => -(0.004 + 0.007 * c) * ramp(1.39, 1.44, y);
+export const KAMEEZ_SLEEVE: Ring[] = [[1.449, E, E], [1.443, 0.036, 0.044], [1.43, 0.054, 0.06], [1.39, 0.061, 0.066], [1.31, 0.059, 0.063, 0.003], [1.22, 0.057, 0.061, 0.002], [1.13, 0.054, 0.058], [1.04, 0.052, 0.055], [0.95, 0.049, 0.052], [0.9, 0.047, 0.05], [0.893, E, E]],
   COLLAR: Ring[] = [[1.478, E, E], [1.482, 0.088, 0.082, -0.004], [1.505, 0.078, 0.073, -0.004], [1.53, 0.073, 0.068, -0.004], [1.534, E, E]],
   SHALWAR: Ring[] = [[0.985, E, E], [0.965, 0.07, 0.082], [0.9, 0.09, 0.108], [0.78, 0.095, 0.112, 0.003], [0.6, 0.092, 0.106, 0.004], [0.42, 0.086, 0.098], [0.26, 0.08, 0.09, -0.004], [0.15, 0.07, 0.078, -0.002], [0.1, 0.052, 0.062, 0], [0.078, 0.05, 0.06, 0.002], [0.07, E, E]];
 let KAMEEZ: Partial<Record<BodyMat, BufferGeometry>> | null = null;
@@ -318,7 +327,7 @@ export function kameezBody() {
   const drape = (shape: LoftOpts, folds: number): LoftOpts => ({ ...shape, seg: 20, shape: (y, c, s) => folds * Math.sin(Math.atan2(s, c) * 6 + y * 5) * ramp(0.95, 0.7, y) + 0.003 * Math.sin(y * 70 + c * 3), shade: (_y, _c, _s, d) => fold(d) });
   return (KAMEEZ = {
     jerkin: merged([loft(JERKIN, { ...jerkin, shade: (_y, c, s, d) => fold(d) - 0.4 * bump(fromFront(c, s), 0.035) * clamp(s) }), loft(COLLAR, { ...jerkin, shape: undefined, shade: () => 1.05 })]),
-    shirt: merged(LIMBS.map(([side, arm]) => loft(KAMEEZ_SLEEVE, { ...sleeve(side, arm), shade: (_y, _c, _s, d) => fold(d) }))),
+    shirt: merged(LIMBS.map(([side, arm]) => loft(KAMEEZ_SLEEVE, { ...sleeve(side, arm), lift: capSlope, shade: (_y, _c, _s, d) => fold(d) }))),
     trousers: merged([loft(PELVIS, pelvis), ...LIMBS.map(([side, , leg]) => loft(SHALWAR, drape(trouserLeg(side, leg), 0.006)))]),
     skin: body().skin,
   });
@@ -345,7 +354,7 @@ export function firstPersonSleeve(side: -1 | 1) {
 }
 
 /** a belt pouch: a soft box with a flap and a button */
-function pouch(f: Frame, w: number, h: number, d: number) {
+export function pouch(f: Frame, w: number, h: number, d: number) {
   return {
     leather: [
       mount(mergeVertices(new RoundedBoxGeometry(h, w, d, 1, d * 0.38)), f, d / 2 - 0.004, 0.74),
@@ -357,7 +366,7 @@ function pouch(f: Frame, w: number, h: number, d: number) {
 }
 
 /** layered leather pauldron for the -x shoulder: a dome and two lames, riveted at the ends */
-function pauldron() {
+export function pauldron() {
   // a dome seated on the shoulder and two lames wrapping the outside of the upper arm; `phi` runs
   // round the arm from the back, through the outside (0), to the front
   const CX = -SHOULDER_X - 0.012, SPAN = 3.4;
@@ -406,6 +415,84 @@ function tabsFollowThighs(geo: BufferGeometry) {
     sw.setComponent(i, 3, share);
   }
   return geo;
+}
+
+// ---- layers ----
+// the hemisphere above a point: sideways, sideways, up, weight; four numbers a ray
+const RAYS = Float64Array.from([[0, 0, 1], ...Array.from({ length: 4 }, (_, i) => [0.8, (i * TAU) / 4, 0.7]), ...Array.from({ length: 4 }, (_, i) => [1.2, ((i + 0.5) * TAU) / 4, 0.36])].flatMap(([t, a, w]) => [Math.sin(t!) * Math.cos(a!), Math.sin(t!) * Math.sin(a!), Math.cos(t!), w!])),
+  WEIGHT = RAYS.reduce((sum, v, i) => sum + (i % 4 === 3 ? v : 0), 0), REACH = [0.007, 0.018, 0.036], NX = 76, NY = 176, NZ = 60;
+let cells: [Uint8Array, Uint8Array] | null = null;
+/**
+ * What is worn over something else shades it: a baked contact shadow in the vertex colours under collars, vests and belts and
+ * between the legs. Cloth of the trunk that lies buried under another layer is dropped, so it can never poke through.
+ * Everything is counted into cells of a centimetre, two pieces to a cell; plain loops, because it runs when somebody new comes into sight.
+ */
+export function layered(pieces: readonly BufferGeometry[], keep: (piece: BufferGeometry) => boolean = () => false) {
+  const [A, B] = (cells ??= [new Uint8Array(NX * NY * NZ), new Uint8Array(NX * NY * NZ)]);
+  A.fill(0); B.fill(0);
+  // 0 the trunk and legs, 1 and 2 the arms: they move, so they shade the trunk only at the armhole
+  const limb = pieces.map((g) => { const b = g.getAttribute("skinIndex").getX(g.getAttribute("position").count >> 1); return b >= 3 && b <= 5 ? 1 : b >= 6 && b <= 8 ? 2 : 0; }),
+    // buttons and cords are too small to shade what this grid can resolve
+    small = pieces.map((g) => g.index!.count < 420);
+  for (let n = 0; n < pieces.length; n++) {
+    if (small[n]) continue;
+    const p = pieces[n]!.getAttribute("position").array, index = pieces[n]!.index!.array, id = n + 1;
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t]! * 3, b = index[t + 1]! * 3, c = index[t + 2]! * 3, ax = p[a]! * 100 + NX / 2, ay = p[a + 1]! * 100, az = p[a + 2]! * 100 + NZ / 2,
+        ux = p[b]! * 100 + NX / 2 - ax, uy = p[b + 1]! * 100 - ay, uz = p[b + 2]! * 100 + NZ / 2 - az, vx = p[c]! * 100 + NX / 2 - ax, vy = p[c + 1]! * 100 - ay, vz = p[c + 2]! * 100 + NZ / 2 - az,
+        steps = Math.ceil(Math.sqrt(Math.max(ux * ux + uy * uy + uz * uz, vx * vx + vy * vy + vz * vz))) || 1;
+      for (let i = 0; i <= steps; i++) for (let j = 0; j <= steps - i; j++) {
+        const u = i / steps, v = j / steps, x = (ax + ux * u + vx * v) | 0, y = (ay + uy * u + vy * v) | 0, z = (az + uz * u + vz * v) | 0;
+        if (x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ) continue;
+        const at = (y * NZ + z) * NX + x;
+        if (!A[at]) A[at] = id; else if (A[at] !== id) B[at] = id;
+      }
+    }
+  }
+  for (let n = 0; n < pieces.length; n++) {
+    if (small[n]) continue;
+    const g = pieces[n]!, p = g.getAttribute("position").array, nr = g.getAttribute("normal").array, c = g.getAttribute("color").array, count = p.length / 3, hidden = new Uint8Array(count), me = limb[n]!;
+    let buried = false;
+    for (let i = 0; i < count; i++) {
+      const o = i * 3, x = p[o]! * 100 + NX / 2, y = p[o + 1]! * 100, z = p[o + 2]! * 100 + NZ / 2, nx = nr[o]!, ny = nr[o + 1]!, nz = nr[o + 2]!, near = y > 131,
+        // any two directions across the normal
+        flat = Math.sqrt(nx * nx + nz * nz) || 1, tx = -nz / flat, tz = nx / flat, bx = ny * tz, by = nz * tx - nx * tz, bz = -ny * tx;
+      let dark = 0, blocked = 0;
+      for (let r = 0; r < RAYS.length; r += 4) {
+        const rx = RAYS[r]!, ry = RAYS[r + 1]!, rz = RAYS[r + 2]!, dx = (tx * rx + bx * ry + nx * rz) * 100, dy = (by * ry + ny * rz) * 100, dz = (tz * rx + bz * ry + nz * rz) * 100;
+        for (let k = 0; k < 3; k++) {
+          const d = REACH[k]!, cx = (x + dx * d) | 0, cy = (y + dy * d) | 0, cz = (z + dz * d) | 0;
+          if (cx < 0 || cy < 0 || cz < 0 || cx >= NX || cy >= NY || cz >= NZ) break;
+          const at = (cy * NZ + cz) * NX + cx, one = A[at]!, two = B[at]!;
+          if (!((one && one !== n + 1 && (near || limb[one - 1] === me)) || (two && two !== n + 1 && (near || limb[two - 1] === me)))) continue;
+          dark += RAYS[r + 3]! * (1 - k * 0.25);
+          blocked++;
+          break;
+        }
+      }
+      if (!blocked) continue;
+      const shade = 0.66 * (dark / WEIGHT);
+      c[o] = c[o]! * (1 - shade); c[o + 1] = c[o + 1]! * (1 - shade * 1.05); c[o + 2] = c[o + 2]! * (1 - shade * 1.1);
+      if (blocked * 4 === RAYS.length && !me && y > 103) { hidden[i] = 1; buried = true; }
+    }
+    if (!buried || keep(g)) continue;
+    const index = g.index!.array, kept: number[] = [];
+    for (let t = 0; t < index.length; t += 3) if (!(hidden[index[t]!] && hidden[index[t + 1]!] && hidden[index[t + 2]!])) kept.push(index[t]!, index[t + 1]!, index[t + 2]!);
+    if (kept.length) g.setIndex(kept);
+  }
+}
+/** geometries of one material in one piece; those without the hem distances of outfit-cuts get "no hem near" */
+export function sewn(list: BufferGeometry[]) {
+  for (const g of list) {
+    // where a tube closes, both ends must be the very same point, or the simplifier tears a crack there
+    const p = g.getAttribute("position").array;
+    for (let i = 0; i < p.length; i++) p[i] = Math.round(p[i]! * 1e6) / 1e6;
+    if (g.hasAttribute("seam")) continue;
+    const none = new Uint16Array(g.getAttribute("position").count * 4);
+    for (let i = 3; i < none.length; i += 4) none[i] = 65535;
+    g.setAttribute("seam", new BufferAttribute(none, 4, true));
+  }
+  return merged(list);
 }
 
 export type BodyMat = "skin" | "trousers" | "shirt" | "jerkin" | "mantle" | "metal" | "strap" | "boot";
@@ -524,14 +611,16 @@ export function body() {
     }
   }
 
+  const throat = loft(NECK, neck);
+  layered([throat, ...legs, ...linen, ...leather, ...cloth, ...metal, ...straps, ...boots], (g) => g === throat);
   return (BODY = {
-    skin: loft(NECK, neck),
-    trousers: merged(legs),
-    shirt: merged(linen),
-    jerkin: merged(leather),
-    mantle: merged(cloth),
-    metal: merged(metal),
-    strap: merged(straps),
-    boot: merged(boots),
+    skin: throat,
+    trousers: sewn(legs),
+    shirt: sewn(linen),
+    jerkin: sewn(leather),
+    mantle: sewn(cloth),
+    metal: sewn(metal),
+    strap: sewn(straps),
+    boot: sewn(boots),
   });
 }

@@ -23,10 +23,10 @@ const keyed = (keys: [number, number][]) => (y: number) => {
   return mix(v0, v1, sm((y - y0) / (y1 - y0)));
 };
 
-function digit(points: Vector3[], radius: number, up: Vector3, joints: number[], detailed: boolean, base = 0) {
+function digit(points: Vector3[], radius: number, up: Vector3, joints: number[], base = 0) {
   const path = smoothPath(points, 3);
   return tube(path, {
-    seg: detailed ? 12 : 8,
+    seg: 8,
     up,
     uRep: 2,
     vRep: 4,
@@ -45,7 +45,7 @@ function digit(points: Vector3[], radius: number, up: Vector3, joints: number[],
   });
 }
 
-function handPose(curl: number, detailed: boolean) {
+function handPose(curl: number) {
   const parts: BufferGeometry[] = [];
   // wrist and palm in one piece (the wrist runs up inside the cuff): round at the wrist, narrowest at
   // its crease, then broad and flat out to the knuckles
@@ -79,35 +79,30 @@ function handPose(curl: number, detailed: boolean) {
       at = end;
     });
     const total = len + 0.014, j1 = 0.014 / total, j2 = (0.014 + len * 0.44) / total, j3 = (0.014 + len * 0.75) / total;
-    parts.push(digit(pts, radius, v3(1, 0, 0), [j1, j2, j3], detailed));
+    parts.push(digit(pts, radius, v3(1, 0, 0), [j1, j2, j3]));
   });
   // thumb: lies along the index finger at rest, wraps across the fingers in a fist
   const dirs: V3[][] = [
     [[-0.2, -0.72, 0.66], [-0.2, -0.93, 0.3], [-0.24, -0.96, 0.1]],
-    detailed
-      ? [[-0.52, -0.74, 0.42], [-0.62, -0.69, -0.39], [0.34, -0.76, -0.53]]
-      : [[-0.55, -0.5, 0.67], [-0.92, -0.38, -0.05], [-0.55, -0.45, -0.7]],
+    [[-0.75, -0.55, 0.35], [-0.35, -0.75, -0.55], [0, -0.3, -0.95]],
   ],
     thumb = [v3(-0.006, -0.022, 0.02)];
   [0.037, 0.03, 0.025].forEach((len, k) => {
     const d = v3(...dirs[0][k]).normalize().lerp(v3(...dirs[1][k]).normalize(), curl).normalize(), from = thumb[thumb.length - 1], end = from.clone().addScaledVector(d, len);
     thumb.push(from.clone().lerp(end, 0.5), end);
   });
-  parts.push(digit(thumb, 0.0098, v3(0.5, 0, 1).normalize(), [0.41, 0.73], detailed, 0.4));
+  parts.push(digit(thumb, 0.0098, v3(0.5, 0, 1).normalize(), [0.41, 0.73], 0.4));
   return merged(parts);
 }
 
-const handModels = new Map<boolean, [BufferGeometry, BufferGeometry]>();
+let handModels: [BufferGeometry, BufferGeometry] | null = null;
 /** [-x hand, +x hand]; morph target 0 closes each into a fist */
-export function hands(detailed = false): [BufferGeometry, BufferGeometry] {
-  const cached = handModels.get(detailed);
-  if (cached) return cached;
-  const open = handPose(0, detailed), fist = handPose(1, detailed);
+export function hands(): [BufferGeometry, BufferGeometry] {
+  if (handModels) return handModels;
+  const open = handPose(0), fist = handPose(1);
   open.morphAttributes.position = [fist.getAttribute("position")];
   open.morphAttributes.normal = [fist.getAttribute("normal")];
-  const models: [BufferGeometry, BufferGeometry] = [mirrorX(open), open];
-  handModels.set(detailed, models);
-  return models;
+  return (handModels = [mirrorX(open), open]);
 }
 
 // =============================================================================================

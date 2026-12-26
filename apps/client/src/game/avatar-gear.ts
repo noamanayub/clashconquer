@@ -63,6 +63,7 @@ function makeMats() {
     tan: std("#8a5a34", "leather", 0.6),
     red: std("#8f2a2a", "wool", 0.9),
     cork,
+    crust: std("#b8752f", "leather", 0.86),
     glass: std("#0c120f", null, 0.1, GLASS),
   };
 }
@@ -70,15 +71,26 @@ export type GearMats = ReturnType<typeof makeMats>;
 export const gearMats = () => (MATS ??= makeMats());
 
 /**
- * Potion in a bottle: it takes the element's colour, stays level however the bottle is tilted, and lets the
- * sky shine through. `level` is the height of its surface in the bottle's own space.
+ * Potion in a bottle, or stew in a bowl: it takes the element's colour, stays level however the vessel is tilted, and
+ * lets the sky shine through. `fill` is the inside of the vessel along its own y axis: bottom, top, radius and the share
+ * of it that is full. An `open` one never holds more than up to its lowest edge. `userData.left.value` is how much is left, from 1 to 0.
  */
-export function tonicMaterial(level = 0.0125, color = "#be343b") {
+export function tonicMaterial(color: string, fill: [number, number, number, number], open = false) {
   const m = std(color, null, 0.12, { emissive: new Color(color), emissiveIntensity: 0.12, side: DoubleSide });
+  m.userData.left = { value: 1 };
   m.onBeforeCompile = (shader) => {
+    shader.uniforms.uFill = { value: fill };
+    shader.uniforms.uLeft = m.userData.left;
+    shader.uniforms.uOpen = { value: open };
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying float vOver;")
-      .replace("#include <begin_vertex>", `#include <begin_vertex>\nvOver = (modelMatrix * vec4(position - vec3(0.0, ${level.toFixed(4)}, 0.0), 0.0)).y;`);
+      .replace("#include <common>", "#include <common>\nuniform vec4 uFill;\nuniform float uLeft;\nuniform bool uOpen;\nvarying float vOver;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        // how high each axis of the vessel points, and with it the lowest and highest place inside
+        vec3 rise = vec3(modelMatrix[0].y, modelMatrix[1].y, modelMatrix[2].y);
+        vec2 ends = rise.y * uFill.xy;
+        float lean = length(rise.xz) * uFill.z;
+        float level = mix(min(ends.x, ends.y) - lean, max(ends.x, ends.y) + lean, uFill.w * uLeft);
+        vOver = dot(rise, position) - (uOpen ? min(level, ends.y - lean) : level);`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying float vOver;")
       .replace("#include <clipping_planes_fragment>", "if (vOver > 0.0) discard;")
@@ -90,10 +102,10 @@ export function tonicMaterial(level = 0.0125, color = "#be343b") {
           vec3 through = transformDirectionByInverseViewMatrix(refract(-geometryViewDir, normal, 0.75), viewMatrix);
           outgoingLight += diffuseColor.rgb * textureLod(envMap, envMapRotation * through, 2.0).rgb * envMapIntensity * (0.25 + 0.9 * deep);
         #endif
-        outgoingLight *= (0.4 + 0.6 * deep) * (gl_FrontFacing ? 0.55 + 0.45 * abs(dot(normal, geometryViewDir)) + 0.8 * smoothstep(-0.0016, -0.0004, vOver) : 0.8);
+        outgoingLight *= (0.4 + 0.6 * deep) * (gl_FrontFacing ? 0.55 + 0.45 * abs(dot(normal, geometryViewDir)) + 0.8 * smoothstep(-0.0016, -0.0004, vOver) : 0.66);
         #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => `tonic${level}`;
+  m.customProgramCacheKey = () => "tonic";
   return m;
 }
 
@@ -178,11 +190,11 @@ export function shieldLooks(): Record<string, [BufferGeometry, MeshStandardMater
   };
 }
 
-// Helmets in head space: the skull is centred near y 0.13, the brow sits at y 0.15.
+// Helmets in head space: skull rx 0.0775 m (~0.088 m with hair), rz 0.097 m (~0.110 m with hair), brow y 0.15 m, crown top y 0.238 m.
 let HELMETS: { leather: BufferGeometry; iron: BufferGeometry; ironTrim: BufferGeometry } | null = null;
 export function helmetParts() {
   if (HELMETS) return HELMETS;
-  const C: V3 = [0, 0.135, -0.008], TILT: V3 = [-0.16, 0, 0], SHAPE: V3 = [1, 1, 1.17];
+  const C: V3 = [0, 0.142, -0.007], TILT: V3 = [-0.12, 0, 0], SHAPE: V3 = [1, 1, 1.2];
   const cap = (r: number, cut: number) => G(new SphereGeometry(r, 28, 16, 0, PI * 2, 0, PI * cut), C, TILT, SHAPE);
   // the rim follows the cap's lower edge
   const rim = (r: number, cut: number, k: number) => {
@@ -193,19 +205,22 @@ export function helmetParts() {
     return ring.translate(...C);
   };
   const leather = merged([
-    colorize(cap(0.122, 0.52), (_x, y) => (y > 0.2 ? 1 : 0.85)),
+    colorize(cap(0.094, 0.5), (_x, y) => (y > 0.2 ? 1 : 0.85)),
     // stitched seams over the crown and a rolled edge
-    ...[0, PI / 2].map((a) => G(new TorusGeometry(0.1235, 0.003, 6, 40, PI), C, [TILT[0], a, 0], SHAPE, 0.7)),
-    colorize(rim(0.122, 0.52, 0.006), 0.8),
+    ...[0, PI / 2].map((a) => G(new TorusGeometry(0.0952, 0.0024, 6, 40, PI), C, [TILT[0], a, 0], SHAPE, 0.7)),
+    colorize(rim(0.094, 0.5, 0.0045), 0.8),
   ]);
   const iron = merged([
-    cap(0.126, 0.55),
-    G(new BoxGeometry(0.02, 0.055, 0.01), [0, 0.118, 0.147], [-0.1, 0, 0]),
+    cap(0.097, 0.52),
+    G(new BoxGeometry(0.014, 0.044, 0.008), [0, 0.122, 0.115], [-0.08, 0, 0]),
   ]);
   const ironTrim = merged([
-    colorize(rim(0.126, 0.55, 0.007)),
-    G(new BoxGeometry(0.014, 0.012, 0.27), [0, 0.258, -0.012], [-0.16, 0, 0]),
+    colorize(rim(0.097, 0.52, 0.005)),
+    // the ridge follows the dome from brow to nape
+    G(new TorusGeometry(0.098, 0.0045, 6, 36, PI), C, [TILT[0], PI / 2, 0], [SHAPE[2], 1, 1]),
   ]);
+  // snug oval fit hugging the skull and hair cleanly
+  for (const g of [leather, iron, ironTrim]) g.translate(-C[0], -C[1], -C[2]).scale(0.95, 1.03, 0.99).translate(C[0], C[1] - 0.002, C[2]);
   return (HELMETS = { leather, iron, ironTrim });
 }
 
@@ -258,7 +273,7 @@ function makeArmor() {
 }
 export const armorParts = () => (ARMOR ??= makeArmor());
 
-// A leather pack for the back, in chest space; and a flask for the off hand, upright in hand space.
+// A leather pack for the back, in chest space; and the flask in the pictures of the bag.
 let BAG: { body: BufferGeometry; trim: BufferGeometry } | null = null;
 export function bagParts() {
   if (BAG) return BAG;

@@ -1,0 +1,256 @@
+// Hair and beards for any head: ribbons of strands laid over the skull, combed by style, then left to hang.
+// Built on the plain head and moved with the face by the same warp.
+import { type BufferGeometry, Float32BufferAttribute, Vector3 } from "three";
+import { PI, TAU, bump, clamp, grid, merged, mix, ramp, sm, tube, type V3 } from "./avatar-geo";
+import type { BeardStyle, HairStyle } from "./face-looks";
+import { hash } from "./avatar-textures";
+
+export interface Skull {
+  point(theta: number, y: number): V3;
+  normal(theta: number, y: number): Vector3;
+  /** half width, reach to the front and to the back, and centre of a slice */
+  slice(y: number): { a: number; f: number; b: number; c: number };
+  temple(theta: number, y: number): number;
+  curve(keys: [number, number][]): (x: number) => number;
+  top: number;
+}
+export interface HairParts { scalp: BufferGeometry; layers: BufferGeometry; locks: BufferGeometry }
+
+const DEG = PI / 180, DOWN = new Vector3(0, -1, 0);
+
+/** where the hair begins, by angle from the front in degrees: rounded over the brow, back at the temples, down before the ear */
+const HAIRLINE: Record<"female" | "male", [number, number][]> = {
+  female: [[0, 0.187], [20, 0.1865], [30, 0.1815], [40, 0.172], [49, 0.157], [58, 0.14], [67, 0.123], [77, 0.119], [88, 0.147], [98, 0.153], [108, 0.136], [118, 0.106], [130, 0.09], [180, 0.08]],
+  male: [[0, 0.187], [12, 0.188], [24, 0.1925], [34, 0.191], [43, 0.181], [51, 0.165], [58, 0.149], [65, 0.131], [72, 0.109], [80, 0.11], [87, 0.14], [96, 0.153], [106, 0.138], [114, 0.106], [126, 0.089], [180, 0.078]],
+};
+export const hairline = (deg: number, female: boolean) => {
+  const keys = HAIRLINE[female ? "female" : "male"], i = keys.findIndex(([d], k) => k > 0 && deg <= d), [d0, y0] = keys[i - 1]!, [d1, y1] = keys[i]!;
+  return mix(y0, y1, (deg - d0) / (d1 - d0));
+};
+
+export function buildHair(style: HairStyle, beard: BeardStyle, female: boolean, skull: Skull): HairParts {
+  const { point, normal, slice, curve, top, temple } = skull,
+    line = curve(HAIRLINE[female ? "female" : "male"]),
+    // how far the hair as a whole stands off the skull, away from its edge
+    volume = { crop: female ? 0.007 : 0.003, balding: 0.0012, bald: 0, tied: 0.0055, bun: 0.0055, braid: 0.0055, swept: 0.009, side: 0.009, curly: 0.011, neck: 0.008, long: 0.008, bob: 0.01 }[style],
+    body = (deg: number, y: number) => volume * ramp(0, 0.034, y - low(deg)) * ramp(0.12, 0.19, y),
+    bald = style === "bald", horseshoe = style === "balding",
+    // what is left on a balding head: a band round the sides and back
+    high = (deg: number) => (horseshoe ? mix(0.12, 0.196, ramp(60, 104, deg)) : top - 0.0006),
+    low = (deg: number) => Math.min(line(deg), high(deg)),
+    neckSide = curve([[-0.2, 0.24], [-0.13, 0.214], [-0.1, 0.174], [-0.075, 0.13], [-0.05, 0.112], [-0.02, 0.102], [0, 0.074], [0.03, 0.06]]),
+    neckBack = curve([[-0.2, 0.158], [-0.13, 0.15], [-0.1, 0.136], [-0.075, 0.12], [-0.05, 0.11], [-0.02, 0.102], [0, 0.07], [0.03, 0.058]]);
+  let id = 0;
+  const r = () => hash(++id * 3.71 + 11.3);
+
+  /** scales p out from the middle of the head until it lies `off` above the skin; cling 1 also draws it in */
+  const lay = (p: Vector3, off: number, cling: number) => {
+    let m: number, cy = p.y, cz = -0.006;
+    const th = Math.atan2(p.x, p.z + 0.008), slim = 1 - temple(th, p.y);
+    off += body(Math.abs(th) / DEG, p.y);
+    if (p.y > 0.15) {
+      cy = 0.15;
+      cz = -0.008;
+      m = Math.hypot(p.x / (0.0775 * slim + off), (p.y - cy) / (0.088 + off), (p.z - cz) / ((p.z > cz ? 0.1085 : 0.086) + off));
+    } else {
+      const s = slice(Math.max(p.y, 0.003)), under = p.y < 0.075, a = Math.max(s.a, under ? neckSide(p.y) : 0),
+        b = Math.max(s.b - s.c - 0.006, under ? neckBack(p.y) : 0.05), f = p.y < -0.01 ? neckBack(p.y) : s.f + s.c + 0.006;
+      m = Math.hypot(p.x / (a * slim + off), (p.z - cz) / ((p.z > cz ? f : b) + off));
+    }
+    const k = m < 1 ? 1 / Math.max(m, 0.2) : mix(1, 1 / m, cling);
+    p.set(p.x * k, cy + (p.y - cy) * k, cz + (p.z - cz) * k);
+    return p;
+  };
+
+  interface Comb { dir: Vector3; len: number; width: number; lift?: number; gravity?: number; cling?: number; curl?: number; seg?: number; taper?: number; shade?: number; /** how much of the strand map is used; less than 1 keeps the ends full */ reach?: number; to?: Vector3; /** how strongly the ends turn in to the neck */ tuck?: number }
+  const ribbon = (root: Vector3, n0: Vector3, o: Comb) => {
+    const { len, width, lift = 0.004, gravity = 0, cling = 1, curl = 0, seg = 6, taper = 0.55, shade = 1, reach = 1, to, tuck = 0 } = o, d = o.dir.clone().normalize(), p = root.clone(),
+      path: Vector3[] = [], seed = r(), turn = r() * TAU, flip = r() > 0.5, tmp = new Vector3();
+    for (let k = 0; k <= seg; k++) {
+      const t = k / seg;
+      path.push(p.clone());
+      // over the crown first, and only then down to the knot
+      if (to) d.copy(to).sub(p).setY((to.y - p.y) * ramp(0.05, -0.05, p.z)).normalize();
+      else d.lerp(DOWN, gravity * t).normalize();
+      if (tuck && t > 0.55) d.lerp(tmp.set(-p.x * 9, -0.5, -0.1), Math.min(1, tuck * (t - 0.55))).normalize();
+      p.addScaledVector(d, len / seg);
+      if (curl) p.add(tmp.set(Math.cos(turn + t * 9) * curl, Math.sin(turn + t * 9) * curl * 0.6, Math.sin(turn * 2 + t * 8) * curl));
+      lay(p, 0.0016 + seed * 0.0036 + lift * Math.sin(PI * Math.min(0.94, (t + 1 / seg) ** 1.15)), p.y > 0.06 ? cling : 0);
+    }
+    const out = new Vector3(), side = new Vector3(), along = new Vector3();
+    const normals: number[] = [], g = grid(1, seg, (u, v, _i, j) => {
+      along.copy(path[Math.min(seg, j + 1)]!).sub(path[Math.max(0, j - 1)]!).normalize();
+      out.copy(path[j]!).sub(tmp.set(0, Math.min(path[j]!.y, 0.15) - 0.01, -0.006)).normalize().lerp(n0, 0.3 * (1 - v)).normalize();
+      side.crossVectors(along, out).normalize();
+      const w = width * (1 - taper * v ** 1.8) * (0.3 + 0.7 * Math.min(1, v * 5)), e = (u - 0.5) * w;
+      tmp.copy(path[j]!).addScaledVector(side, e);
+      const c = (0.58 + 0.56 * seed) * shade, at: V3 = [tmp.x, tmp.y, tmp.z];
+      // shaded as part of one rounded mass, not as a flat strip
+      out.addScaledVector(side, (u - 0.5) * 1.1).normalize();
+      normals.push(out.x, out.y, out.z);
+      return { p: at, uv: [flip ? 1 - u : u, v * reach], c };
+    });
+    g.setAttribute("normal", new Float32BufferAttribute(normals, 3));
+    return g;
+  };
+  // coils and braids lean toward the same rounding
+  const soften = (g: BufferGeometry) => {
+    const p = g.getAttribute("position"), n = g.getAttribute("normal"), v = new Vector3(), q = new Vector3();
+    for (let i = 0; i < p.count; i++) {
+      q.set(p.getX(i), p.getY(i) - Math.min(p.getY(i), 0.15) + 0.012, p.getZ(i) + 0.006).normalize();
+      v.fromBufferAttribute(n, i);
+      if (v.dot(q) < 0) v.negate();
+      v.lerp(q, 0.62).normalize();
+      n.setXYZ(i, v.x, v.y, v.z);
+    }
+    return g;
+  };
+
+  const roots: { p: Vector3; n: Vector3; deg: number; y: number; th: number }[] = [],
+    scatter = (count: number, from = 0.075) => {
+      roots.length = 0;
+      for (let i = 0; i < count; i++) {
+        const y = mix(from, top - 0.001, ((i * 0.7548776662) % 1)), th = ((((i * 0.5698402911) % 1) * 2 - 1) * PI), deg = Math.abs(th) / DEG;
+        if (y < low(deg) + 0.003 || y > high(deg)) continue;
+        const n = normal(th, y);
+        roots.push({ p: new Vector3(...point(th, y)).addScaledVector(n, 0.002), n, deg, y, th });
+      }
+      return roots;
+    },
+    // extra roots along the front edge, so the hair starts in a soft irregular line
+    fringe = (count: number, reach = 62) => Array.from({ length: count }, (_, i) => {
+      const th = (((i + 0.5) / count) * 2 - 1) * reach * DEG + (r() - 0.5) * 0.05, deg = Math.abs(th) / DEG, y = low(deg) + 0.001 + r() * 0.004, n = normal(th, y);
+      return { p: new Vector3(...point(th, y)).addScaledVector(n, 0.001), n, deg, y, th };
+    });
+  const crown: BufferGeometry[] = [], sides: BufferGeometry[] = [], v = (x: number, y: number, z: number) => new Vector3(x, y, z),
+    rand = (k: number) => (r() - 0.5) * 2 * k,
+    cropped = (q: (typeof roots)[number], len: number, width = 0.0075) => ribbon(q.p, q.n, { dir: v(rand(0.35) + q.p.x * 3, -1, q.deg < 60 ? 0.9 : -0.35), len: len * (0.8 + 0.4 * r()) * (q.deg < 60 ? mix(0.4, 1, ramp(0, 0.014, q.y - low(q.deg))) : 1), width, lift: 0.002, seg: 2, taper: 0.75, shade: mix(1.35, 1, ramp(0, 0.02, q.y - low(q.deg))) }),
+    // short fine hairs that escape along the edge of hair combed back
+    baby = () => {
+      for (const q of fringe(110, 76)) sides.push(ribbon(q.p, q.n, { dir: v(q.p.x * 5 + rand(0.9), 0.35 + r(), -0.6), len: 0.008 + 0.013 * r(), width: 0.0055, lift: 0.0004, seg: 2, taper: 0.85, shade: 1.1 }));
+    },
+    // hair pulled tight to one spot at the back
+    gathered = (knot: Vector3) => {
+      baby();
+      for (const q of [...scatter(230), ...fringe(50, 72)]) {
+        const reach = q.p.distanceTo(knot);
+        if (reach < 0.02) continue;
+        crown.push(ribbon(q.p, q.n, { dir: v(0, 0, -1), to: knot, len: Math.min(reach * 0.97, 0.13 + r() * 0.05), width: 0.013, lift: 0.0015 + 0.0015 * r(), seg: 6, taper: 0.7 }));
+      }
+    },
+    tail = (knot: Vector3, len: number, count: number) => {
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * TAU, n = v(Math.cos(a), 0, Math.sin(a) - 0.4).normalize();
+        crown.push(ribbon(knot.clone().addScaledVector(n, 0.006), n, { dir: v(Math.cos(a) * 0.12, 0.15, -1), len: len * (0.8 + 0.3 * r()), width: 0.017, gravity: 0.9, cling: 0, lift: 0.004, seg: 7, taper: 0.7 }));
+      }
+      crown.push(ribbonBand(knot));
+    },
+    ribbonBand = (knot: Vector3) => tube([knot.clone().add(v(0, 0.006, 0.004)), knot.clone().add(v(0, -0.001, -0.007))], { radius: () => 0.0135, seg: 8, shade: () => 0.45, uRep: 1, vRep: 0.1 }),
+    hanging = (hem: number, parting: number, tuck: number) => {
+      baby();
+      for (const q of [...scatter(250, 0.1), ...fringe(40, 74)]) {
+        const s = q.p.x + rand(0.004) >= parting ? 1 : -1, ahead = ramp(0.0, 0.08, q.p.z),
+          sideway = ramp(0.14, 0.2, q.y);
+        crown.push(ribbon(q.p, q.n, {
+          dir: v(s * mix(0.35, 1, sideway), mix(-1, 0.12, sideway), mix(-0.35, -0.55, ahead)), len: q.y - hem + 0.05 * sideway + rand(tuck > 1 ? 0.01 : 0.03), width: 0.022,
+          gravity: 0.75, cling: 0.85, lift: 0.002 + 0.005 * r(), seg: 9, taper: 0.5, curl: 0.0008, reach: 0.84, tuck,
+        }));
+      }
+    };
+
+  if (style === "swept") {
+    baby();
+    for (const q of [...scatter(300), ...fringe(40, 50)]) {
+      const up = ramp(0.165, 0.2, q.y);
+      if (up < 0.35) sides.push(cropped(q, 0.026));
+      else crown.push(ribbon(q.p, q.n, { dir: v(0.35 + q.p.x * 9 + rand(0.25), 0.1, -1), len: mix(0.045, 0.085, ramp(0, 0.09, q.p.z)) * (0.85 + 0.3 * r()), width: 0.015, lift: mix(0.002, 0.009, ramp(-0.01, 0.085, q.p.z)), seg: 6 }));
+    }
+  } else if (style === "side") {
+    const part = 0.032;
+    for (const q of [...scatter(300), ...fringe(40, 52)]) {
+      const s = q.p.x + rand(0.012) > part ? 1 : -1, up = ramp(0.16, 0.195, q.y);
+      if (up < 0.35) sides.push(cropped(q, 0.028));
+      else crown.push(ribbon(q.p, q.n, { dir: v(s, 0.05, mix(-0.75, 0.15, ramp(0.05, 0.095, q.p.z)) + rand(0.15)), len: s > 0 ? 0.045 : 0.075, width: 0.016, gravity: 0.35, lift: mix(0.002, 0.007, ramp(0, 0.09, q.p.z)), seg: 6 }));
+    }
+  } else if (style === "crop" || horseshoe) {
+    for (const q of scatter(horseshoe ? 620 : 520)) (q.y > 0.18 ? crown : sides).push(cropped(q, horseshoe ? 0.022 : female ? 0.034 : 0.02));
+    if (female) for (const q of fringe(22, 56)) crown.push(ribbon(q.p, q.n, { dir: v(0.8, -0.5, 0.2), len: 0.04, width: 0.014, lift: 0.004, gravity: 0.3, seg: 4 }));
+  } else if (style === "curly") {
+    for (const q of [...scatter(230), ...fringe(26, 58)]) {
+      const up = ramp(0.13, 0.2, q.y), a = r() * TAU;
+      crown.push(ribbon(q.p, q.n, { dir: v(Math.cos(a), Math.sin(a) * 0.5 - 0.3, Math.sin(a * 2) - 0.3), len: mix(0.028, 0.055, up), width: 0.013, lift: mix(0.003, 0.011, up) * (0.6 + 0.8 * r()), curl: 0.0045, seg: 7, taper: 0.4 }));
+    }
+  } else if (style === "neck") {
+    for (const q of [...scatter(210), ...fringe(26, 60)]) {
+      const s = q.p.x + rand(0.006) > 0 ? 1 : -1;
+      crown.push(ribbon(q.p, q.n, { dir: v(s * (q.y > 0.19 ? 0.75 : 0.15), 0, -1), len: Math.max(0.05, q.y - 0.012 + (q.p.z + 0.09) * 0.75 + rand(0.02)), width: 0.018, gravity: 0.6, cling: 0.9, lift: 0.003, seg: 8, taper: 0.7 }));
+    }
+  } else if (style === "tied") {
+    const knot = v(0, female ? 0.152 : 0.128, female ? -0.103 : -0.105);
+    gathered(knot);
+    tail(knot, female ? 0.2 : 0.09, female ? 16 : 12);
+  } else if (style === "bun") {
+    const knot = v(0, 0.207, -0.082);
+    gathered(knot);
+    const ball = knot.clone().add(v(0, 0.016, -0.016));
+    // turns of hair wound round the knot
+    for (let k = 0; k < 4; k++) {
+      const tilt = 0.5 + k * 0.75, ring = Array.from({ length: 15 }, (_, i) => {
+        const a = (i / 14) * TAU + k;
+        return ball.clone().add(v(Math.cos(a) * 0.021, Math.sin(a) * Math.cos(tilt) * 0.021, Math.sin(a) * Math.sin(tilt) * 0.019));
+      });
+      crown.push(soften(tube(ring, { radius: () => 0.0135, seg: 7, caps: false, shade: (_t, a) => 0.85 + 0.25 * Math.sin(a * 3), uRep: 1, vRep: 0.28 })));
+    }
+  } else if (style === "braid") {
+    const knot = v(0, 0.088, -0.094);
+    gathered(knot);
+    for (let k = 0; k < 3; k++) {
+      const path = Array.from({ length: 24 }, (_, i) => {
+        const t = i / 23, w = t * TAU * 2.6 + (k * TAU) / 3, slim = 1 - 0.45 * t,
+          p = v(Math.sin(w) * 0.0115 * slim, 0.09 - 0.235 * t, -0.098 + Math.sin(w * 2) * 0.006);
+        return lay(p, 0.013, 0);
+      });
+      crown.push(tube(path, { radius: (t) => 0.0095 * (1 - 0.5 * t), seg: 6, shade: (_t, a) => 0.8 + 0.3 * Math.sin(a * 2), uRep: 1, vRep: 0.28 }));
+    }
+    crown.push(tube([v(0, -0.142, -0.166), v(0, -0.152, -0.168)], { radius: () => 0.0085, seg: 7, shade: () => 0.4, vRep: 0.1 }));
+  } else if (style === "long") hanging(-0.115, 0.012, 0.15);
+  else if (style === "bob") hanging(-0.004, -0.02, 2.2);
+
+  // ---- the close layer on the skin, ragged along the hairline, and the beard: both stay put when the hair sways ----
+  const close: BufferGeometry[] = [];
+  if (!bald) close.push(grid(48, 9, (u, w) => {
+    const th = (u * 2 - 1) * PI, deg = Math.abs(th) / DEG, hi = high(deg), lo = Math.min(hi - 0.0005, low(deg) + 0.0022 * Math.sin(th * 11) + 0.0014 * Math.sin(th * 29 + 1)),
+      y = mix(lo, hi, w ** 1.25), p = point(th, y), n = normal(th, y), d = y - lo, off = (0.0007 + 0.003 * sm(d / 0.02)) * (horseshoe ? ramp(1, 0.85, w) * ramp(0, 0.03, hi - lo) + 0.12 : 1) + body(deg, y) * 0.62;
+    return { p: [p[0] + n.x * off, p[1] + n.y * off, p[2] + n.z * off], uv: [u * 10, d < 0.017 ? (0.3 * d) / 0.017 : 0.3 + (0.7 * (d - 0.017)) / Math.max(0.01, hi - lo - 0.017)], c: 0.5 + 0.25 * sm(d / 0.03) };
+  }, { wrapU: true }));
+  if (beard === "short" || beard === "full" || beard === "moustache") {
+    const full = beard === "full", tuft = (deg: number, y: number, dir: Vector3, len: number, width: number, lift: number) => {
+      const th = deg * DEG, n = normal(th, y), p = new Vector3(...point(th, y)), seed = r(), side = new Vector3().crossVectors(dir.normalize(), n).normalize(), at = new Vector3();
+      close.push(grid(1, 2, (u, w) => {
+        at.copy(p).addScaledVector(dir, len * w).addScaledVector(n, 0.0006 + lift * Math.sin(PI * (0.12 + 0.75 * w))).addScaledVector(side, (u - 0.5) * width * (1 - 0.85 * w ** 1.6) * Math.min(1, 0.25 + w * 3));
+        return { p: [at.x, at.y, at.z], uv: [seed * 9 + (u - 0.5) * 0.3, 1 - w * 0.96], c: 0.7 + 0.45 * seed };
+      }));
+    };
+    if (beard !== "moustache") for (let i = 0; i < (full ? 680 : 620); i++) {
+      const deg = (((i * 0.5698402911) % 1) * 2 - 1) * 80 + rand(4), a = Math.abs(deg), cheek = mix(0.036, 0.098, ramp(16, 78, a)), y = mix(0.004, cheek + 0.004, (i * 0.7548776662) % 1) + rand(0.0035);
+      if (a < 24 && y > 0.0335) continue;
+      const lower = ramp(0.05, 0.005, y);
+      tuft(deg, y, v(Math.sin(deg * DEG) * (0.15 + 0.2 * r()) - deg * 0.002, -1, 0.25 + rand(0.2)), full ? mix(0.016, 0.036, lower * ramp(75, 20, a)) : 0.009, (full ? 0.0042 : 0.0029) * (0.6 + 0.8 * r()), full ? 0.0045 : 0.0016);
+    }
+    for (const s of [-1, 1]) for (let i = 0; i < 22; i++) {
+      const t = i / 21, long = beard !== "short";
+      tuft(s * mix(1.2, 17, t), 0.0595 - 0.007 * t * t + rand(0.001), v(s * mix(0.35, 0.8, t), -1, 0.12), long ? mix(0.01, 0.017, t) : 0.0075, 0.0045, 0.0022);
+      if (long && t > 0.4) tuft(s * mix(12, 22, t), 0.054, v(s * 0.35, -1, 0), 0.013 * (0.7 + t * 0.4), 0.006, 0.002);
+    }
+    // the corners of the mouth join it to the chin
+    if (beard !== "moustache") for (const s of [-1, 1]) for (let i = 0; i < 8; i++) tuft(s * (17 + r() * 5), 0.053 - i * 0.0022, v(s * 0.1, -1, 0.05), 0.009, 0.006, 0.0018);
+  }
+  const speck = () => grid(1, 1, () => ({ p: [0, 0.15, 0] }));
+  return { scalp: close.length ? merged(close) : speck(), layers: sides.length ? merged(sides) : speck(), locks: crown.length ? merged(crown) : speck() };
+}
+/** where a face carries a beard, 0 to 1, by angle from the front in degrees and height */
+export const beardAt = (deg: number, y: number) => {
+  const cheek = mix(0.037, 0.1, ramp(14, 82, deg));
+  if (deg < 23 && y > 0.0365 && y < 0.055) return 0;
+  return clamp(Math.max(ramp(cheek + 0.012, cheek - 0.008, y) * ramp(96, 82, deg), deg < 62 ? bump(y - 0.0605, 0.006) * ramp(25, 17, deg) : 0));
+};

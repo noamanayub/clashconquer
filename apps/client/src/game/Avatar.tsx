@@ -8,6 +8,7 @@ import {
   type ColorRepresentation,
   DoubleSide,
   Group,
+  type Material,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -23,32 +24,42 @@ import {
 import {
   CAPE_COLORS,
   DRINK_TIME_MS,
-  ELEMENT_COLORS,
-  HAIR_COLORS,
   ITEM_DEFINITIONS,
   SKIN_COLORS,
+  STRIKE_CONTACT_MS,
   isArtisanGear,
   isPotion,
   isShield,
   weaponAbility,
-  type Appearance,
   type PublicEquippedItems,
 } from "@clash/shared";
+import { DODGE_TIME } from "@clash/shared/motion";
 import { SwordRibbon } from "./Vfx";
 import { ATTACK_TIME, BOXING_STANCE_TIMEOUT_MS, REACH_TIME, combat, reach, type PunchKind } from "./doors";
 import { seated } from "./seats";
 import { SCALE, gait, gaitPhaseDistance } from "./gait";
 import { HIP_X, SHOULDER_X, body, type BodyMat } from "./avatar-body";
-import { Cloth, type ClothSurface } from "./avatar-cloth";
+import { bodyShape, fitted, warpPoint, type BodyShape } from "./body-shape";
+import { humanBody, linenMaterial } from "./human-body";
+import { Cloth, skirtSkeleton, type ClothSurface } from "./avatar-cloth";
+import { outfitBody } from "./outfit-cuts";
+import { clothMaterial, outfitMaterials, type Outfit } from "./outfits";
 import { simplified } from "./avatar-lod";
 import { PI, mix, type V3 } from "./avatar-geo";
-import { armorParts, bagParts, flaskParts, gearMats, helmetParts, isSword, shieldLooks, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
-import { EYE, eyeTexture, faceTexture, headParts, skeletonFaceTexture } from "./avatar-head";
+import { armorParts, bagParts, gearMats, helmetParts, isSword, shieldLooks, swordMaterials, type SwordId } from "./avatar-gear";
+import { eyeTexture, faceSurface, headParts, neckGeometry } from "./avatar-head";
+import { playerLook, type FaceLook } from "./face-looks";
+import { skeletonMaterials, skeletonParts, type SkeletonPart } from "./skeleton-body";
 import { SHEATH, SWORD_GRIP, hands, shoes, sword } from "./avatar-parts";
 import { canvasTexture, capeTexture, nrm, sharedTexture, strandTexture, tex } from "./avatar-textures";
+import { levelBlade, lowestPart, rollParts, rollPose, type RollPart } from "./avatar-roll";
+import { buildUsed, poseUsing } from "./avatar-using";
+import { BACK, CORK_POP, SWAP, usingKind } from "./using";
 import { buildNpcGear, type RoleGear } from "./npc-gear";
 import { createGearModel } from "./GearModel";
 import { ShieldBarrier } from "./ShieldBarrier";
+import { playerBody, playerDress, type AvatarLook } from "./player-look";
+import { isBackhand } from "./first-person-swing";
 
 export type { RoleGear };
 export type AnimationName = "Idle" | "Walk" | "Run" | "Jump" | "Dodge" | "Punch" | "Kick" | "Block" | "Hit" | "KO" | "Victory";
@@ -58,11 +69,13 @@ export interface NpcAvatarPose {
   punch: number;
   leftPunch: boolean;
   recovery?: "bandaging" | "drinking";
+  /** how far the drink has come, from 0 to 1 */
+  drink?: number;
   cropWork?: { action: "sow" | "water" | "cut"; amount: number };
 }
 
 export interface AvatarProps {
-  appearance: Appearance;
+  appearance: AvatarLook;
   equipment?: PublicEquippedItems;
   animation?: AnimationName;
   sprinting?: boolean;
@@ -85,7 +98,7 @@ export interface AvatarProps {
 // Lightweight subsurface warmth & rim-highlight shader injection on MeshStandardMaterial:
 // looks warmer and more heroic than heavy MeshPhysicalMaterial while running ~2x faster on GPU!
 function applySkinRim(mat: MeshStandardMaterial, tintHex: string) {
-  const rimTint = new Color(tintHex).lerp(new Color("#ff986e"), 0.55);
+  const rimTint = new Color(tintHex).multiply(new Color("#ffa488"));
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSkinWarm = { value: rimTint };
     shader.fragmentShader = shader.fragmentShader
@@ -104,7 +117,7 @@ function applySkinRim(mat: MeshStandardMaterial, tintHex: string) {
   return mat;
 }
 function applyHairSheen(mat: MeshStandardMaterial, hairHex: string) {
-  const sheenTint = new Color(hairHex).lerp(new Color("#fff2dd"), 0.42);
+  const sheenTint = new Color(hairHex).lerp(new Color("#fff2dd"), 0.14);
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uHairSheen = { value: sheenTint };
     shader.fragmentShader = shader.fragmentShader
@@ -143,7 +156,6 @@ function applyWoolNap(mat: MeshStandardMaterial, hex: string) {
 }
 
 // ---- materials (cached per look) ----
-const IRIS: Record<Appearance["skin"], string> = { sunlit: "#6a4526", umber: "#4a2f1c", porcelain: "#4f7fa8" };
 type MatKey =
   | BodyMat
   | "face" | "flesh" | "eye" | "brow" | "scalp" | "hairCard"
@@ -153,17 +165,17 @@ type Mats = Record<MatKey, MeshStandardMaterial>;
 type Surface = Parameters<typeof tex>[0];
 const matCache = new Map<string, Mats>();
 
-export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
-  const skeleton = !!roleGear?.skeleton;
-  const outfit = roleGear?.outfit;
+export function avatarMaterials(a: AvatarLook, roleGear?: RoleGear): Mats {
+  const skeleton = !!roleGear?.skeleton, look = roleGear?.face ?? playerLook(a);
+  const outfit = roleGear?.outfit, wear = outfit && "cut" in outfit ? outfit : null;
   const skinHex = skeleton ? "#dcd2b4" : (roleGear?.skinHex ?? SKIN_COLORS[a.skin]);
   const outfitKey = outfit
-    ? `${outfit.jerkin}|${outfit.shirt}|${outfit.trousers}|${outfit.boot}|${outfit.mantle}|${outfit.strap ?? ""}|${outfit.metal ?? ""}`
+    ? `${outfit.jerkin}|${outfit.shirt}|${outfit.trousers}|${outfit.boot}|${outfit.mantle}|${outfit.strap ?? ""}|${outfit.metal ?? ""}|${wear?.cut ?? ""}`
     : "hero";
-  const key = `${a.cape}|${a.hair}|${a.skin}|${skinHex}|${skeleton}|${outfitKey}`;
+  const key = `${a.cape}|${a.hair}|${a.skin}|${skinHex}|${skeleton}|${outfitKey}|${look.key}`;
   let m = matCache.get(key);
   if (m) return m;
-  const hairHex = skeleton ? "#2b2623" : HAIR_COLORS[a.hair],
+  const hairHex = skeleton ? "#2b2623" : look.hairHex,
     capeHex = skeleton ? (outfit?.mantle ?? "#3b1717") : (outfit?.mantle ?? CAPE_COLORS[a.cape]),
     // every avatar geometry carries vertex colours (seams, wear, contact shading)
     std = (color: ColorRepresentation, surface: Surface | null, roughness: number, extra: object = {}) =>
@@ -193,12 +205,6 @@ export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
         }),
         hairHex,
       ),
-    pores = sharedTexture("skin:face-normal", () => {
-      const t = nrm("skin").clone();
-      t.repeat.set(18, 9);
-      t.needsUpdate = true;
-      return t;
-    }),
     nap = sharedTexture("wool:cloth-normal", () => {
       const t = nrm("wool").clone();
       t.repeat.set(6, 13);
@@ -208,14 +214,10 @@ export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
 
   m = {
     skin: skin(),
-    face: skeleton
-      ? skin({ color: "#ffffff", map: skeletonFaceTexture(skinHex), normalMap: pores, normalScale: new Vector2(0.35, 0.35), alphaTest: 0.5 })
-      : skin({ color: "#ffffff", map: faceTexture(skinHex), normalMap: pores, normalScale: new Vector2(0.28, 0.28), alphaTest: 0.5 }),
+    face: skin({ color: "#ffffff", alphaTest: 0.5, ...faceSurface(look, roleGear && !roleGear.player ? 512 : 1024) }),
     flesh: skin({ side: DoubleSide }),
-    eye: skeleton
-      ? new MeshStandardMaterial({ color: "#ff1100", emissive: new Color("#ff2200"), emissiveIntensity: 2.8, roughness: 0.2 })
-      : new MeshStandardMaterial({ map: eyeTexture(IRIS[a.skin]), roughness: 0.08, metalness: 0.12, envMapIntensity: 1.8, vertexColors: true }),
-    brow: std(new Color(hairHex).lerp(new Color("#191411"), 0.45), null, 0.68, { side: DoubleSide }),
+    eye: new MeshStandardMaterial({ map: eyeTexture(look.iris), roughness: 0.08, metalness: 0.12, vertexColors: true }),
+    brow: std(look.browHex, null, 0.68, { side: DoubleSide }),
     scalp: hair(false),
     hairCard: hair(true),
     jerkin: std(outfit?.jerkin ?? "#5c3e28", "leather", 0.58),
@@ -233,6 +235,11 @@ export function avatarMaterials(a: Appearance, roleGear?: RoleGear): Mats {
     scabbard: std("#35261e", "leather", 0.55),
     cape: applyWoolNap(new MeshStandardMaterial({ map: capeTexture(capeHex), normalMap: nap, normalScale: new Vector2(1.2, 1.2), alphaTest: 0.5, side: DoubleSide, roughness: 0.94 }), capeHex),
   };
+  if (wear) { Object.assign(m, outfitMaterials(wear)); m.shoe = m.boot; }
+  else if (!skeleton) {
+    const cloth = { jerkin: "leather", mantle: "wool", shirt: "linen", trousers: "twill", strap: "leather", boot: "leather" } as const;
+    for (const slot of Object.keys(cloth) as (keyof typeof cloth)[]) m[slot] = clothMaterial(cloth[slot], `#${m[slot].color.getHexString()}`, 0.36);
+  }
   matCache.set(key, m);
   return m;
 }
@@ -260,7 +267,7 @@ const SHEATHED = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), SHEAT
   { at: HELD_AT, rotation: HELD } = SWORD_GRIP,
   HAIR_PIVOT = 0.15;
 
-function buildRig(mats: Mats, includeNpcGear = false) {
+function buildRig(mats: Mats, look: FaceLook, includeNpcGear = false, undead = false, shape: BodyShape = bodyShape("average"), wear: Outfit | null = null, bare = false) {
   const root = new Group();
   root.scale.setScalar(S);
   const pivot = grp(root, [0, 0.93, 0]),
@@ -269,19 +276,21 @@ function buildRig(mats: Mats, includeNpcGear = false) {
     head = grp(chest, [0, 0.55, 0]);
 
   // head: sculpted face, real eyeballs behind the lids, ears, brows, layered hair
-  const H = headParts();
+  const H = headParts(look, includeNpcGear);
   add(head, H.face, mats.face);
   add(head, H.flesh, mats.flesh);
   add(head, H.brows, mats.brow, false);
   const scalpMesh = add(head, H.scalp, mats.scalp);
   const eyes = [-1, 1].map((s) => {
       const eye = add(head, H.eye, mats.eye, false);
-      eye.position.set(s * EYE.x, EYE.y, EYE.z);
+      eye.position.set(s * H.eyeAt[0], H.eyeAt[1], H.eyeAt[2]);
+      eye.scale.setScalar(H.eyeScale);
       return eye;
     }),
     lids = [-1, 1].map((s, i) => {
       const lid = add(head, H.lid[i], mats.flesh, false);
-      lid.position.set(s * EYE.x, EYE.y, EYE.z);
+      lid.position.set(s * H.eyeAt[0], H.eyeAt[1], H.eyeAt[2]);
+      lid.scale.setScalar(H.eyeScale);
       return lid;
     }),
     // the longer hair sways about the crown
@@ -290,7 +299,7 @@ function buildRig(mats: Mats, includeNpcGear = false) {
 
   const [handL, handR] = hands(), feet = shoes();
   const arm = (s: number) => {
-    const shoulder = grp(chest, [s * SHOULDER_X, 0.43, 0]),
+    const shoulder = grp(chest, [s * (SHOULDER_X + shape.shoulder), 0.43, 0]),
       elbow = grp(shoulder, [0, -0.29, 0]),
       hand = grp(elbow, [0, -0.26, 0]),
       fist = add(hand, s < 0 ? handL : handR, mats.skin);
@@ -307,19 +316,32 @@ function buildRig(mats: Mats, includeNpcGear = false) {
   };
   const aL = arm(-1), aR = arm(1), lL = leg(-1), lR = leg(1);
 
+  // the dead keep the rig but not the flesh; hands and head stay, unseen, so the poses need not know
+  if (undead) root.traverse((o) => { if (o instanceof Mesh) o.visible = false; });
+
   // body and clothes: continuous skinned meshes, so joints bend without gaps
   root.updateWorldMatrix(true, true);
-  const skeleton = new Skeleton([
+  const bones = [
     hips, chest, head,
     aL.shoulder, aL.elbow, aL.hand,
     aR.shoulder, aR.elbow, aR.hand,
     lL.thigh, lL.knee, lL.foot,
     lR.thigh, lR.knee, lR.foot,
-  ]);
-  for (const [m, geo] of Object.entries(body())) {
-    const mesh = new SkinnedMesh(geo, mats[m as BodyMat]);
+  ], skeleton = wear?.skirt ? skirtSkeleton(bones) : new Skeleton(bones);
+  const worn: [string, BufferGeometry, Material][] = undead
+    ? Object.entries(skeletonParts()).map(([m, geo]) => [m, geo, skeletonMaterials()[m as SkeletonPart]])
+    : bare
+      // few fight at once, and the lighter linen lets skin through at the waist
+      ? Object.entries(humanBody(shape)).map(([m, geo]) => [m, m === "neck" ? neckGeometry(geo, look) : geo, m === "shorts" || m === "top" ? linenMaterial() : mats.skin])
+      // lighter first, then fitted, so the slow simplifier runs once for all builds
+      : Object.entries(wear ? outfitBody(wear.cut) : body()).map(([m, geo]) => {
+        const fit = fitted(simplified(geo, includeNpcGear), shape);
+        return [m, m === "skin" ? neckGeometry(fit, look) : fit, mats[m as BodyMat]];
+      });
+  for (const [m, geo, mat] of worn) {
+    const mesh = new SkinnedMesh(geo, mat);
     mesh.name = m;
-    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.castShadow = mesh.receiveShadow = m !== "glow";
     root.add(mesh);
     mesh.bind(skeleton);
   }
@@ -371,24 +393,21 @@ function buildRig(mats: Mats, includeNpcGear = false) {
     shields[id] = piece(aL.hand, look, [-0.07, 0.08, 0], -PI / 2);
     backShields[id] = piece(chest, look, [0, 0.24, -0.178], PI);
   }
-  // the flask is held by its neck: the neck runs through the fist and out past the thumb
-  const FL = flaskParts(), tonic = tonicMaterial(),
-    flask = piece(aL.hand, [[FL.tonic, tonic], [FL.glass, gm.glass]], [-HELD_AT[0], HELD_AT[1], -0.058]),
-    cork = add(flask, FL.cork, gm.cork);
-  flask.rotation.x = PI / 2;
+  const { used, cork } = buildUsed(aL, aR, !includeNpcGear);
   const HM = helmetParts(), AR = armorParts();
+  const onChest = (g: BufferGeometry) => fitted(g, shape, [0, 0.99, 0]), onThigh = (g: BufferGeometry, i: number) => fitted(g, shape, [i ? HIP_X : -HIP_X, 0.91, 0]), onKnee = (g: BufferGeometry, i: number) => fitted(g, shape, [i ? HIP_X : -HIP_X, 0.48, 0]);
   const helmets: Record<string, Object3D> = {
     leather_helmet: piece(head, [[HM.leather, gm.leather]]),
     iron_helmet: piece(head, [[HM.iron, gm.steel], [HM.ironTrim, gm.brass]]),
   };
   const armor: Record<string, Object3D> = {
-    leather_tunic: piece(chest, [[AR.tunic, gm.tan], [AR.tunicTrim, gm.leather]]),
-    chest_armor: piece(chest, [[AR.cuirass, gm.steel], [AR.cuirassTrim, gm.brass]]),
-    guard_uniform: piece(chest, [[AR.coat, gm.red], [AR.coatTrim, gm.steel]]),
+    leather_tunic: piece(chest, [[onChest(AR.tunic), gm.tan], [onChest(AR.tunicTrim), gm.leather]]),
+    chest_armor: piece(chest, [[onChest(AR.cuirass), gm.steel], [onChest(AR.cuirassTrim), gm.brass]]),
+    guard_uniform: piece(chest, [[onChest(AR.coat), gm.red], [onChest(AR.coatTrim), gm.steel]]),
   };
   const greaves: Record<string, Object3D[]> = {
-    leather_pants: [lL, lR].map((leg) => piece(leg.thigh, [[AR.greave, gm.leather]])),
-    iron_pants: [lL, lR].flatMap((leg) => [piece(leg.thigh, [[AR.greave, gm.steel]]), piece(leg.knee, [[AR.kneeCop, gm.steel]])]),
+    leather_pants: [lL, lR].map((leg, i) => piece(leg.thigh, [[onThigh(AR.greave, i), gm.leather]])),
+    iron_pants: [lL, lR].flatMap((leg, i) => [piece(leg.thigh, [[onThigh(AR.greave, i), gm.steel]]), piece(leg.knee, [[onKnee(AR.kneeCop, i), gm.steel]])]),
   };
   const BG = bagParts(), bag = piece(chest, [[BG.body, gm.leather], [BG.trim, gm.brass]], [0, 0.2, -0.235]);
 
@@ -407,7 +426,7 @@ function buildRig(mats: Mats, includeNpcGear = false) {
 
   root.traverse((o) => {
     if (!(o instanceof Mesh)) return;
-    o.geometry = simplified(o.geometry, includeNpcGear);
+    if (!(o instanceof SkinnedMesh) && !o.geometry.userData.final) o.geometry = simplified(o.geometry, includeNpcGear);
     // buckles, fingers and trims are lost inside the body's own shadow
     if (!(o instanceof SkinnedMesh) && o.castShadow) {
       if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
@@ -417,8 +436,8 @@ function buildRig(mats: Mats, includeNpcGear = false) {
 
   const proxy = (parent: Object3D, pos: V3, r: number, to?: V3) => ({ o: grp(parent, pos), end: to && grp(parent, to), r });
   const colliders = [
-    proxy(chest, [-0.075, 0.33, -0.005], 0.125, [0.075, 0.33, -0.005]),
-    proxy(chest, [-0.06, 0.14, 0], 0.118, [0.06, 0.14, 0]), proxy(hips, [0, -0.02, 0], 0.147),
+    proxy(chest, [-0.075, 0.33, -0.005], 0.125 * shape.chest[2], [0.075, 0.33, -0.005]),
+    proxy(chest, [-0.06, 0.14, 0], 0.118 * Math.max(...shape.ribs), [0.06, 0.14, 0]), proxy(hips, [0, -0.02, 0], 0.147 * Math.max(...shape.hips)),
     ...[lL, lR].flatMap((l) => [proxy(l.thigh, [0, -0.1, 0], 0.11, [0, -0.2, 0]), proxy(l.thigh, [0, -0.2, 0], 0.1, [0, -0.43, 0]), proxy(l.knee, [0, 0, 0], 0.085, [0, -0.32, 0])]),
     ...[aL, aR].flatMap((a) => [proxy(a.shoulder, [0, -0.08, 0], 0.085), proxy(a.shoulder, [0, -0.08, 0], 0.065, [0, -0.29, 0]), proxy(a.elbow, [0, 0, 0], 0.055, [0, -0.3, 0])]),
   ];
@@ -439,6 +458,11 @@ function buildRig(mats: Mats, includeNpcGear = false) {
     }),
     capeOverSheath = capeAnchors(true), capeOverBack = capeAnchors(false),
     tabardA = Array.from({ length: 5 }, (_, i) => new Vector3((i / 4 - 0.5) * 0.15, 0.04, 0.119));
+  // the cloth hangs from the build it is worn on
+  for (const p of [...capeOverSheath, ...capeOverBack, ...tabardA]) {
+    const [x, , z] = warpPoint(p.x, p.y + 0.99, p.z, 0, shape, [0, 0, 0]);
+    p.set(x, p.y, z);
+  }
 
   // corners of the shoes (either foot), used to keep the lowest one on the ground
   const soleCorners: Vector3[] = [];
@@ -450,7 +474,7 @@ function buildRig(mats: Mats, includeNpcGear = false) {
         for (const z of [box.min.z, box.max.z]) soleCorners.push(new Vector3(x, y, z));
   }
 
-  const contact = { inverse: new Matrix4(), transform: new Matrix4(), point: new Vector3() },
+  const contact = { low: [0, 0], inverse: new Matrix4(), transform: new Matrix4(), point: new Vector3() },
     backPlane = { point: new Vector3(), normal: new Vector3(), up: new Vector3(), cover: null as ClothSurface["cover"] },
     frontPlane = { point: new Vector3(), normal: new Vector3() };
 
@@ -471,11 +495,16 @@ function buildRig(mats: Mats, includeNpcGear = false) {
     return mesh;
   });
 
-  const gear = { swordR, swordL, shields, backShields, flask, cork, tonic, helmets, armor, greaves, bag };
+  const gear = { swordR, swordL, shields, backShields, used, cork, helmets, armor, greaves, bag };
+  // the body always meets the ground; the shield and what is on the back only while they are carried
+  const bodyParts = rollParts({ root, hips, chest, head, aL, aR, lL, lR }),
+    shieldRims: RollPart[] = [[aL.hand, -0.09, 0.36, 0, 0.02], [aL.hand, -0.09, -0.26, 0, 0.02], [aL.hand, -0.09, 0.08, 0.24, 0.02], [aL.hand, -0.09, 0.08, -0.24, 0.02]],
+    packCorners = [-1, 1].flatMap((x): RollPart[] => [[bag, x * 0.13, 0.13, -0.05, 0.02], [bag, x * 0.13, -0.13, -0.05, 0.02]]),
+    roll = { body: bodyParts, shield: [...bodyParts, ...shieldRims], pack: [...bodyParts, ...packCorners], both: [...bodyParts, ...shieldRims, ...packCorners] };
   return {
     root, pivot, hips, chest, head, hair, scalpMesh, eyes, lids, blade, bladeMeshes,
     wield, scabbard, gear, npc, aL, aR, lL, lR, colliders, cape, tabard, capeOverSheath, capeOverBack, tabardA,
-    sheathProxy, soleCorners, contact, backPlane, frontPlane, footShadows,
+    sheathProxy, soleCorners, roll, contact, backPlane, frontPlane, footShadows,
   };
 }
 
@@ -485,40 +514,6 @@ type Pose = Record<(typeof K)[number], number>;
 const LEG_KEYS = new Set<string>(["tL", "tR", "kL", "kR", "fL", "fR", "bob"]);
 const zero = (): Pose => Object.fromEntries(K.map((k) => [k, 0])) as Pose;
 const sm = (x: number) => x * x * (3 - 2 * x);
-
-// Drinking, in chest space: two-bone IK puts the wrist in front of the chin with the elbow dropped
-// out to the side, and the hand turns its thumb side (where the flask neck comes out) to the lips.
-const DRINK = {
-  down: new Vector3(0, -1, 0), wrist: new Vector3(), mouth: new Vector3(0, 0.6, 0.11), out: new Vector3(-0.5, -1, 0),
-  dir: new Vector3(), bend: new Vector3(), elbow: new Vector3(), upper: new Vector3(), lower: new Vector3(), local: new Vector3(),
-  x: new Vector3(), y: new Vector3(), z: new Vector3(), m: new Matrix4(),
-  shoulderQ: new Quaternion(), elbowQ: new Quaternion(), handQ: new Quaternion(), parentQ: new Quaternion(),
-};
-function drinkingArm(arm: { shoulder: Object3D; elbow: Object3D; hand: Object3D }, blend: number, tip: number) {
-  const p = DRINK, U = 0.29, L = 0.26;
-  p.wrist.set(-0.05, 0.5 + 0.05 * tip, 0.19 - 0.02 * tip);
-  p.dir.copy(p.wrist).sub(arm.shoulder.position);
-  const dist = p.dir.length();
-  p.dir.normalize();
-  const along = (U * U - L * L + dist * dist) / (2 * dist);
-  p.bend.copy(p.out).normalize().addScaledVector(p.dir, -p.out.dot(p.dir) / p.out.length()).normalize();
-  p.elbow.copy(arm.shoulder.position).addScaledVector(p.dir, along).addScaledVector(p.bend, Math.sqrt(Math.max(0, U * U - along * along)));
-  p.upper.copy(p.elbow).sub(arm.shoulder.position).normalize();
-  p.lower.copy(p.wrist).sub(p.elbow).normalize();
-  p.shoulderQ.setFromUnitVectors(p.down, p.upper);
-  p.local.copy(p.lower).applyQuaternion(p.parentQ.copy(p.shoulderQ).invert());
-  p.elbowQ.setFromUnitVectors(p.down, p.local);
-  // hand frame: +y back along the forearm, +z (thumb) toward the lips, tipping down as it pours
-  p.z.copy(p.mouth).sub(p.wrist).normalize();
-  p.z.y -= 0.6 * tip;
-  p.z.normalize();
-  p.y.copy(p.lower).negate().addScaledVector(p.z, p.lower.dot(p.z)).normalize();
-  p.x.crossVectors(p.y, p.z);
-  p.handQ.setFromRotationMatrix(p.m.makeBasis(p.x, p.y, p.z)).premultiply(p.parentQ.copy(p.shoulderQ).multiply(p.elbowQ).invert());
-  arm.shoulder.quaternion.slerp(p.shoulderQ, blend);
-  arm.elbow.quaternion.slerp(p.elbowQ, blend);
-  arm.hand.quaternion.slerp(p.handQ, blend);
-}
 
 // Analytical two-bone boxing IK (zero GC): maps root-local wrist targets, elbow pole hints,
 // and thumb direction directly into chest-local bone space so guard hands glue tightly to the
@@ -609,10 +604,13 @@ function solveBoxingArmIK(
   arm.hand.quaternion.slerp(p.haQ, blend);
 }
 
+/** an eased step from 0 to 1 between two moments */
+const during = (at: number, from: number, to: number) => sm(Math.max(0, Math.min(1, (at - from) / (to - from))));
+
 // Asymmetric boxing punch kinematics: tight anticipation coil -> hip-led whip snap -> crisp impact hold -> tight guard retraction
 function evalPunchPhases(at: number, kind: PunchKind) {
   const out = BOX_IK.punchOut;
-  const dur = kind === "jab" ? 0.40 : kind === "cross" ? 0.46 : 0.48;
+  const dur = kind === "jab" ? 0.44 : 0.52;
   out.dur = dur;
   if (at < 0 || at >= dur) {
     out.active = false;
@@ -622,8 +620,8 @@ function evalPunchPhases(at: number, kind: PunchKind) {
   const u = at / dur;
   out.active = true;
   out.u = u;
-  const loadPeak = kind === "jab" ? 0.10 : 0.14;
-  const launchEnd = kind === "jab" ? 0.27 : kind === "cross" ? 0.32 : 0.35;
+  const loadPeak = (kind === "jab" ? 0.05 : 0.07) / dur;
+  const launchEnd = STRIKE_CONTACT_MS / 1000 / dur; // the server lets the blow land at this moment
   const holdEnd = launchEnd + 0.09;
 
   out.coil =
@@ -664,7 +662,6 @@ function evalPunchPhases(at: number, kind: PunchKind) {
   return out;
 }
 
-const MIRROR = [-1, 1, 1] as const;
 const Avatar = memo(function Avatar({
   appearance,
   equipment,
@@ -673,15 +670,18 @@ const Avatar = memo(function Avatar({
   animated = true,
   reaching = false,
   highDetail = true,
-  roleGear,
+  roleGear: role,
   npcPose,
   sleeping,
   shieldStamina,
   reducedMotion,
 }: AvatarProps) {
-  const hasNpcGear = !!roleGear;
+  const roleGear = role ?? playerDress(appearance, equipment), hasNpcGear = !roleGear.player;
+  const look = roleGear.face ?? playerLook(appearance), undead = !!roleGear.skeleton;
+  const { shape, height } = roleGear.body ?? playerBody(appearance), tall = useMemo(() => [-height, height, height] as const, [height]);
   const mats = useMemo(() => avatarMaterials(appearance, roleGear), [appearance, roleGear]),
-    rig = useMemo(() => buildRig(mats, hasNpcGear), [mats, hasNpcGear]),
+    wear = roleGear?.outfit && "cut" in roleGear.outfit ? roleGear.outfit : null,
+    rig = useMemo(() => buildRig(mats, look, hasNpcGear, undead, shape, wear, roleGear?.bare), [mats, look, hasNpcGear, undead, shape, wear, roleGear?.bare]),
     outer = useRef<Group>(null),
     barrier = useRef<Mesh>(null),
     st = useRef({
@@ -727,6 +727,9 @@ const Avatar = memo(function Avatar({
       bank: 0,
       sprintBlend: 0,
       boxingBlend: 0,
+      /** 1 while rolling, fading once back on the feet; `turn` is how far the body has gone over */
+      rolled: 0,
+      turn: 0,
     });
 
   useEffect(() => {
@@ -742,7 +745,8 @@ const Avatar = memo(function Avatar({
     () => () => {
       [rig.cape, rig.tabard].forEach((c) => c.geo.dispose());
       rig.footShadows.forEach((mesh) => { mesh.geometry.dispose(); mesh.material.dispose(); });
-      rig.gear.tonic.dispose();
+      rig.gear.used.dispose();
+      rig.root.traverse((o) => { if (o instanceof SkinnedMesh) o.skeleton.dispose(); });
     },
     [rig],
   );
@@ -763,8 +767,7 @@ const Avatar = memo(function Avatar({
         rig.hair.visible = false;
         rig.scalpMesh.visible = false;
       } else {
-        rig.hair.visible = true;
-        rig.scalpMesh.visible = true;
+        rig.hair.visible = rig.scalpMesh.visible = !wear?.covers.includes("hair");
       }
       if (r.showCape === false) rig.cape.mesh.visible = false;
       if (r.showTabard === false) rig.tabard.mesh.visible = false;
@@ -776,8 +779,9 @@ const Avatar = memo(function Avatar({
       rig.hair.visible = true;
       rig.scalpMesh.visible = true;
     } else {
-      rig.hair.visible = true;
-      rig.scalpMesh.visible = true;
+      rig.hair.visible = rig.scalpMesh.visible = !wear?.covers.includes("hair");
+      rig.cape.mesh.visible = r.showCape !== false;
+      rig.tabard.mesh.visible = r.showTabard !== false;
     }
 
     if (!r?.tool) {
@@ -792,19 +796,17 @@ const Avatar = memo(function Avatar({
     g.swordL.meshes.forEach((mesh) => { mesh.visible = isSword(off); });
     for (const [id, o] of Object.entries(g.shields)) o.visible = off === id;
     for (const [id, o] of Object.entries(g.backShields)) o.visible = back === id;
-    g.flask.visible = isPotion(off);
-    const element = off ? ITEM_DEFINITIONS[off].element : undefined;
-    g.tonic.color.set(element ? ELEMENT_COLORS[element] : "#be343b");
-    g.tonic.emissive.copy(g.tonic.color);
 
     // the scabbard carries a spare sword from the back slot; without equipment data, the hero's own
-    const sheathed: SwordId | null = (r?.showScabbard === false) ? null : (!e ? "sword" : isSword(back) ? back : null);
+    const sheathed: SwordId | null = (r?.showScabbard === false) ? null : (!e ? (r?.player ? "wooden_sword" : "sword") : isSword(back) ? back : null);
     rig.blade.visible = sheathed !== null;
     if (sheathed) dress(rig.bladeMeshes, sheathed);
 
     for (const [id, o] of Object.entries(g.helmets)) o.visible = (e?.helmet === id) && !r?.hat;
-    for (const [id, o] of Object.entries(g.armor)) o.visible = e?.chest === id;
-    for (const [id, list] of Object.entries(g.greaves)) list.forEach((o) => (o.visible = e?.pants === id));
+    // a shop's clothes go over the armor, which would come through them
+    const over = !!r?.player && !!wear;
+    for (const [id, o] of Object.entries(g.armor)) o.visible = e?.chest === id && !over;
+    for (const [id, list] of Object.entries(g.greaves)) list.forEach((o) => (o.visible = e?.pants === id && !over));
     const bag = !!back && ITEM_DEFINITIONS[back].category === "bag";
     g.bag.visible = bag;
     const size = back === "leather_satchel" ? 0.8 : back === "royal_pack" || back === "infinite_bag" ? 1.12 : 1;
@@ -812,10 +814,10 @@ const Avatar = memo(function Avatar({
     g.bag.position.z = -0.157 - 0.071 * size; // its straps rest on the cape, whatever its size
     // a pack or shield takes the scabbard's place on the back and holds the cape flat beneath it
     const carried = bag || isShield(back);
-    rig.scabbard.visible = r?.showScabbard !== false && !carried;
+    rig.scabbard.visible = r?.showScabbard !== false && !carried && !(over && !sheathed);
     rig.sheathProxy.r = rig.scabbard.visible ? 0.03 : 0;
     rig.backPlane.cover = bag ? { bottom: 0.2 - 0.16 * size, half: 0.145 * size, gap: 0.008 } : carried ? { bottom: 0.02, half: 0.17, gap: 0.008 } : null;
-  }, [rig, equipment, roleGear]);
+  }, [rig, equipment, roleGear, wear]);
 
   const mainGear = equipment?.weapon, offhandGear = equipment?.offhand, backGear = equipment?.back;
   useEffect(() => {
@@ -909,14 +911,13 @@ const Avatar = memo(function Avatar({
     const hasSwordL = isSword(equipment?.offhand) || !!weaponAbility(equipment?.offhand);
     const nowMs = performance.now();
     // Boxing stance stays up for 4 seconds after the last bare-hand punch, then smoothly relaxes back to normal posture
-    const inBoxingWindow = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
+    const inBoxingWindow = (combat.boxingStance || (hasShieldL && !equipment?.weapon)) && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
     if (reaching && combat.boxingStance && !inBoxingWindow) combat.boxingStance = false;
     const wantBoxing =
       reaching &&
       inBoxingWindow &&
       !hasSwordR &&
       !hasSwordL &&
-      !hasShieldL &&
       !seated.current &&
       a !== "Dodge" &&
       a !== "Jump" &&
@@ -943,7 +944,6 @@ const Avatar = memo(function Avatar({
       breathe = Math.sin(s.time * (a === "Run" ? 3.6 : a === "Walk" ? 2.2 : 1.7));
     s.accel += (Math.max(-12, Math.min(12, (s.spd - s.prevSpd) / Math.max(delta, 1e-3))) - s.accel) * (1 - Math.exp(-delta * 2.5));
     s.prevSpd = s.spd;
-    let rollProgress = 0;
 
     if (a === "Idle" && !moving) {
       const sh = Math.sin(s.time * 0.35),
@@ -1121,9 +1121,16 @@ const Avatar = memo(function Avatar({
         t.chX = 0.02; t.hdX = -0.06; t.fL = 0.15; t.fR = 0.1;
       }
     } else if (a === "Dodge") {
-      rollProgress = Math.min(1, s.animT / 0.32);
-      t.sLx = -1.2; t.sRx = -1.2; t.sLz = -0.4; t.sRz = 0.4; t.eL = -1.9; t.eR = -1.9;
-      t.chX = 0.5; t.hdX = 0.4;
+      // reduced motion ducks through instead of going over
+      const q = rollPose(reducedMotion ? 0.87 : s.animT / DODGE_TIME), arm = q.shoulder, both = hasSwordL ? 0 : 1;
+      s.turn = reducedMotion ? 0 : q.turn;
+      t.chX = q.chest; t.hdX = q.head;
+      t.tL = q.thigh - 0.12; t.kL = q.knee; t.tR = q.thigh + 0.1; t.kR = q.knee + 0.08;
+      t.fL = q.foot + t.tL + t.kL; t.fR = q.foot + t.tR + t.kR;
+      t.sRx = arm; t.eR = q.elbow; t.sRz = 0.14;
+      // a shield stays against the shins instead of reaching for the ground
+      t.sLx = hasShieldL ? mix(arm, -1.15, 0.75) : arm; t.eL = hasShieldL ? mix(q.elbow, -1.35, 0.75) : q.elbow; t.sLz = -0.14;
+      t.hipY = q.twist * both;
     } else if (a === "Punch") {
       if (roleGear?.tool) {
         // Rhythmic tool swing: chop / hammer downward strike
@@ -1212,7 +1219,7 @@ const Avatar = memo(function Avatar({
       t.sLz = -0.78 * collapse; t.sRz = 0.76 * collapse;
       t.eL = -0.45 * collapse; t.eR = -0.42 * collapse;
       t.chX = -0.18 * collapse; t.chZ = 0.14 * collapse;
-      t.hdX = 0.30 * collapse; t.hdZ = -0.12 * collapse;
+      t.hdX = 0.30 * collapse;
       t.bob = -0.22 * collapse;
     }
 
@@ -1243,16 +1250,21 @@ const Avatar = memo(function Avatar({
     R.aR.shoulder.rotation.set(c.sRx, 0, c.sRz);
     R.aL.shoulder.rotation.y = -c.sLx * 0.18;
     R.aR.shoulder.rotation.y = -c.sRx * 0.18;
-    R.aL.shoulder.position.set(-SHOULDER_X, 0.43 + Math.max(0, -c.sLx) * 0.018, 0);
-    R.aR.shoulder.position.set(SHOULDER_X, 0.43 + Math.max(0, -c.sRx) * 0.018, 0);
+    R.aL.shoulder.position.set(-SHOULDER_X - shape.shoulder, 0.43 + Math.max(0, -c.sLx) * 0.018, 0);
+    R.aR.shoulder.position.set(SHOULDER_X + shape.shoulder, 0.43 + Math.max(0, -c.sRx) * 0.018, 0);
     R.aL.elbow.rotation.x = c.eL;
     R.aR.elbow.rotation.x = c.eR;
     // Crucial: always set base chest, hips, head, and pivot transforms so nothing accumulates across frames!
-    R.chest.rotation.set(c.chX, c.chY, c.chZ);
+    R.chest.rotation.set(c.chX + shape.stoop, c.chY, c.chZ);
     R.hips.rotation.set(sp * 0.09, c.hipY, c.hipZ);
-    R.head.rotation.set(c.hdX - sp * 0.06, c.hdY, -bx * 0.045);
-    R.pivot.position.set(c.sway, 0.925 + c.bob - (a === "Dodge" ? Math.sin(rollProgress * PI) * 0.3 : 0), 0);
-    R.pivot.rotation.x = a === "Dodge" ? sm(rollProgress) * PI * 2 : 0;
+    R.head.rotation.set(c.hdX - sp * 0.06 - shape.stoop * 0.8, c.hdY, -bx * 0.045);
+    R.pivot.position.set(c.sway, 0.925 + c.bob, 0);
+    if (a === "Dodge") s.rolled = 1;
+    else {
+      s.rolled *= Math.exp(-dt * 14);
+      s.turn += ((s.turn > PI ? 2 * PI : 0) - s.turn) * (1 - Math.exp(-dt * 20)); // cut short, it still finishes the shorter way
+    }
+    R.pivot.rotation.x = s.turn;
 
     // Lean into turns
     const fw = world.current.tmp.set(0, 0, 1).applyQuaternion(world.current.q),
@@ -1320,7 +1332,7 @@ const Avatar = memo(function Avatar({
     const rightHeld = reaching && ((!equipment && (swinging || s.guard > 0.05)) || R.gear.swordR.group.visible);
     const leftAttack = combat.attackHand === "offhand";
     const attackArmed = leftAttack ? R.gear.swordL.group.visible : rightHeld;
-    const barePunch = reaching && swinging && !attackArmed && !(leftAttack ? equipment?.offhand : equipment?.weapon);
+    const barePunch = reaching && swinging && !attackArmed && s.rolled < 0.5 && (leftAttack ? !equipment?.offhand || hasShieldL : !equipment?.weapon);
     const punchKind: PunchKind = combat.punchKind;
     const pp = barePunch ? evalPunchPhases(at, punchKind) : evalPunchPhases(-1, punchKind);
     const bareGuard = reaching && !swinging && s.guard > 0.005 && !hasSwordR && !hasSwordL && !hasShieldL && !rightHeld;
@@ -1329,6 +1341,12 @@ const Avatar = memo(function Avatar({
     let punchFootLiftR = 0;
     if (pp.active) {
       const { coil, ext, hipExt } = pp;
+      // without the boxing stance the knees still bend for the blow
+      const crouch = moving ? 0 : (1 - bx) * Math.min(1, at / 0.06, (pp.dur - at) / 0.12);
+      R.lL.thigh.rotation.x -= 0.3 * crouch;
+      R.lL.knee.rotation.x += 0.42 * crouch;
+      R.lR.thigh.rotation.x += 0.2 * crouch;
+      R.lR.knee.rotation.x += 0.32 * crouch;
       if (punchKind === "jab") {
         R.pivot.position.z += 0.065 * ext;
         R.pivot.position.y += -0.015 * coil - 0.012 * ext;
@@ -1337,22 +1355,37 @@ const Avatar = memo(function Avatar({
         R.chest.rotation.x += 0.06 * ext;
         R.head.rotation.y -= -0.10 * coil + 0.25 * ext;
         R.head.rotation.x -= 0.03 * ext;
+        R.chest.rotation.z -= 0.07 * ext;
         R.aL.shoulder.position.z += 0.04 * ext;
         R.lL.knee.rotation.x += 0.06 * ext;
+      } else if (punchKind === "bash") {
+        // the weight loads on the back leg, then the whole body drives the shield flat into the blow
+        R.pivot.position.z += 0.17 * hipExt - 0.05 * coil;
+        R.hips.rotation.y += -0.1 * coil + 0.2 * hipExt;
+        R.chest.rotation.y += -0.12 * coil + 0.24 * ext;
+        R.chest.rotation.x += 0.1 * coil + 0.14 * ext;
+        R.head.rotation.y -= -0.22 * coil + 0.44 * ext;
+        R.head.rotation.x -= 0.1 * ext;
+        R.aL.shoulder.position.z += 0.04 * ext;
+        R.lL.thigh.rotation.x += 0.1 * coil - 0.3 * hipExt;
+        R.lL.knee.rotation.x += 0.3 * hipExt;
+        R.lR.thigh.rotation.x += 0.26 * hipExt;
+        R.lR.knee.rotation.x += 0.24 * coil + 0.05 * hipExt;
+        punchFootLiftR = 0.34 * hipExt;
       } else if (punchKind === "cross") {
         R.pivot.position.z += 0.095 * ext - 0.015 * coil;
         R.pivot.position.y += -0.025 * coil - 0.018 * ext;
         R.hips.rotation.y += 0.12 * coil - 0.66 * hipExt;
         R.chest.rotation.y += 0.10 * coil - 0.54 * ext;
         R.chest.rotation.x += 0.10 * ext;
-        R.chest.rotation.z += -0.04 * ext;
+        R.chest.rotation.z += 0.09 * ext; // the head slips off the line of the counter
         R.head.rotation.y -= 0.20 * coil - 1.15 * ext;
         R.head.rotation.x -= 0.04 * ext;
         R.aR.shoulder.position.z += 0.045 * ext;
         // Rear leg drives and pivots onto the ball of the right foot
         R.lR.thigh.rotation.x += 0.10 * hipExt;
         R.lR.knee.rotation.x += 0.14 * hipExt;
-        punchFootLiftR = 0.24 * hipExt;
+        punchFootLiftR = 0.4 * hipExt;
       } else if (punchKind === "hook") {
         R.pivot.position.z += 0.065 * ext - 0.015 * coil;
         R.pivot.position.y += -0.04 * coil - 0.01 * ext;
@@ -1378,8 +1411,30 @@ const Avatar = memo(function Avatar({
         R.aR.shoulder.position.z += 0.03 * ext;
         R.lL.knee.rotation.x += 0.18 * coil - 0.12 * ext;
         R.lR.knee.rotation.x += 0.22 * coil - 0.10 * ext;
-        punchFootLiftR = 0.20 * hipExt;
+        punchFootLiftR = 0.34 * hipExt;
       }
+    }
+
+    // A sword cut runs up the body: weight, trunk, shoulder, elbow, and the blade last. It stops dead and comes back slowly.
+    const cutting = swinging && attackArmed && s.rolled < 0.5, cutSide = leftAttack ? -1 : 1, backhand = cutting && isBackhand();
+    const cutRecover = during(at, 0.33, ATTACK_TIME), cutBlend = cutting ? during(at, 0, 0.08) * (1 - cutRecover) : 0;
+    const cutWeight = during(at, 0.04, 0.15), cutTrunk = during(at, 0.07, 0.185);
+    if (cutting) {
+      const way = cutSide * (backhand ? -1 : 1), stand = cutBlend * (moving ? 0.35 : 1);
+      const hipTurn = way * mix(0.2, -0.3, cutWeight) * cutBlend, chestTurn = way * mix(0.42, -0.5, cutTrunk) * cutBlend;
+      R.pivot.position.z += mix(-0.05, 0.2, cutWeight) * stand;
+      R.hips.rotation.y += hipTurn;
+      R.chest.rotation.y += chestTurn;
+      R.chest.rotation.x += mix(-0.1, 0.42, cutTrunk) * cutBlend;
+      R.chest.rotation.z += way * mix(-0.08, 0.1, cutTrunk) * cutBlend;
+      R.head.rotation.y -= (hipTurn + chestTurn) * 0.85;
+      R.head.rotation.x -= mix(-0.06, 0.3, cutTrunk) * cutBlend;
+      // a step into the cut: the hips sink between the feet and the back heel comes up
+      R.lL.thigh.rotation.x -= mix(0.12, 0.74, cutWeight) * stand;
+      R.lL.knee.rotation.x += mix(0.28, 0.82, cutWeight) * stand;
+      R.lR.thigh.rotation.x += mix(-0.14, 0.4, cutWeight) * stand;
+      R.lR.knee.rotation.x += mix(0.34, 0.42, cutWeight) * stand;
+      punchFootLiftR = 0.35 * cutWeight * stand;
     }
 
     R.lL.foot.rotation.x = c.fL - R.lL.thigh.rotation.x - R.lL.knee.rotation.x;
@@ -1387,7 +1442,7 @@ const Avatar = memo(function Avatar({
     // toes turned slightly out (orthodox stance: lead foot angled cleanly toward target, rear foot anchored out for drive)
     const boxFoot = Math.max(brace, bx * (moving ? 0.3 : 1));
     R.lL.foot.rotation.y = mix(-0.08, -0.22, boxFoot);
-    R.lR.foot.rotation.y = mix(0.08, 0.28, boxFoot);
+    R.lR.foot.rotation.y = mix(0.08, 0.28, boxFoot) - punchFootLiftR * 1.1; // the back heel turns out as the hip drives
 
     // Base resting wrist pose runs BEFORE IK so boxing & drinking IK slerp smoothly from natural hand orientation without popping
     const hasToolBase = !!roleGear?.tool;
@@ -1411,14 +1466,34 @@ const Avatar = memo(function Avatar({
       R.root.updateWorldMatrix(true, true);
       const { inverse, transform, point } = R.contact;
       inverse.copy(R.root.matrixWorld).invert();
-      let lowest = Infinity;
-      const legs = [R.lL, R.lR];
+      const legs = [R.lL, R.lR], low = R.contact.low;
       for (let li = 0; li < 2; li++) {
+        low[li] = Infinity;
         transform.multiplyMatrices(inverse, legs[li]!.foot.matrixWorld);
         for (let ci = 0; ci < R.soleCorners.length; ci++)
-          lowest = Math.min(lowest, point.copy(R.soleCorners[ci]!).applyMatrix4(transform).y);
+          low[li] = Math.min(low[li]!, point.copy(R.soleCorners[ci]!).applyMatrix4(transform).y);
       }
-      R.pivot.position.y += 0.006 - lowest;
+      R.pivot.position.y += 0.006 - Math.min(low[0]!, low[1]!);
+      // a fighter stands on both feet: the leg whose shin slopes more bends or reaches until both soles touch
+      if (!moving) {
+        const slopeL = Math.sin(R.lL.thigh.rotation.x + R.lL.knee.rotation.x), slopeR = Math.sin(R.lR.thigh.rotation.x + R.lR.knee.rotation.x),
+          right = slopeR > slopeL, { knee, foot } = right ? R.lR : R.lL, above = right ? low[1]! - low[0]! : low[0]! - low[1]!, bend = knee.rotation.x;
+        knee.rotation.x = Math.max(Math.min(bend, 0.02), bend - Math.max(-0.5, Math.min(0.5, above / (0.42 * Math.max(0.35, slopeL, slopeR)))));
+        foot.rotation.x += bend - knee.rotation.x;
+        if (above < 0) R.pivot.position.y += above;
+      }
+    }
+
+    if (s.rolled > 0.02) {
+      R.root.updateWorldMatrix(true, true);
+      if (R.gear.swordR.group.visible) levelBlade(R.root, R.aR, 1, s.rolled);
+      if (R.gear.swordL.group.visible) levelBlade(R.root, R.aL, -1, s.rolled);
+      if (a === "Dodge") {
+        // whatever is lowest carries the body: hands, shoulders, back, seat and feet in turn
+        const { roll } = R, packed = R.gear.bag.visible;
+        R.pivot.position.y -= lowestPart(R.root, hasShieldL ? (packed ? roll.both : roll.shield) : packed ? roll.pack : roll.body).y;
+        c.bob = R.pivot.position.y - 0.925;
+      }
     }
 
     // Single world-matrix pass shared by foot shadows and cloth simulation
@@ -1455,55 +1530,23 @@ const Avatar = memo(function Avatar({
         localBoneDirty = true;
       }
 
-      const drinking = (nowMs - combat.drink) / DRINK_TIME_MS;
-      const isDrinking = drinking >= 0 && drinking < 1;
-
-      if (swinging && attackArmed) {
-        // Fast, smooth diagonal sword slash (high-outside -> low-across) engaging shoulder, elbow, wrist, torso, hips, head, off-arm & legs
-        const p = Math.max(0, Math.min(1, at / ATTACK_TIME));
-        const blend = Math.min(1, p / 0.12, (1 - p) / 0.28);
-        const wind = p < 0.24 ? sm(p / 0.24) : 1;
-        const cut = p < 0.24 ? 0 : p < 0.50 ? sm((p - 0.24) / 0.26) : 1;
-        const arm = leftAttack ? R.aL : R.aR,
-          otherArm = leftAttack ? R.aR : R.aL,
-          side = leftAttack ? -1 : 1;
-        const sx = mix(-2.35, -0.38, cut);
-        const sy = side * mix(0.32, -0.42, cut);
-        const sz = side * mix(0.52, -0.58, cut);
-        const ex = mix(-1.35, -0.18, cut);
-        const hx = mix(-0.35, 0.48, cut);
-        const hy = side * mix(-0.22, 0.38, cut);
-        const hz = side * mix(-0.35, 0.30, cut);
-        const w = blend * wind;
-        arm.shoulder.rotation.set(
-          mix(leftAttack ? c.sLx : c.sRx, sx, w),
-          mix(0, sy, w),
-          mix(leftAttack ? c.sLz : c.sRz, sz, w),
-        );
-        arm.elbow.rotation.x = mix(leftAttack ? c.eL : c.eR, ex, w);
-        arm.hand.rotation.set(
-          mix(arm.hand.rotation.x, hx, w),
-          mix(arm.hand.rotation.y, hy, w),
-          mix(arm.hand.rotation.z, hz, w),
-        );
-        // Off-hand counterbalance & guard tuck
-        otherArm.shoulder.rotation.x = mix(otherArm.shoulder.rotation.x, -0.75 - 0.3 * cut, w * 0.7);
-        otherArm.shoulder.rotation.z = mix(otherArm.shoulder.rotation.z, -side * (0.28 + 0.18 * cut), w * 0.7);
-        otherArm.elbow.rotation.x = mix(otherArm.elbow.rotation.x, -1.15 - 0.2 * cut, w * 0.7);
-        // Full-body kinetic chain: hips -> chest -> head counter-tracking -> lunge legs
-        const hipTurn = side * mix(0.20, -0.24, cut) * w;
-        const chestTurn = side * mix(0.36, -0.52, cut) * w;
-        R.hips.rotation.y += hipTurn;
-        R.chest.rotation.y += chestTurn;
-        R.chest.rotation.x += mix(-0.08, 0.22, cut) * w;
-        R.chest.rotation.z += side * mix(0.06, -0.12, cut) * w;
-        R.head.rotation.y -= (hipTurn + chestTurn) * 0.82;
-        R.head.rotation.x -= mix(-0.04, 0.14, cut) * w;
-        R.pivot.position.y -= (0.03 + 0.05 * cut) * w;
-        R.lL.thigh.rotation.x -= (0.12 + 0.18 * cut) * w;
-        R.lL.knee.rotation.x += (0.20 + 0.26 * cut) * w;
-        R.lR.thigh.rotation.x += (0.08 + 0.16 * cut) * w;
-        R.lR.knee.rotation.x += 0.12 * cut * w;
+      if (cutting) {
+        const arm = leftAttack ? R.aL : R.aR, otherArm = leftAttack ? R.aR : R.aL, side = cutSide, w = cutBlend,
+          upper = during(at, 0.085, 0.2), fore = during(at, 0.105, 0.205), wrist = during(at, 0.12, 0.225);
+        // forehand: from behind the head down across the body; backhand: from the far shoulder out to the sword side
+        if (backhand) {
+          arm.shoulder.rotation.set(mix(leftAttack ? c.sLx : c.sRx, mix(-1.75, -0.75, upper), w), mix(0, side * mix(-0.5, 0.35, upper), w), mix(leftAttack ? c.sLz : c.sRz, side * mix(-0.72, 0.72, upper), w));
+          arm.elbow.rotation.x = mix(leftAttack ? c.eL : c.eR, mix(-1.95, -0.2, fore), w);
+          arm.hand.rotation.set(mix(arm.hand.rotation.x, mix(-0.5, 0.45, wrist), w), mix(arm.hand.rotation.y, side * mix(0.5, -0.5, wrist), w), mix(arm.hand.rotation.z, side * mix(0.35, -0.3, wrist), w));
+        } else {
+          arm.shoulder.rotation.set(mix(leftAttack ? c.sLx : c.sRx, mix(-2.45, -0.78, upper), w), mix(0, side * mix(0.32, -0.42, upper), w), mix(leftAttack ? c.sLz : c.sRz, side * mix(0.5, -0.5, upper), w));
+          arm.elbow.rotation.x = mix(leftAttack ? c.eL : c.eR, mix(-1.85, -0.16, fore), w);
+          arm.hand.rotation.set(mix(arm.hand.rotation.x, mix(-0.55, 0.3, wrist), w), mix(arm.hand.rotation.y, side * mix(-0.22, 0.38, wrist), w), mix(arm.hand.rotation.z, side * mix(-0.35, 0.3, wrist), w));
+        }
+        // the other arm tucks in as a guard
+        otherArm.shoulder.rotation.x = mix(otherArm.shoulder.rotation.x, -0.75 - 0.3 * cutTrunk, w * 0.7);
+        otherArm.shoulder.rotation.z = mix(otherArm.shoulder.rotation.z, -side * (0.28 + 0.18 * cutTrunk), w * 0.7);
+        otherArm.elbow.rotation.x = mix(otherArm.elbow.rotation.x, -1.15 - 0.2 * cutTrunk, w * 0.7);
         localBoneDirty = true;
       } else if (!bareGuard && s.guard > 0.001 && !swinging) {
         const g = s.guard;
@@ -1513,7 +1556,7 @@ const Avatar = memo(function Avatar({
         R.aL.elbow.rotation.x = mix(c.eL, -1.5, g);
         if (!hasShieldL) R.chest.rotation.x += 0.1 * g;
         localBoneDirty = true;
-      } else if (!doorReaching && !seated.current) {
+      } else if (!doorReaching && !seated.current && s.rolled < 0.5) {
         // Analytical 2-bone boxing IK for high orthodox guard, 4-punch combos (Jab / Cross / Lead Hook / Rear Uppercut), and bare-hand peek-a-boo guard
         const punchBlend = pp.active ? Math.min(1, at / 0.055, (pp.dur - at) / 0.08) : 0;
         const boxIkBlend = Math.max(bx, punchBlend, bareGuard ? s.guard : 0);
@@ -1530,7 +1573,7 @@ const Avatar = memo(function Avatar({
           let lhx = -0.45, lhy = -0.82, lhz = 0.35;
           let lthx = -0.72, lthy = 0.12, lthz = -0.68;
 
-          let rx = 0.108 + gWeave * 0.6, ry = 1.505 + yOff - gBob * 0.7, rz = 0.245;
+          let rx = 0.14 + gWeave * 0.6, ry = 1.475 + yOff - gBob * 0.7, rz = 0.24;
           let rhx = 0.45, rhy = -0.85, rhz = 0.15;
           let rthx = 0.72, rthy = 0.12, rthz = -0.68;
 
@@ -1554,7 +1597,9 @@ const Avatar = memo(function Avatar({
               lhx = mix(lhx, -0.78, ext); lhy = mix(lhy, -0.58, ext); lhz = mix(lhz, 0.08, ext);
               lthx = mix(lthx, 1.0, ext); lthy = mix(lthy, 0.0, ext); lthz = mix(lthz, 0.0, ext);
               // Rear fist stays glued tight to right jaw
-              rx = 0.11; ry = 1.50 + yOff; rz = 0.24;
+              rx = 0.14; ry = 1.475 + yOff; rz = 0.24;
+            } else if (punchKind === "bash") {
+              rx = mix(0.14, 0.1, ext); ry = 1.475 + yOff; rz = mix(0.24, 0.52, ext); // it goes forward with the head
             } else if (punchKind === "cross") {
               // Explosive rear power cross straight down the centerline with full corkscrew pronation!
               rx = mix(rx + 0.03 * coil, 0.015, ext);
@@ -1581,7 +1626,7 @@ const Avatar = memo(function Avatar({
               // Vertical thumb-up pro hook fist
               lthx = mix(lthx, 0.12, elbowLift); lthy = mix(lthy, 0.99, elbowLift); lthz = mix(lthz, 0.0, elbowLift);
               // Rear fist stays glued to right jaw (tracks slight torso turn)
-              rx = mix(rx, 0.12, ext); ry = 1.50 + yOff; rz = mix(rz, 0.32, ext);
+              rx = mix(rx, 0.14, ext); ry = 1.475 + yOff; rz = mix(rz, 0.32, ext);
             } else {
               // Devastating rear uppercut: dips low beneath chin, scoops forward-upward straight through centerline with palm facing back!
               const scoop = Math.sin(fwd * PI);
@@ -1603,29 +1648,17 @@ const Avatar = memo(function Avatar({
             }
           }
 
-          if (!isDrinking && !equipment?.offhand) solveBoxingArmIK(R.aL, -1, lx, ly, lz, lhx, lhy, lhz, lthx, lthy, lthz, boxIkBlend);
+          if (hasShieldL) {
+            // the forearm lies across the body, so the shield faces the blow; a bash drives it straight out
+            const bash = pp.active && punchKind === "bash" ? pp : null, z = bash ? mix(mix(0.36, 0.27, bash.coil), 0.66, bash.ext) : 0.36;
+            lx = 0.08; ly = 1.27 + yOff + gBob; lz = z;
+            lhx = -1; lhy = -0.35; lhz = 0.25; lthx = 0; lthy = 1; lthz = 0;
+          }
+          if (!equipment?.offhand || hasShieldL) solveBoxingArmIK(R.aL, -1, lx, ly, lz, lhx, lhy, lhz, lthx, lthy, lthz, boxIkBlend);
           if (!equipment?.weapon) solveBoxingArmIK(R.aR, 1, rx, ry, rz, rhx, rhy, rhz, rthx, rthy, rthz, boxIkBlend);
           localBoneDirty = true;
         }
       }
-
-      // Drinking: the flask comes up to the lips, the head tips back, the cork is out while it pours
-      if (isDrinking) {
-        const lift = sm(Math.min(1, drinking / 0.28)) * sm(Math.min(1, (1 - drinking) / 0.25)),
-          tip = Math.sin(PI * Math.min(1, Math.max(0, (drinking - 0.2) / 0.65)));
-        R.gear.flask.visible = true;
-        R.gear.cork.visible = drinking < 0.2 || drinking > 0.85;
-        drinkingArm(R.aL, lift, tip);
-        R.head.rotation.x -= (0.06 + 0.16 * tip) * lift;
-        localBoneDirty = true;
-      } else {
-        R.gear.flask.visible = isPotion(equipment?.offhand);
-        R.gear.cork.visible = true;
-      }
-
-    } else {
-      R.gear.flask.visible = isPotion(equipment?.offhand);
-      R.gear.cork.visible = true;
     }
 
     const seat = reaching ? seated.current : null;
@@ -1669,16 +1702,36 @@ const Avatar = memo(function Avatar({
         arm.shoulder.rotation.x -= 0.8 * pose.punch;
         arm.elbow.rotation.x *= 1 - pose.punch;
       }
-      if (pose.recovery === "drinking") {
-        R.gear.flask.visible = true;
-        R.gear.cork.visible = false;
-        drinkingArm(R.aL, 1, 0.75);
-      } else if (pose.recovery === "bandaging") {
+      if (pose.recovery === "bandaging") {
         R.chest.rotation.x += 0.16;
         R.aR.shoulder.rotation.x = -0.72;
         R.aL.shoulder.rotation.x = -0.58;
         R.aR.elbow.rotation.x = -1.3;
         R.aL.elbow.rotation.x = -1.05;
+      }
+    }
+
+    // Drinking and eating come after sitting, so they work on a bench too
+    const drunk = pose?.recovery === "drinking", u = drunk ? pose.drink ?? 0 : reaching ? (nowMs - combat.drink) / DRINK_TIME_MS : 1,
+      using = u >= 0 && u < 1 && !isSleeping ? (drunk ? "healing_potion" : combat.using) : null, kind = using && usingKind(using),
+      handsFull = !!kind && u >= SWAP && u < BACK, off = equipment?.offhand ?? null, weapon = equipment?.weapon ?? null, back = equipment?.back ?? null;
+    if (kind) {
+      // only a near avatar's hand is posed afresh every frame
+      if (!nearDetail) { R.aL.hand.rotation.set(0, 0, 0); R.aR.hand.rotation.set(0, 0, 0); }
+      poseUsing(R, kind, u, reducedMotion);
+      localBoneDirty = true;
+    }
+    R.gear.used.show(handsFull ? using : isPotion(off) ? off : null, handsFull ? u : 0);
+    const uncorking = handsFull && kind === "drink";
+    R.gear.cork.visible = uncorking && u > CORK_POP - 0.01 && u < 0.4;
+    if (reaching) {
+      // what the hands carried waits out of the way; a sword waits in the scabbard if that is free
+      if (off && R.gear.shields[off]) R.gear.shields[off].visible = !handsFull;
+      R.gear.swordL.group.visible = (isSword(off) || isArtisanGear(off)) && !handsFull;
+      R.gear.swordR.group.visible = (isSword(weapon) || isArtisanGear(weapon)) && !uncorking;
+      if (isSword(weapon) && !isSword(back) && R.blade.visible !== uncorking) {
+        R.blade.visible = uncorking;
+        if (uncorking) swordMaterials(weapon).forEach((m, i) => { R.bladeMeshes[i]!.material = m; });
       }
     }
 
@@ -1710,9 +1763,9 @@ const Avatar = memo(function Avatar({
       const effort = bx > 0.1 || pp.active || bareGuard ? 1.0 : a === "Run" ? 0.42 + 0.4 * r : a === "Walk" ? 0.3 : a === "Dodge" || a === "Jump" ? 0.6
         : a === "Punch" || a === "Kick" || a === "Block" || a === "Victory" ? 0.95 : a === "Hit" || a === "KO" ? 0.15
         : 0.24 + (s.fidget.kind === 2 ? s.fidget.pulse * 0.45 : 0);
-      const gripL = R.gear.swordL.group.visible || R.gear.flask.visible ? 1 : 0;
+      const gripL = R.gear.swordL.group.visible || (handsFull && kind === "sup") ? 1 : handsFull || isPotion(off) ? 0.62 : 0;
       const arms = [R.aL, R.aR];
-      const grip = [gripL, gripRBase];
+      const grip = [gripL, uncorking && u < 0.4 ? 1 : gripRBase];
 
       for (let i = 0; i < 2; i++) {
         const arm = arms[i]!;
@@ -1800,7 +1853,7 @@ const Avatar = memo(function Avatar({
             fillAnchors(capeA, w.capeWorld, R.chest),
             w.colliders,
             s.time,
-            { gravity: -9.5 - airborne * 2, wind: 1.2 + speed * 2.4, drag: 0.02, damp: 0.975, airflow: w.airflow, follow: 0.8 },
+            { gravity: -9.5 - airborne * 2, wind: 1.2 + speed * 2.4, drag: 0.02, damp: 0.975, airflow: w.airflow, follow: 0.8, floor: a === "Dodge" ? wp.y + 0.015 : undefined },
             R.backPlane,
             R.chest.matrixWorld,
           );
@@ -1812,7 +1865,7 @@ const Avatar = memo(function Avatar({
             fillAnchors(R.tabardA, w.tabardWorld, R.chest),
             w.colliders,
             s.time,
-            { gravity: -9.5, wind: 0.5 + speed * 1.6, drag: 0.04, damp: 0.98, follow: 0.7 },
+            { gravity: -9.5, wind: 0.5 + speed * 1.6, drag: 0.04, damp: 0.98, follow: 0.7, floor: a === "Dodge" ? wp.y + 0.015 : undefined },
             R.frontPlane,
             R.hips.matrixWorld,
           );
@@ -1841,12 +1894,12 @@ const Avatar = memo(function Avatar({
     const at = (performance.now() - combat.attack) / 1000 / ATTACK_TIME, { swordL, swordR } = rig.gear;
     const held = combat.attackHand === "offhand" ? swordL : swordR;
     const blade = held.group.visible && held.meshes[0]!.visible ? held.group : combat.attackHand !== "offhand" && rig.blade.parent === rig.aR.hand ? rig.blade : null;
-    ribbon.update(delta, at > 0.12 && at < 0.8 ? blade : null);
+    ribbon.update(delta, at > 0.15 && at < 0.45 ? blade : null);
   });
 
   return (
     // the rig is built with its sword arm on +x, which is the left of someone who faces +z: this mirror makes it the right
-    <group ref={outer} scale={MIRROR}>
+    <group ref={outer} scale={tall}>
       {isShield(equipment?.offhand) && <ShieldBarrier meshRef={barrier} shield={equipment?.offhand}
         stamina={shieldStamina} reducedMotion={reducedMotion} />}
     </group>

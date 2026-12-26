@@ -229,14 +229,14 @@ export function strandTexture(card: boolean, seed: number) {
     const t = canvasTexture(W, H, (g) => {
       g.clearRect(0, 0, W, H);
       g.lineCap = "round";
-      const count = card ? 240 : 340;
+      const count = card ? 200 : 340;
       for (let i = 0; i < count; i++) {
         const r = (k: number) => hash(i * 7.13 + k * 31.7 + seed * 101),
           x = r(1) * W, u = x / W,
           taper = card ? 1 - 0.9 * Math.abs(u * 2 - 1) ** 1.6 : 1,
-          v0 = card ? -0.02 : i < 40 ? 0.12 * r(2) : 0.3 * (0.4 + 0.6 * r(2)),
+          v0 = card ? 0.12 * r(2) ** 2 - 0.01 : i < 40 ? 0.12 * r(2) : 0.3 * (0.4 + 0.6 * r(2)),
           v1 = card ? (0.3 + 0.7 * r(3)) * taper : 1.02,
-          shade = 142 + r(4) * 108, sway = (r(5) - 0.5) * 8, width = !card && i < 40 ? 1.0 : 1.0 + r(6) * 1.4;
+          shade = 142 + r(4) * 108, sway = (r(5) - 0.5) * 8, width = !card && i < 40 ? 1.0 : 0.9 + r(6) * 1.2;
         const Y = (v: number) => (1 - v) * H;
         for (const dx of [-W, 0, W]) {
           g.strokeStyle = `rgb(${shade},${shade},${shade})`;
