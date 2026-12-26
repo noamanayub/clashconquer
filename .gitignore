@@ -6,6 +6,7 @@ dist/
 build/
 apps/server/generated/
 *.tsbuildinfo
+intro.mp4
 
 # Environment configurations
 .env
