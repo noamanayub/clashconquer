@@ -2,12 +2,17 @@ import { WORLD_HALF, HUB_ROADS, HUB_TREES, DISTRICTS, landmarkColliders } from "
 export * from "./hub.ts";
 export * from "./biomes.ts";
 import { BIOME_OBSTACLES } from "./biomes.ts";
+export * from "./biome-settlements.ts";
+import { BIOME_SETTLEMENT_OBSTACLES } from "./biome-settlements.ts";
 import { FARM, STREET_STALLS, WORLD_SHOPS, shopBoxes } from "./settlement-trade.ts";
 export * from "./settlement-trade.ts";
 export * from "./inventory.ts";
 export * from "./gear.ts";
+export * from "./clothes.ts";
+import { STARTER_CLOTHES, type StarterClothes } from "./clothes.ts";
 export * from "./combat.ts";
 export * from "./civic.ts";
+export * from "./monster-valley.ts";
 export * from "./living-world.ts";
 export * from "./npc-combat.ts";
 export * from "./free-will.ts";
@@ -19,11 +24,16 @@ import { PROTOCOL_VERSION } from "./protocol.ts";
 export { PROTOCOL_VERSION } from "./protocol.ts";
 
 export const CONTENT_VERSION = "greenvalley-2.0.0";
+export const FACE_CHOICES = 6;
 export const appearanceSchema = z
   .object({
     cape: z.enum(["crimson", "forest", "azure"]),
-    hair: z.enum(["ember", "onyx", "silver"]),
-    skin: z.enum(["sunlit", "umber", "porcelain"]),
+    hair: z.enum(["ember", "onyx", "silver", "chestnut", "golden", "copper"]),
+    skin: z.enum(["porcelain", "sunlit", "honey", "bronze", "umber", "deep", "ebony"]),
+    // looks saved before these could be chosen do not have them
+    body: z.enum(["man", "woman"]).default("man"),
+    face: z.number().int().min(0).max(FACE_CHOICES - 1).default(0),
+    clothes: z.enum(Object.keys(STARTER_CLOTHES) as [StarterClothes, ...StarterClothes[]]).default("farmer"),
   })
   .strict();
 export type Appearance = z.infer<typeof appearanceSchema>;
@@ -31,6 +41,9 @@ export const DEFAULT_APPEARANCE: Appearance = {
   cape: "crimson",
   hair: "ember",
   skin: "sunlit",
+  body: "man",
+  face: 0,
+  clothes: "farmer",
 };
 export const CAPE_COLORS = {
   crimson: "#9f3029",
@@ -41,11 +54,18 @@ export const HAIR_COLORS = {
   ember: "#473021",
   onyx: "#1e2025",
   silver: "#bec3c9",
+  chestnut: "#6a3f22",
+  golden: "#a67f4a",
+  copper: "#8c4323",
 };
 export const SKIN_COLORS = {
-  sunlit: "#d7a279",
-  umber: "#805139",
   porcelain: "#e8c9ad",
+  sunlit: "#d7a279",
+  honey: "#bf8a5e",
+  bronze: "#a06b47",
+  umber: "#805139",
+  deep: "#5c3a29",
+  ebony: "#3f281d",
 };
 
 const key = z
@@ -380,6 +400,7 @@ export const OBSTACLES: Obstacle[] = [
   ...at(DECOR.sign[0], DECOR.sign[1], 0, [[0, 1, 0, 0.3, 2, 0.3]], "sign"),
   ...FARM_OBSTACLES,
   ...BIOME_OBSTACLES,
+  ...BIOME_SETTLEMENT_OBSTACLES,
   ...DISTRICTS.flatMap((district) => landmarkColliders(district.kind).map((box, i) => ({
     id: `landmark-${district.id}-${i}`,
     position: [district.x + box.x, box.y, district.z + box.z] as [number, number, number],

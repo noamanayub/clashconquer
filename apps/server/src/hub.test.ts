@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARENA_BENCHES, BLACKGLASS_BEDS, BLACKGLASS_HOMES, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CHAMPIONS_ARENA, DECOR, DISTRICTS, DOORS, DOOR_WORD_COUNT, DOORS_PER_WORD, OUTLAW_CROSSING, OUTLAW_WARD, PROTOCOL_VERSION, WATERFALL_BOXES, WORLD_SHOPS, civicLineOfSight, doorIsOpen, groundFloorBox, inOutlawWard, landmarkBoxes, MAP_COLLIDERS, MOVE, shopBoxes, toWorld, withDoorOpen } from "@clash/shared";
+import { ARENA_BENCHES, BIOME_SETTLEMENT_HOUSES, BLACKGLASS_BEDS, BLACKGLASS_HOMES, BUILDINGS, BUILD_PROJECTS, CAMP_LAYOUT, CHAMPIONS_ARENA, DECOR, DISTRICTS, DOORS, DOOR_COLLIDERS, DOOR_WORD_COUNT, DOORS_PER_WORD, OUTLAW_CROSSING, OUTLAW_WARD, PROTOCOL_VERSION, WATERFALL_BOXES, WORLD_SHOPS, civicLineOfSight, doorIsOpen, groundFloorBox, inOutlawWard, landmarkBoxes, MAP_COLLIDERS, MOVE, shopBoxes, toWorld, withDoorOpen } from "@clash/shared";
 import { NEUTRAL_INPUT, WORLD_HZ } from "@clash/shared/motion";
 import { worldInputSchema } from "@clash/shared/multiplayer";
 import { initializePhysics, WorldPhysics } from "./multiplayer/physics.ts";
@@ -326,5 +326,36 @@ test("Blackglass gates, the far graveyard and shop counters are physically reach
     assert.ok(world.obstacles.some((box) => box.id.startsWith(project.id)));
     assert.equal(civicLineOfSight({ x: project.x - 6, z: project.z }, project, world.obstacles), false);
     assert.equal(civicLineOfSight({ x: project.x, z: project.z + 6 }, project, world.obstacles), true);
+  } finally { world.close(); }
+});
+
+test("every biome settlement house has an interactive door that opens and allows entry", async () => {
+  const houses = BIOME_SETTLEMENT_HOUSES.filter((h) => h.kind !== "hearth_fire" && h.kind !== "desert_oasis");
+  assert.equal(houses.length, 16);
+  await initializePhysics();
+  const world = new WorldPhysics();
+  try {
+    for (const house of houses) {
+      assert.ok(BUILDINGS.some((b) => b.id === house.id), `${house.id} missing from BUILDINGS`);
+      const door = DOORS.find((d) => d.building === house.id && d.exterior);
+      assert.ok(door, `${house.id} missing exterior door in DOORS`);
+      const outDir = Math.cos(house.yaw) >= 0 ? 1 : -1;
+      const id = `walker-${house.id}`;
+      const startZ = door.z + outDir * 1.4;
+      const yaw = outDir > 0 ? Math.PI : 0;
+      world.add(id, { x: door.x, y: 1.1, z: startZ });
+      const openMask = withDoorOpen(0, door.index, true);
+      for (let tick = 0; tick < WORLD_HZ; tick++) {
+        world.move(id, { ...NEUTRAL_INPUT, forward: 1, yaw, doors: openMask });
+        world.step();
+      }
+      const end = world.actors.get(id)!.motion;
+      assert.ok(
+        Math.sign(startZ - door.z) !== Math.sign(end.z - door.z) && Math.abs(end.z - door.z) > 0.4,
+        `${house.id} door ${door.index} blocked entry (startZ=${startZ}, endZ=${end.z}, doorZ=${door.z})`,
+      );
+      world.remove(id);
+    }
+    assert.equal(DOOR_COLLIDERS.length, DOORS.length);
   } finally { world.close(); }
 });

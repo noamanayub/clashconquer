@@ -4,11 +4,8 @@ import { useRapier } from "@react-three/rapier";
 import {
   AdditiveBlending,
   BackSide,
-  BoxGeometry,
   BufferGeometry,
-  ConeGeometry,
   Float32BufferAttribute,
-  IcosahedronGeometry,
   InstancedMesh,
   Object3D,
   Vector3,
@@ -18,14 +15,14 @@ import {
   Mesh,
   MeshStandardMaterial,
   PMREMGenerator,
-  Quaternion,
+  PlaneGeometry,
   Scene,
   SphereGeometry,
   type Group,
 } from "three";
 import {
   WORLD_HALF, CRYSTAL_PIECES, biomeAt,
-  BUILDINGS,
+  BUILDINGS, CRATE_BOXES, WORLD_SHOP_BY_ID,
   DOOR_COLLIDERS, DECOR,
   HOUSES,
   MAP_COLLIDERS,
@@ -36,13 +33,17 @@ import {
   type ConstructionView, type CropView,
 } from "@clash/shared";
 import { Building, BuildingProxy, updateWindowGlassLighting } from "./Buildings";
-import { groundMaterial, leafMaterial, leafShadowMaterial, shared, worldDaylightFactor, worldMaterial } from "./materials";
-import { cinematicSky } from "./cinematic";
+import { coneRoof, houseShell } from "./house-geometry";
+import { barkMaterial, boulderMaterial, groundMaterial, leafMaterial, leafShadowMaterial, roofMaterial, shared, surfaceDetail, timberMaterial, worldDaylightFactor, worldMaterial } from "./materials";
+import { CLOUD_GLSL, SKY_PICTURE_GLSL, bakeSky, cinematicSky } from "./cinematic";
 import { Effects } from "./Effects";
-import { CylinderGeometry, ShaderMaterial } from "three";
-import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { ConeGeometry, ShaderMaterial } from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { doorHandles } from "./doors";
-import { WORLD_FOG } from "./lod-policy";
+import { WORLD_FOG, type RenderQuality } from "./lod-policy";
+import { boulderGeometry } from "./rock-geometry";
+import { crateGeometry, stallGeometry, tradeOf, type Trade } from "./stall-geometry";
+import { Grove, TREE_COLORS, TREE_RANGE, treeGeometry, type Planted } from "./tree-geometry";
 import { Lod, LodTicker } from "./lod";
 import { slabGeometry } from "./sdf";
 import { HubDistricts } from "./HubDistricts";
@@ -57,6 +58,8 @@ import { Grass } from "./Grass";
 import { Farm } from "./Farm";
 import { CampfireProp, Lanterns, PointLightPool, usePooledPointLight } from "./Props";
 import { Biomes } from "./Biomes";
+import BiomeSettlements from "./BiomeSettlements";
+import LobbyWildlife from "./LobbyWildlife";
 import { ArenaScoreboard } from "./ArenaScoreboard";
 import type { RealmConnection } from "../network/connection";
 import { SettlementBuildings } from "./SettlementBuildings";
@@ -65,7 +68,6 @@ const rand = (n: number) => {
   const s = Math.sin(n * 12.9898) * 43758.5453;
   return s - Math.floor(s);
 };
-const TREE_COLORS = ["#55702c", "#4a6a2a", "#7c7a30", "#647a34", "#3e5c26"];
 const vnoise = (x: number, y: number) => {
   const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy,
     sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy),
@@ -85,7 +87,7 @@ function Mountains() {
     const EDGE = WORLD_HALF + 160, STEP = 16, X0 = -EDGE, X1 = EDGE, Z0 = -EDGE, Z1 = EDGE,
       nx = (X1 - X0) / STEP + 1, nz = (Z1 - Z0) / STEP + 1,
       pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3),
-      idx: number[] = [], c = new Color();
+      idx: number[] = [], c = new Color(), fogged = new Color();
     for (let j = 0; j < nz; j++)
       for (let i = 0; i < nx; i++) {
         const x = X0 + i * STEP, z = Z0 + j * STEP,
@@ -147,233 +149,116 @@ function Mountains() {
     g.setAttribute("color", new Float32BufferAttribute(col, 3));
     g.setIndex(idx);
     g.computeVertexNormals();
+    // nothing grows where it is steep; the tint also undoes the grey of the rock photo that covers it all
+    const normal = g.getAttribute("normal"), tint = g.getAttribute("color"), bare = new Color("#6f6a60"), sand = new Color("#94704f");
+    for (let i = 0; i < normal.count; i++) {
+      const steep = Math.min(1, Math.max(0, (0.8 - normal.getY(i)) / 0.22));
+      c.fromBufferAttribute(tint, i);
+      const far = Math.min(0.45, c.b);
+      if (steep) c.lerp(fogged.copy(c.r > c.g * 1.12 ? sand : bare).lerp(HAZE, far * 0.8), steep * 0.75);
+      tint.setXYZ(i, c.r * 3, c.g * 3.05, c.b * 3.35);
+    }
     g.computeBoundingSphere();
     return g;
   }, []);
-  return (
-    <mesh geometry={geometry} frustumCulled={false}>
-      <meshStandardMaterial vertexColors roughness={1} fog={false} />
-    </mesh>
-  );
+  const material = useMemo(() => { const m = worldMaterial("rock", 80, "#ffffff", 0.08, 1); m.vertexColors = true; m.fog = false; return m; }, []);
+  useEffect(() => () => material.dispose(), [material]);
+  return <mesh geometry={geometry} material={material} frustumCulled={false} />;
 }
-// Leafy tree: ONE crown mesh of alpha-cut leaf cards scattered over the crown volume + ONE trunk mesh.
-// Card normals point away from the crown centre, so the whole crown shades like a soft volume.
-let treeGeo: { crown: BufferGeometry; trunk: BufferGeometry } | null = null;
-export { getTreeGeo, treeProxyGeometry, TREE_COLORS, InstancedTrees, InstancedRocks, Decor };
-function getTreeGeo() {
-  if (treeGeo) return treeGeo;
-  const blobs = [
-    [0, 5.5, 0, 2.3],
-    [-1.5, 4.7, 0.4, 1.7],
-    [1.5, 4.9, -0.3, 1.8],
-    [0.2, 4.4, -1.5, 1.6],
-    [-0.6, 6.5, 0.8, 1.5],
-    [1, 6.3, -0.6, 1.5],
-    [-2, 5.7, -0.8, 1.3],
-    [2.1, 5.8, 0.9, 1.3],
-    [0.3, 4, 1.4, 1.4],
-    [-0.2, 7.1, -0.2, 1.2],
-  ],
-    pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [],
-    C = new Vector3(0, 5.2, 0), dir = new Vector3(), t1 = new Vector3(), t2 = new Vector3(), c = new Vector3(), n = new Vector3(), v = new Vector3();
-  let q = 0;
-  blobs.forEach(([x, y, z, r], bi) => {
-    for (let k = 0, cards = Math.round(r * r * 6.5); k < cards; k++) {
-      const s = bi * 131 + k * 17,
-        th = rand(s + 1) * 6.283, cz = rand(s + 2) * 2 - 1, sr = Math.sqrt(1 - cz * cz),
-        size = 1.24 + rand(s + 4) * 0.85;
-      dir.set(sr * Math.cos(th), cz, sr * Math.sin(th));
-      c.set(x, y, z).addScaledVector(dir, r * (0.45 + 0.6 * rand(s + 3)));
-      // card lies roughly on the crown surface, tilted a little so it is never seen exactly edge-on
-      n.set(rand(s + 5) - 0.5, rand(s + 6) - 0.5, rand(s + 7) - 0.5).multiplyScalar(0.9).add(dir).normalize();
-      t1.set(rand(s + 8) - 0.5, rand(s + 9) - 0.5, rand(s + 10) - 0.5).cross(n).normalize();
-      t2.crossVectors(n, t1);
-      n.copy(c).sub(C).normalize().lerp(new Vector3(0, 1, 0), 0.25).normalize();
-      const shade = 0.5 + 0.5 * Math.min(1, c.distanceTo(C) / 3.2) * (0.75 + 0.25 * Math.max(0, n.y));
-      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([a, b]) => {
-        v.copy(c).addScaledVector(t1, (a * size) / 2).addScaledVector(t2, (b * size) / 2);
-        pos.push(v.x, v.y, v.z);
-        nor.push(n.x, n.y, n.z);
-        uv.push((a + 1) / 2, (b + 1) / 2);
-        col.push(shade, shade, shade);
-      });
-      idx.push(q, q + 1, q + 2, q, q + 2, q + 3);
-      q += 4;
-    }
-  });
-  const crown = new BufferGeometry();
-  crown.setAttribute("position", new Float32BufferAttribute(pos, 3));
-  crown.setAttribute("normal", new Float32BufferAttribute(nor, 3));
-  crown.setAttribute("uv", new Float32BufferAttribute(uv, 2));
-  crown.setAttribute("color", new Float32BufferAttribute(col, 3));
-  crown.setIndex(idx);
-  const tp: BufferGeometry[] = [new CylinderGeometry(0.17, 0.4, 5.6, 10, 1, true)];
-  tp[0].translate(0, 2.8, 0);
-  // every limb forks into smaller copies of itself
-  const grow = (from: Vector3, dir: Vector3, length: number, radius: number, forks: number, seed: number) => {
-    const limb = new CylinderGeometry(radius * 0.5, radius, length, 3 + forks, 1, true);
-    limb.translate(0, length / 2, 0);
-    limb.applyQuaternion(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), dir));
-    limb.translate(from.x, from.y, from.z);
-    tp.push(limb);
-    if (!forks) return;
-    for (let i = 0; i < 2; i++) {
-      const s = seed * 7 + i * 3 + 1,
-        turn = new Vector3(rand(s) - 0.5, rand(s + 1) * 0.5, rand(s + 2) - 0.5).normalize();
-      grow(from.clone().addScaledVector(dir, length * (0.6 + i * 0.36)), dir.clone().addScaledVector(turn, 0.75).normalize(), length * 0.64, radius * 0.55, forks - 1, s);
-    }
-  };
-  [0, 1.3, 2.5, 3.8, 5].forEach((a, i) => {
-    const lean = 0.75 + (i % 2) * 0.25;
-    grow(new Vector3(0, 3 + i * 0.4, 0), new Vector3(Math.sin(lean) * Math.cos(a), Math.cos(lean), Math.sin(lean) * Math.sin(a)), 1.9, 0.14, 2, i + 11);
-  });
-  for (const g of tp) {
-    g.deleteAttribute("uv");
-    g.setAttribute("color", new Float32BufferAttribute(new Float32Array(g.getAttribute("position").count * 3).fill(1), 3));
-  }
-  treeGeo = { crown, trunk: mergeGeometries(tp.map((g) => (g.index ? g.toNonIndexed() : g)))! };
-  return treeGeo;
-}
-let distantCrown: BufferGeometry | null = null;
-function treeProxyGeometry() {
-  if (!distantCrown) {
-    const crown = getTreeGeo().crown;
-    distantCrown = crown.clone();
-    const indices = crown.index!.array;
-    distantCrown.setIndex(Array.from(indices).filter((_, i) => Math.floor(i / 6) % 3 === 0));
-  }
-  return distantCrown;
-}
-function InstancedTrees({ castShadow }: { castShadow: boolean }) {
-  const trunkRef = useRef<InstancedMesh>(null);
-  const crownRef = useRef<InstancedMesh>(null);
-  const geo = useMemo(() => getTreeGeo(), []);
-  const trunkMat = useMemo(() => shared("bark", 1.4, "#a08a74"), []);
-  const crownMat = useMemo(() => leafMaterial("#ffffff"), []);
-  useEffect(() => {
-    const trunks = trunkRef.current;
-    const crowns = crownRef.current;
-    if (!trunks || !crowns) return;
-    const dummy = new Object3D();
-    const c = new Color();
-    TREES.forEach((t, i) => {
-      const s = t[2];
-      dummy.position.set(t[0], 0, t[1]);
+export { TREE_COLORS, InstancedTrees, InstancedRocks, Decor };
+export const getTreeGeo = () => treeGeometry(0);
+function InstancedTrees({ castShadow, quality = "high" }: { castShadow: boolean; quality?: RenderQuality }) {
+  const groves = useMemo(() => {
+    const dummy = new Object3D(), kinds: Planted[][] = [[], []];
+    TREES.forEach(([x, z, s], i) => {
+      const wide = s * (0.94 + rand(i * 3 + 1) * 0.16);
+      dummy.position.set(x, 0, z);
       dummy.rotation.set(0, i * 1.7, 0);
-      dummy.scale.setScalar(s);
+      dummy.scale.set(wide, s * (0.9 + rand(i * 5 + 2) * 0.2), wide);
       dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      crowns.setMatrixAt(i, dummy.matrix);
-      c.set(TREE_COLORS[i % TREE_COLORS.length]!);
-      // Subtle organic brightness/warmth shift per tree
-      const shift = 0.92 + rand(i * 19 + 7) * 0.16;
-      c.multiplyScalar(shift);
-      crowns.setColorAt(i, c);
+      const color = new Color(TREE_COLORS[i % TREE_COLORS.length]).multiplyScalar(0.88 + rand(i * 19 + 7) * 0.24);
+      kinds[rand(i * 7 + 3) < 0.6 ? 0 : 1].push({ x, z, matrix: dummy.matrix.clone(), color });
     });
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    trunks.computeBoundingSphere();
-    crowns.computeBoundingSphere();
+    return kinds.map((list, k) => new Grove(list, treeGeometry(k), barkMaterial(), leafMaterial("#ffffff"), leafShadowMaterial()));
   }, []);
-  return (
-    <group dispose={null}>
-      <instancedMesh ref={trunkRef} args={[geo.trunk, trunkMat, TREES.length]} castShadow={castShadow} receiveShadow />
-      <instancedMesh ref={crownRef} args={[geo.crown, crownMat, TREES.length]} customDepthMaterial={leafShadowMaterial()} castShadow={castShadow} />
-    </group>
-  );
+  useEffect(() => () => groves.forEach((g) => g.dispose()), [groves]);
+  useEffect(() => groves.forEach((g) => g.castShadow(castShadow)), [groves, castShadow]);
+  useFrame(({ camera }) => { for (const g of groves) g.update(camera.position, TREE_RANGE[quality]); });
+  return <group dispose={null}>{groves.flatMap((g, k) => g.meshes.map((mesh, i) => <primitive key={`${k}${i}`} object={mesh} />))}</group>;
 }
 
-// 3 shared sculpted organic boulder variants — welded smooth normals + baked crevice vertex shading,
-// rendered across all village rocks in just 3 draw calls instead of 1 high-poly sphere per rock.
-let rockGeos: BufferGeometry[] | null = null;
-function getRockGeos() {
-  if (rockGeos) return rockGeos;
-  rockGeos = [0, 1, 2].map((variant) => {
-    const ico = new IcosahedronGeometry(1, 2);
-    ico.deleteAttribute("normal");
-    ico.deleteAttribute("uv");
-    const geo = mergeVertices(ico);
-    const p = geo.getAttribute("position");
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      const relief =
-        0.74 +
-        0.095 * Math.sin(x * 3.8 + z * 2.5 + variant * 2.3) +
-        0.048 * Math.sin(y * 6.5 - x * 4.2 + variant) +
-        0.024 * Math.cos(z * 9.0 + y * 5.0);
-      p.setXYZ(i, x * relief * (1 + variant * 0.05), y * (relief + 0.04), z * relief * (1.04 - variant * 0.04));
-    }
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    return geo;
-  });
-  return rockGeos;
-}
-
+// every village rock is its own shape, all in one draw call
+let villageRocks: BufferGeometry | undefined;
+const rockGeometry = () => (villageRocks ??= mergeGeometries(ROCKS.map(([x, y, z, radius], i) =>
+  boulderGeometry(i + 1, 5, (0.02 - y * 0.6) / radius).rotateY(i * 1.3).scale(radius, radius, radius).translate(x, y * 0.6, z)))!);
 function InstancedRocks({ castShadow }: { castShadow: boolean }) {
-  const refs = [useRef<InstancedMesh>(null), useRef<InstancedMesh>(null), useRef<InstancedMesh>(null)];
-  const geos = useMemo(() => getRockGeos(), []);
-  const mat = useMemo(() => shared("rock", 1.8, "#c2c4b8", 0.55), []);
-  const buckets = useMemo(() => {
-    const out: [number, number, number, number, number][][] = [[], [], []];
-    ROCKS.forEach((r, i) => out[i % 3]!.push([r[0], r[1] * 0.6, r[2], r[3], i]));
-    return out;
-  }, []);
-  useEffect(() => {
-    const dummy = new Object3D();
-    const c = new Color();
-    buckets.forEach((list, bi) => {
-      const mesh = refs[bi]!.current;
-      if (!mesh || !list.length) return;
-      list.forEach(([x, y, z, radius, idx], i) => {
-        dummy.position.set(x, y, z);
-        dummy.rotation.set(0.2, idx, 0.1);
-        dummy.scale.setScalar(radius);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-        c.set(idx % 2 ? "#c7c8bc" : "#aeb6a8").multiplyScalar(0.94 + rand(idx * 13) * 0.12);
-        mesh.setColorAt(i, c);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      mesh.computeBoundingSphere();
-    });
-  }, [buckets]);
   return (
     <group dispose={null} userData={{ cameraRoot: true }}>
-      {buckets.map((list, bi) =>
-        list.length > 0 ? (
-          <instancedMesh
-            key={bi}
-            ref={refs[bi]}
-            args={[geos[bi], mat, list.length]}
-            castShadow={castShadow}
-            receiveShadow
-            userData={{ cameraObstacle: true }}
-          />
-        ) : null,
-      )}
+      <mesh geometry={rockGeometry()} material={boulderMaterial()} castShadow={castShadow} receiveShadow userData={{ cameraObstacle: true }} />
     </group>
   );
 }
 
-// Daylight sky: Rayleigh/Mie gradient, golden-hour sunset/dawn glow, sun disc, fast crisp clouds & night stars.
+// Daylight sky: Rayleigh/Mie gradient, golden-hour sunset/dawn glow, sun disc, baked clouds coloured by the hour & night stars.
 const SUN = new Vector3(-0.55, 0.62, 0.45).normalize();
+const CLOUD_BAKE = /* glsl */ `
+  ${CLOUD_GLSL}
+  const float LOW = 1.1, TOP = 3.3;
+  const vec3 SUN = vec3(${SUN.x.toFixed(5)}, ${SUN.y.toFixed(5)}, ${SUN.z.toFixed(5)});
+  // fair-weather heaps: flat feet, round heads, blue between them
+  float heap(vec3 p, bool fine) {
+    float up = (altitude(p) - LOW) / (TOP - LOW);
+    if (up < 0.0 || up > 1.0) return 0.0;
+    float bank = T(p.xz * 0.034 + 0.21).r * 0.45 + T(p.xz * 0.092 + 0.6).r * 0.55, cover = smoothstep(0.5, 0.7, bank);
+    float body = cover * smoothstep(0.0, 0.07, up) * (1.0 - smoothstep(0.15 + cover * 0.45, 0.55 + cover * 0.5, up));
+    // the wind leans them over, so they never look pulled upwards from below
+    p.xz += p.y * vec2(0.55, 0.3);
+    float heads = N(vec3(p.x * 0.083, p.y * 1.9, p.z * 0.083)).y * 0.5 + N(vec3(p.x * 0.19, p.y * 3.9, p.z * 0.19) + 0.23).y * 0.5;
+    float d = body - (1.0 - heads) * 0.7;
+    if (fine && d > 0.0 && d < 0.4) d -= (0.86 - curls(p * 0.42) * 0.62 - curls(p * 1.1 + 0.5) * 0.38) * 0.6;
+    return clamp(d * 4.5, 0.0, 1.0);
+  }
+  void main() {
+    vec3 ray = skyRay();
+    float h = ray.y, s = dot(ray, SUN), clear = 1.0, sun = 0.0, sky = 0.0;
+    float silver = 0.85 + 1.2 * 0.64 / (12.57 * pow(1.36 - 1.2 * s, 1.5));
+    float from = reach(h, LOW), to = min(reach(h, TOP), from + 13.0), stride = (to - from) / float(STEPS);
+    float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 0.6 + 0.2;
+    for (int i = 0; i < STEPS && from < 70.0; i++) {
+      vec3 p = ray * (from + stride * (float(i) + dither));
+      float d = heap(p, true);
+      if (d < 0.004) continue;
+      float block = 0.0, reached = 0.0;
+      for (int k = 0; k < 5; k++) {
+        float leap = 0.07 * pow(1.9, float(k));
+        reached += leap;
+        block += heap(p + SUN * (reached - leap * 0.4), k < 2) * leap;
+      }
+      float up = clamp((altitude(p) - LOW) / (TOP - LOW), 0.0, 1.0), pass = exp(-d * stride * 8.0), add = clear * (1.0 - pass);
+      // light bounces about inside: thick parts turn grey, not black
+      sun += add * silver * (exp(-block * 7.5) + 0.16 * exp(-block * 1.1)) * (0.5 + 0.5 * (1.0 - exp(-d * 6.0)));
+      sky += add * (0.55 + 0.75 * up);
+      clear *= pass;
+      if (clear < 0.02) break;
+    }
+    float near = exp(-from * 0.032);
+    vec2 p = ray.xz * reach(h, 8.0), q = vec2(p.x * 0.86 + p.y * 0.5, p.y * 0.86 - p.x * 0.5);
+    float veil = T(vec2(q.x * 0.006, q.y * 0.034)).r * 0.55 + T(vec2(q.x * 0.017, q.y * 0.1) + 0.3).r * 0.3 + T(q * vec2(0.06, 0.24)).r * 0.15;
+    gl_FragColor = vec4(vec2(sun, sky) * near, smoothstep(0.52, 0.76, veil) * 0.36 * smoothstep(0.02, 0.2, h), mix(1.0, clear, near));
+  }`;
 const skyMaterial = new ShaderMaterial({
   side: BackSide,
   depthWrite: false,
   fog: false,
-  uniforms: { uTime: { value: 0 }, sunDir: { value: SUN }, daylight: { value: 1 }, clouds: { value: 1 }, uNoise: { value: null as ReturnType<typeof noiseTexture> | null } },
-  vertexShader: "varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+  uniforms: { uTime: { value: 0 }, sunDir: { value: SUN }, daylight: { value: 1 }, clouds: { value: 0 }, uSky: { value: null as import("three").Texture | null }, uNoise: { value: null as ReturnType<typeof noiseTexture> | null } },
+  vertexShader: "varying vec3 d; void main(){ d = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position.z = gl_Position.w; }",
   fragmentShader: `
     uniform float uTime; uniform vec3 sunDir; uniform float daylight; uniform float clouds; varying vec3 d;
     uniform sampler2D uNoise;
     float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     vec4 T(vec2 p){ return texture2D(uNoise, p); }
     float fbm2(vec2 p){ return 0.65 * T(p * 0.12).r + 0.35 * T(p * 0.27 + 0.3).r; }
-    // broad banks broken into round heads; the offset sets how much of the sky they cover
-    float heap(vec2 p, vec2 w){ return T(p * 0.047 + w).r * 0.68 + T(p * 0.115 + w * 1.9).g * 0.32 - 0.11; }
+    ${SKY_PICTURE_GLSL}
     void main(){
       vec3 n = normalize(d); float h = n.y;
       vec3 sd = normalize(sunDir);
@@ -392,44 +277,16 @@ const skyMaterial = new ShaderMaterial({
       // below the horizon: warm land bounce (matters for the IBL environment map)
       col = mix(vec3(0.24, 0.23, 0.16), col, smoothstep(-0.12, 0.02, h));
       vec3 sunGlow = mix(vec3(1.0, 0.88, 0.66), vec3(1.0, 0.54, 0.26), twilight);
-      float mie = pow(s, 5.0) * 0.24 + pow(s, 22.0) * 0.56;
-      col += sunGlow * mie + vec3(1.0, 0.96, 0.86) * smoothstep(0.9985, 0.9995, s) * 10.0;
-      if (h > 0.0 && clouds > 0.0) {
-        vec2 p = n.xz / (h + 0.16);
-        vec2 w = uTime * vec2(0.00072, 0.00026);
-        vec3 shade = mix(vec3(0.32, 0.42, 0.58), vec3(0.35, 0.28, 0.42), twilight);
-        vec3 bright = mix(vec3(1.55, 1.52, 1.46), vec3(1.42, 0.88, 0.58), twilight) + sunGlow * pow(s, 7.0) * 0.55;
-        // high thin cirrus, combed out along the wind
-        vec2 q = vec2(p.x * 0.86 + p.y * 0.5, p.y * 0.86 - p.x * 0.5);
-        float veil = T(vec2(q.x * 0.022, q.y * 0.13) + w * 0.5).r * 0.6 + T(vec2(q.x * 0.06, q.y * 0.37) + w * 0.8).r * 0.4;
-        col = mix(col, bright, smoothstep(0.45, 0.78, veil) * 0.46 * smoothstep(0.03, 0.32, h));
-        // cumulus: detail eats into the edges, never the cores
-        float fine = T(p * 0.29 + w * 4.0).g * 0.6 + T(p * 0.83 + w * 7.0).r * 0.4;
-        float body = heap(p, w) + (fine - 0.55) * 0.14;
-        float cover = smoothstep(0.48, 0.59, body);
-        if (body > 0.4) {
-          // march toward the sun: the more cloud in the way, the greyer this part
-          vec2 toSun = (sd.xz / (sd.y + 0.16) - p) * 0.12;
-          toSun *= min(1.0, 0.34 / max(length(toSun), 1e-3));
-          float blocked = max(0.0, heap(p + toSun, w) - 0.48) + max(0.0, heap(p + toSun * 2.1, w) - 0.48) * 0.7;
-          float core = smoothstep(0.50, 0.74, body);
-          float lit = exp(-blocked * 7.2) * mix(1.0, 0.70, core) + (fine - 0.55) * 0.55;
-          // walk up through the bank: flat grey base, narrower and brighter heads above it
-          vec3 cloud = vec3(0.0); float clear = 1.0;
-          for (int i = 0; i < 5; i++) {
-            float t = (float(i) + 0.5) / 5.0;
-            float slice = heap(p * (1.0 + t * 0.16), w) + (fine - 0.55) * (0.14 + t * 0.1);
-            float dense = smoothstep(0.47 + t * t * 0.13, 0.57 + t * t * 0.13, slice) * 0.62;
-            cloud += clear * dense * mix(shade, bright, clamp(lit * (0.72 + 0.5 * t), 0.0, 1.0));
-            clear *= 1.0 - dense;
-          }
-          cover = 1.0 - clear;
-          cloud /= max(cover, 1e-3);
-          // far banks sink gently into the horizon haze
-          cloud = mix(col, cloud, smoothstep(0.01, 0.12, h));
-          col = mix(col, cloud, cover * smoothstep(0.0, 0.08, h) * 0.98);
-        }
-      }
+      float mie = pow(s, 5.0) * 0.24 + pow(s, 22.0) * 0.42;
+      col += sunGlow * mie + vec3(1.0, 0.96, 0.86) * smoothstep(0.9995, 0.99985, s) * 14.0;
+      // x sunlight and y skylight coming back from the clouds, z high ice, w how much of the sky shows through
+      vec4 seen = h > 0.0 && clouds > 0.0 ? drifting(n, uTime) : vec4(0.0, 0.0, 0.0, 1.0);
+      vec3 onClouds = mix(vec3(0.98, 0.93, 0.85), vec3(1.25, 0.6, 0.31), twilight), inShade = mix(vec3(0.165, 0.225, 0.335), vec3(0.2, 0.16, 0.25), twilight);
+      col = mix(col, onClouds, seen.z);
+      col = col * seen.w + onClouds * seen.x + inShade * seen.y;
+      col = mix(dayHorizon, col, smoothstep(-0.02, 0.09, h)) * step(0.0, h) + col * step(h, 0.0);
+      vec3 night = vec3(0.0);
+      if (daylight < 0.999) {
       vec3 moonDir = normalize(vec3(0.42, 0.38, -0.58));
       float moon = max(dot(n, moonDir), 0.0);
       vec2 starUv = n.xz / max(0.14, h + 0.22);
@@ -444,25 +301,31 @@ const skyMaterial = new ShaderMaterial({
       stars *= smoothstep(0.03, 0.24, h);
       float milkyWay = smoothstep(0.38, 0.76, fbm2(starUv * 1.4 + vec2(2.1, -1.3)))
         * exp(-pow((n.x * 0.7 - n.z * 0.7) * 2.2, 2.0)) * smoothstep(0.08, 0.4, h);
-      vec3 night = mix(vec3(0.038, 0.065, 0.115), vec3(0.006, 0.013, 0.030), smoothstep(0.0, 0.8, h));
+      night = mix(vec3(0.038, 0.065, 0.115), vec3(0.006, 0.013, 0.030), smoothstep(0.0, 0.8, h));
       night += vec3(0.10, 0.15, 0.26) * milkyWay;
-      night += vec3(0.65, 0.80, 1.0) * (stars * 0.68 + smoothstep(0.99935, 0.99965, moon) * 1.65 + pow(moon, 28.0) * 0.11);
+      night *= seen.w; stars *= seen.w * (1.0 - seen.z);
+      night += vec3(0.055, 0.075, 0.12) * (seen.x * 0.8 + seen.y * 0.35 + seen.z * 0.4);
+      night += vec3(0.65, 0.80, 1.0) * (stars * 0.68 + smoothstep(0.99935, 0.99965, moon) * 1.65 * seen.w + pow(moon, 28.0) * 0.11);
+      }
       gl_FragColor = vec4(mix(night, col, daylight), 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`,
 });
-function Sky({ detailed }: { detailed: boolean }) {
+function Sky({ quality }: { quality: "low" | "medium" | "high" }) {
   skyMaterial.uniforms.uNoise.value ??= beamMaterial.uniforms.uNoise.value ??= noiseTexture();
   const ref = useRef<Group>(null),
     { gl, scene } = useThree();
   // image-based lighting from this same sky: deferred 1 frame so initial terrain load clears immediately!
   useEffect(() => {
-    if (!detailed) return;
     let disposed = false;
+    let clouds: ReturnType<typeof bakeSky> | null = null;
     let rt: ReturnType<PMREMGenerator["fromScene"]> | null = null;
     const raf = requestAnimationFrame(() => {
       if (disposed) return;
+      clouds = bakeSky(gl, quality, CLOUD_BAKE);
+      skyMaterial.uniforms.uSky.value = clouds.texture;
+      skyMaterial.uniforms.clouds.value = 1;
       const pm = new PMREMGenerator(gl),
         s = new Scene();
       const sky = new SphereGeometry(10, 24, 12);
@@ -481,16 +344,18 @@ function Sky({ detailed }: { detailed: boolean }) {
       cancelAnimationFrame(raf);
       scene.environment = null;
       rt?.dispose();
+      skyMaterial.uniforms.clouds.value = 0;
+      clouds?.dispose();
     };
-  }, [detailed, gl, scene]);
+  }, [quality, gl, scene]);
   useFrame(({ camera }, d) => {
     ref.current?.position.copy(camera.position);
     skyMaterial.uniforms.uTime.value += d;
-    skyMaterial.uniforms.clouds.value = Number(detailed);
   });
   return (
     <group ref={ref}>
-      <mesh material={skyMaterial}>
+      {/* at the very back and drawn after everything solid, so that hidden sky costs nothing */}
+      <mesh material={skyMaterial} renderOrder={1}>
         <sphereGeometry args={[140, 32, 20]} />
       </mesh>
     </group>
@@ -499,9 +364,9 @@ function Sky({ detailed }: { detailed: boolean }) {
 function RiverBankDecor() {
   const rockRef = useRef<InstancedMesh>(null);
   const reedRef = useRef<InstancedMesh>(null);
-  const rockGeo = useMemo(() => getRockGeos()[0]!, []);
+  const rockGeo = useMemo(() => boulderGeometry(3, 2, -2), []);
   const reedGeo = useMemo(() => new ConeGeometry(0.07, 1, 4), []);
-  const rockMat = useMemo(() => shared("rock", 1.6, "#b8baae"), []);
+  const rockMat = useMemo(() => boulderMaterial(), []);
   const reedMat = useMemo(() => {
     const m = new MeshStandardMaterial({ roughness: 0.9 });
     m.onBeforeCompile = (shader) => {
@@ -588,7 +453,9 @@ function River({ reducedMotion }: { reducedMotion: boolean }) {
     </group>
   );
 }
+const WHITE_TINTS: [string, string, string, string] = ["#ffffff", "#ffffff", "#ffffff", "#ffffff"];
 function Windmill() {
+  const cap = useMemo(() => coneRoof(1.95, 2.7, 8, "shingle"), []);
   const blades = useRef<Group>(null);
   useFrame((_, d) => {
     if (blades.current) blades.current.rotation.z += d * 0.25;
@@ -599,20 +466,20 @@ function Windmill() {
         <cylinderGeometry args={[1.3, 2.3, 7, 8]} />
         <primitive object={shared("plaster", 2, "#e8e0c4")} attach="material" />
       </mesh>
-      <mesh position={[0, 8, 0]}>
-        <coneGeometry args={[2, 3, 8]} />
-        <meshStandardMaterial color="#675447" />
-      </mesh>
+      <group position={[0, 6.6, 0]} dispose={null}>
+        <mesh geometry={cap.roof} material={roofMaterial("shingle", "#77614c", "#5c6a36", WHITE_TINTS)} castShadow receiveShadow />
+        <mesh geometry={cap.timber} material={timberMaterial()} />
+      </group>
       <group ref={blades} position={[0, 6, 1.5]}>
         {[0, Math.PI / 2, Math.PI, Math.PI * 1.5].map((a) => (
           <group rotation={[0, 0, a]} key={a}>
             <mesh position={[0, 2, 0]}>
               <boxGeometry args={[0.17, 4, 0.16]} />
-              <meshStandardMaterial color="#5f4b32" />
+              <primitive object={shared("oak", 0.7, "#b39678", 0.4)} attach="material" />
             </mesh>
             <mesh position={[0.4, 2.3, 0]}>
               <boxGeometry args={[0.65, 2.5, 0.07]} />
-              <meshStandardMaterial color="#d8c6a0" />
+              <primitive object={shared("canvas", 0.8, "#e6dabd", 0.3)} attach="material" />
             </mesh>
           </group>
         ))}
@@ -620,84 +487,26 @@ function Windmill() {
     </group>
   );
 }
-function Stall({ x, z, rotation }: { x: number; z: number; rotation: number }) {
-  const postMat = useMemo(() => shared("timber", 1.4, "#6e4e35", 0.4), []);
-  const counterMat = useMemo(() => shared("wood", 1.3, "#c49c6e", 0.3), []);
-  const trimMat = useMemo(() => shared("timber", 1.2, "#4f3622", 0.45), []);
+function Stall({ x, z, rotation, trade }: { x: number; z: number; rotation: number; trade: Trade }) {
   return (
-    <group position={[x, 0, z]} rotation={[0, rotation, 0]}>
-      {[-1, 1].flatMap((a) =>
-        [-1, 1].map((b) => (
-          <mesh key={`${a}${b}`} position={[a * 1.7, 1.2, b * 1]} castShadow material={postMat}>
-            <cylinderGeometry args={[0.075, 0.088, 2.4, 8]} />
-          </mesh>
-        )),
-      )}
-      {/* Timber roof crossbeams */}
-      {[-1, 1].map((b) => (
-        <mesh key={`beam-${b}`} position={[0, 2.38, b * 1]} material={trimMat} castShadow>
-          <boxGeometry args={[3.6, 0.1, 0.12]} />
-        </mesh>
-      ))}
+    <group position={[x, 0, z]} rotation={[0, rotation, 0]} dispose={null}>
+      <mesh geometry={stallGeometry(trade)} material={timberMaterial()} castShadow receiveShadow />
       {/* Striped canvas canopy, sagging between its beams, with a loose scalloped valance along the front */}
-      <mesh position={[0, 2.55, 0]} rotation={[-Math.PI / 2 + 0.35, 0, 0]} castShadow material={clothMaterial("canopy", "#b5362c", 4, 2.6, "#f0e4cd")}>
-        <planeGeometry args={[4, 2.6, 24, 10]} />
-      </mesh>
-      <mesh position={[0, 1.94, 1.23]} material={clothMaterial("valance", "#b5362c", 4, 0.34, "#f0e4cd")}>
-        <planeGeometry args={[4, 0.34, 48, 4]} />
-      </mesh>
-      {/* Planked counter & trim rail */}
-      <mesh position={[0, 0.52, 0.7]} castShadow receiveShadow material={counterMat}>
-        <boxGeometry args={[3.2, 1.04, 0.92]} />
-      </mesh>
-      <mesh position={[0, 1.06, 0.7]} castShadow material={trimMat}>
-        <boxGeometry args={[3.34, 0.07, 1.04]} />
-      </mesh>
-      {/* Market goods & crate */}
-      {["#d9a441", "#b8442e", "#6c9a4a"].map((c, i) => (
-        <mesh key={c} position={[-1 + i, 1.22, 0.7]} castShadow>
-          <sphereGeometry args={[0.2, 12, 10]} />
-          <meshStandardMaterial color={c} roughness={0.72} />
-        </mesh>
-      ))}
-      <mesh position={[0, 2.26, 1.18]}>
-        <boxGeometry args={[0.2, 0.26, 0.2]} />
-        <meshStandardMaterial color="#ffd27a" emissive="#ff9a3a" emissiveIntensity={1.25} />
+      <mesh position={[0, 2.6, 0]} rotation={[-Math.PI / 2 + 0.375, 0, 0]} castShadow material={clothMaterial("canopy", "#74382e", 3.9, 2.7, "#c0b291")} geometry={CANOPY} />
+      <mesh position={[0, 1.94, 1.26]} material={clothMaterial("valance", "#74382e", 3.9, 0.34, "#c0b291")} geometry={VALANCE} />
+      <mesh position={[0, 2.02, 1.12]} material={stallLamp}>
+        <cylinderGeometry args={[0.07, 0.085, 0.2, 8]} />
       </mesh>
     </group>
   );
 }
+const CANOPY = new PlaneGeometry(3.9, 2.7, 24, 10), VALANCE = new PlaneGeometry(3.9, 0.34, 48, 4);
+const stallLamp = new MeshStandardMaterial({ color: "#ffd27a", emissive: "#ff9a3a", emissiveIntensity: 1.25 });
 function InstancedCrates({ castShadow }: { castShadow: boolean }) {
-  const ref = useRef<InstancedMesh>(null);
-  const geo = useMemo(() => new BoxGeometry(1, 1, 1), []);
-  const mat = useMemo(() => shared("wood", 0.9, "#d6a870"), []);
+  // one piece of geometry for every stack; the boxes are CRATE_BOXES in @clash/shared
+  const geo = useMemo(() => crateGeometry(DECOR.crates.flatMap(([x, z]) => CRATE_BOXES.map(([ox, oy, oz, size], i) => [x + ox, oy, z + oz, size, i * 0.4] as const))), []);
   useEffect(() => () => geo.dispose(), [geo]);
-  const total = DECOR.crates.length * 3;
-  useEffect(() => {
-    const mesh = ref.current;
-    if (!mesh) return;
-    const dummy = new Object3D(), c = new Color();
-    const stack: [number, number, number, number][] = [
-      [0, 0.45, 0, 0.9],
-      [1, 0.4, 0.2, 0.8],
-      [0.4, 1.25, 0.1, 0.7],
-    ];
-    let idx = 0;
-    for (const [cx, cz] of DECOR.crates) {
-      stack.forEach(([ox, oy, oz, s], i) => {
-        dummy.position.set(cx + ox, oy, cz + oz);
-        dummy.rotation.set(0, i * 0.4, 0);
-        dummy.scale.setScalar(s);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(idx, dummy.matrix);
-        mesh.setColorAt(idx++, c.set(i === 1 ? "#c6a47e" : "#ffffff"));
-      });
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }, []);
-  return <instancedMesh ref={ref} args={[geo, mat, total]} castShadow={castShadow} receiveShadow />;
+  return <mesh geometry={geo} material={timberMaterial()} castShadow={castShadow} receiveShadow dispose={null} />;
 }
 function Crystals({ x, z, color, glow }: { x: number; z: number; color: string; glow: string }) {
   usePooledPointLight({ x, y: 1.2, z, color: glow, intensity: 6, distance: 9 });
@@ -757,9 +566,9 @@ function Decor({ castShadow, reducedMotion }: { castShadow: boolean; reducedMoti
     <>
       <CampfireProp />
       <InstancedCrates castShadow={castShadow} />
-      {DECOR.stalls.map((s) => (
+      {DECOR.stalls.map((s, i) => (
         <Lod key={`${s[0]}-${s[1]}`} x={s[0]} z={s[1]} near={45}>
-          <Stall x={s[0]} z={s[1]} rotation={s[2]} />
+          <Stall x={s[0]} z={s[1]} rotation={s[2]} trade={tradeOf(WORLD_SHOP_BY_ID.get(`stall-vendor-${i}`)!.offers[0].item)} />
         </Lod>
       ))}
       <Lanterns />
@@ -885,6 +694,9 @@ function World({
   construction?: ConstructionView;
 }) {
   const detailed = quality !== "low";
+  surfaceDetail.value = detailed ? 1 : 0;
+  // stones, courses and rafters are laid behind the loading screen, not when a house comes near
+  useMemo(() => { for (const def of BUILDINGS) houseShell(def, true); }, []);
   const ground = useMemo(() => groundMaterial([DECOR.campfire[0], DECOR.campfire[1]], detailed), [detailed]);
   useEffect(() => () => ground.dispose(), [ground]);
   const sun = useRef<DirectionalLight>(null);
@@ -960,7 +772,7 @@ function World({
       <LodTicker quality={quality} />
       <Decor castShadow={detailed} reducedMotion={reducedMotion} />
       <StaticWorldColliders />
-      <Sky detailed />
+      <Sky quality={quality} />
       {[
         [(WORLD_HALF - 24) / 2, WORLD_HALF + 24],
         [-(WORLD_HALF + 34) / 2, WORLD_HALF - 34],
@@ -975,15 +787,17 @@ function World({
         const h = HOUSES.find((x) => x.id === d.id)!;
         return (
           <Lod key={d.id} x={h.x} z={h.z} near={d.style === "castle" ? 85 : 60} r={Math.max(h.width, h.depth) / 2} camera proxy={<BuildingProxy def={d} />}>
-            <Building def={d} />
+            <Building def={d} ground={ground} />
           </Lod>
         );
       })}
-      <InstancedTrees castShadow={detailed} />
+      <InstancedTrees castShadow={detailed} quality={quality} />
       <InstancedRocks castShadow={detailed} />
       {!reducedMotion && <><Birds /><FallingLeaves /></>}
       <Grass quality={quality} reducedMotion={reducedMotion} />
       <Biomes quality={quality} />
+      <BiomeSettlements quality={quality} reducedMotion={reducedMotion} />
+      <LobbyWildlife quality={quality} reducedMotion={reducedMotion} />
       {connection && <ArenaScoreboard connection={connection} />}
       <Lod x={26} z={-39} near={75}>
         <Windmill />
@@ -992,6 +806,30 @@ function World({
       <SettlementBuildings construction={construction} />
       <HubDistricts reducedMotion={reducedMotion} settlementStage={settlementStage} />
       <group position={[0, 0, -44]}>
+        <mesh position={[0, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[3.45, 3.92, 48]} />
+          <meshStandardMaterial
+            color="#5eead4"
+            emissive="#38bdf8"
+            emissiveIntensity={1.25}
+            transparent
+            opacity={0.52}
+            roughness={0.2}
+            depthWrite={false}
+          />
+        </mesh>
+        <mesh position={[0, 0.035, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[4.28, 4.4, 48]} />
+          <meshStandardMaterial
+            color="#38bdf8"
+            emissive="#5eead4"
+            emissiveIntensity={0.95}
+            transparent
+            opacity={0.34}
+            roughness={0.2}
+            depthWrite={false}
+          />
+        </mesh>
         <mesh position={[0, 0.3, 0]} receiveShadow>
           <cylinderGeometry args={[2.8, 3.2, 0.7, 8]} />
           <meshStandardMaterial color="#8b9383" />
@@ -1012,11 +850,11 @@ function World({
       <group position={[-5, 0, 7]}>
         <mesh position={[0, 1, 0]} castShadow>
           <cylinderGeometry args={[0.09, 0.12, 2, 6]} />
-          <meshStandardMaterial color="#5d4b34" />
+          <primitive object={shared("oak", 0.7, "#b39678", 0.4)} attach="material" />
         </mesh>
         <mesh position={[0, 1.9, 0]}>
           <boxGeometry args={[1.5, 0.5, 0.16]} />
-          <meshStandardMaterial color="#785c3a" />
+          <primitive object={shared("oak", 0.7, "#b39678", 0.4)} attach="material" />
         </mesh>
       </group>
     </>

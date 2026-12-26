@@ -65,6 +65,11 @@ export function initialMotion(
     animation: "Idle",
   };
 }
+/** hands down, over the shoulder and back on the feet: filmed rolls take about this long */
+export const DODGE_TIME = 0.64;
+const DODGE_TICKS = Math.ceil(DODGE_TIME * WORLD_HZ);
+/** blows miss while the body is going down and over, not while it gets up */
+export const dodgesBlows = (s: MotionState) => s.dodgeUntil - s.tick >= DODGE_TICKS / 2;
 /** Fixed-step movement only. The caller supplies the real Rapier collision query. */
 export function stepMotion(
   previous: MotionState,
@@ -102,7 +107,7 @@ export function stepMotion(
     const length = Math.hypot(velocity.x, velocity.z);
     s.dodgeX = length ? velocity.x / length : Math.sin(input.yaw);
     s.dodgeZ = length ? velocity.z / length : Math.cos(input.yaw);
-    s.dodgeUntil = s.tick + Math.ceil(0.32 * WORLD_HZ);
+    s.dodgeUntil = s.tick + DODGE_TICKS;
     s.dodgeReady = s.tick + Math.ceil(0.9 * WORLD_HZ);
     s.stamina -= 20;
     s.spentTick = s.tick;
@@ -110,8 +115,11 @@ export function stepMotion(
   s.dodgeHeld = input.dodge;
   if (braced) s.dodgeUntil = Math.min(s.dodgeUntil, s.tick);
   const dodging = s.tick < s.dodgeUntil;
-  if (dodging)
-    velocity = { x: s.dodgeX * MOVE.dodge, z: s.dodgeZ * MOVE.dodge };
+  if (dodging) {
+    // the push off is quick and getting up is slow
+    const speed = MOVE.dodge * (0.36 + 0.36 * ((s.dodgeUntil - s.tick) / DODGE_TICKS));
+    velocity = { x: s.dodgeX * speed, z: s.dodgeZ * speed };
+  }
   if (!sprint && !dodging && s.tick - s.spentTick > WORLD_HZ)
     s.stamina = Math.min(s.maxStamina ?? 100, s.stamina + 10 * dt);
   velocity.x += s.knockbackX ?? 0; velocity.z += s.knockbackZ ?? 0;

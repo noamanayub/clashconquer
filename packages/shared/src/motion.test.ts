@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
+  DODGE_TIME,
+  dodgesBlows,
   initialMotion,
   stepMotion,
   NEUTRAL_INPUT,
@@ -36,6 +38,25 @@ test("fixed-step motion bounds speed, normalizes diagonals, and charges edge-tri
   assert.equal(dodged.stamina, 80);
   const held = stepMotion(dodged, { ...NEUTRAL_INPUT, dodge: true }, ground);
   assert.equal(held.stamina, 80);
+});
+
+test("a roll covers about four metres, slows as the body gets up, and only its first half avoids blows", () => {
+  const ground = ({ x, z }: { x: number; y: number; z: number }) => ({ x, y: 0, z, grounded: true });
+  let s = { ...initialMotion({ x: 0, y: 1, z: 0 }), grounded: true }, ticks = 0, safe = 0, last = Infinity;
+  const from = { x: s.x, z: s.z };
+  do {
+    const before = s;
+    s = stepMotion(s, { ...NEUTRAL_INPUT, dodge: true }, ground);
+    if (s.animation !== "Dodge") break;
+    const step = Math.hypot(s.x - before.x, s.z - before.z);
+    assert.ok(step < last);
+    last = step; ticks++;
+    if (dodgesBlows(s)) safe++;
+  } while (ticks < 100);
+  const distance = Math.hypot(s.x - from.x, s.z - from.z);
+  assert.ok(Math.abs(ticks / WORLD_HZ - DODGE_TIME) < 0.05, `${ticks} ticks`);
+  assert.ok(distance > 3.4 && distance < 4.6, `${distance} m`);
+  assert.ok(Math.abs(safe - ticks / 2) <= 1);
 });
 
 test("raising a shield plants the player and clears an active dodge until released", () => {

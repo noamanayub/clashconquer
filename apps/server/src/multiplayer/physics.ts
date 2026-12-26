@@ -1,5 +1,5 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import { BUILDINGS, BUILD_PROJECTS, canReachDoor, constructionObstacles, DOORS, DOOR_COLLIDERS, groundFloorBox, MAP_COLLIDERS, JAIL_BOXES, JAIL_DOORS, projectBoxes, toWorld, type BuildProject, type ConstructionView, type Obstacle } from "@clash/shared";
+import { BUILDINGS, BUILD_PROJECTS, canReachDoor, constructionObstacles, DOORS, DOOR_COLLIDERS, groundFloorBox, MAP_COLLIDERS, JAIL_BOXES, JAIL_DOORS, MONSTER_VALLEY_BOXES, projectBoxes, toWorld, WORLD_HALF, type BuildProject, type CivicZone, type ConstructionView, type Obstacle } from "@clash/shared";
 import {
   initialMotion,
   NEUTRAL_INPUT,
@@ -21,6 +21,25 @@ const doorHalfExtents = DOOR_COLLIDERS.map((shape) => ({
   position: shape.position,
 }));
 export const initializePhysics = () => (ready ??= RAPIER.init());
+const MV_GROUND_TILE = 120;
+const monsterValleyGround = (() => {
+  const tiles: Obstacle[] = [];
+  for (let x = -WORLD_HALF; x < WORLD_HALF; x += MV_GROUND_TILE) {
+    for (let z = -WORLD_HALF; z < WORLD_HALF; z += MV_GROUND_TILE) {
+      tiles.push({
+        id: `mv-ground-${x}-${z}`,
+        position: [x + MV_GROUND_TILE / 2, -0.5, z + MV_GROUND_TILE / 2],
+        size: [MV_GROUND_TILE, 1, MV_GROUND_TILE],
+      });
+    }
+  }
+  return tiles;
+})();
+const monsterValleyObstacles: Obstacle[] = MONSTER_VALLEY_BOXES.map((b, i) => ({
+  id: `mv-box-${i}`,
+  position: b.position,
+  size: b.size,
+}));
 interface Actor {
   combatYaw?: number;
   guardingUntil?: number;
@@ -68,8 +87,35 @@ export class WorldPhysics {
     this.villageBoxes = [...MAP_COLLIDERS, ...constructionObstacles(stages)];
     this.constructionRevision++;
   }
-  constructor(readonly jail = false) {
+  readonly zone: CivicZone;
+  get jail(): boolean { return this.zone === "jail"; }
+  constructor(zone: CivicZone | boolean = "village") {
+    this.zone = zone === true ? "jail" : zone === false ? "village" : zone;
     this.world.timestep = WORLD_DT;
+    if (this.zone === "monster_valley") {
+      this.villageBoxes = monsterValleyObstacles;
+      for (const tile of monsterValleyGround) {
+        this.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(
+            tile.size[0] / 2,
+            tile.size[1] / 2,
+            tile.size[2] / 2,
+          ).setTranslation(...tile.position),
+        );
+      }
+      for (const box of monsterValleyObstacles) {
+        this.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(
+            box.size[0] / 2,
+            box.size[1] / 2,
+            box.size[2] / 2,
+          ).setTranslation(...box.position),
+        );
+      }
+      this.world.step();
+      return;
+    }
+    const jail = this.zone === "jail";
     for (const shape of jail ? JAIL_BOXES.map((b) => ({ half: b.size.map((n) => n / 2) as [number, number, number], position: b.position })) : mapHalfExtents)
       this.world.createCollider(
         RAPIER.ColliderDesc.cuboid(...shape.half).setTranslation(
@@ -92,7 +138,7 @@ export class WorldPhysics {
     stamina = 100,
   ) {
     // Saved positions from before the floor collider existed may start inside its surface.
-    for (const floor of this.jail ? [] : groundFloors) {
+    for (const floor of this.zone === "village" ? groundFloors : []) {
       const standingY = floor.y + floor.h / 2 + 0.6 + 0.3 + 0.03;
       if (Math.abs(position.x - floor.x) <= floor.w / 2 &&
         Math.abs(position.z - floor.z) <= floor.d / 2 &&
@@ -151,7 +197,7 @@ export class WorldPhysics {
       };
     }
     // accept door toggles only for doors the player is actually standing near
-    if (!this.jail && input.doors !== undefined && input.doors !== actor.doors) {
+    if (this.zone === "village" && input.doors !== undefined && input.doors !== actor.doors) {
       const desired = input.doors;
       const p = actor.motion;
       for (let word = 0; word < DOOR_WORD_COUNT; word++) {
@@ -161,7 +207,7 @@ export class WorldPhysics {
           const bit = changed & -changed;
           changed &= changed - 1;
           const d = DOORS[word * DOORS_PER_WORD + 31 - Math.clz32(bit)];
-          if (d && canReachDoor(d, p.x, p.y, p.z, input.yaw, 2) &&
+          if (d && canReachDoor(d, p.x, p.y, p.z, input.yaw, 2.8) &&
             ((requested & bit) !== 0 || Math.hypot(p.x - d.x, p.z - d.z) >= 0.9))
             actor.doors = withDoorOpen(actor.doors, d.index, (requested & bit) !== 0);
         }

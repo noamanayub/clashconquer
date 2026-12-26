@@ -9,18 +9,24 @@ import {
 } from "@react-three/rapier";
 import {
   MathUtils,
+  Mesh,
   PerspectiveCamera,
+  Texture,
   Vector3,
   type Group,
-  type Mesh,
 } from "three";
 import {
   restingBlackglassBed,
+  biomeAt,
   buildingAt,
   doorIsOpen,
+  monsterRegionAt,
+  onHubRoad,
   ARENA_STEWARD_ID, cropInteraction, nearArenaSteward, nearbyCrop,
   CIVIC_RANGE,
   CIVIC_STRIKE_COOLDOWN_MS,
+  DUNGEON_GATE_MONSTER_VALLEY,
+  DUNGEON_GATE_VILLAGE,
   ITEM_DEFINITIONS, DRINK_TIME_MS, STRIKE_CONTACT_MS, isPotion, isShield,
   instrumentAbility, weaponAbility,
   nearestResourceNode,
@@ -43,6 +49,8 @@ import {
   BOXING_STANCE_TIMEOUT_MS,
   REACH_TIME,
   combat,
+  nextBlow,
+  nextHand,
   doorHandles,
   doorMask,
   isDoorOpen,
@@ -59,9 +67,37 @@ import { nearbyCivicTarget } from "./civic-target";
 import { findSeat, seated } from "./seats";
 import { ShieldBarrier } from "./ShieldBarrier";
 import { FirstPersonArm } from "./FirstPersonArm";
-import { FirstPersonPotion } from "./FirstPersonGear";
-import { isSword } from "./avatar-gear";
-import { applyFirstPersonSwordSwing } from "./first-person-swing";
+import { playUsing } from "./audio";
+import { playSfx, playWeaponSwing, type SfxEvent } from "./sfx";
+
+function footstepSurface(
+  zone: string,
+  x: number,
+  y: number,
+  z: number,
+  indoor: string | null,
+): SfxEvent {
+  if (zone === "village" && z > -34 && z < -24 && y < 0.35) return "water_step";
+  if (indoor !== null || (zone === "village" && z > -34.2 && z < -23.8 && y >= 0.35)) {
+    return "footstep_wood";
+  }
+  if (zone === "jail") return "footstep_stone";
+  if (zone === "monster_valley") {
+    const region = monsterRegionAt(x, z);
+    if (region?.biome === "elven_glade") return "footstep_grass";
+    if (region?.biome === "goblin_warren" || region?.biome === "orc_stronghold") return "footstep_dirt";
+    return "footstep_stone";
+  }
+  if (onHubRoad(x, z, 4.5)) return "footstep_stone";
+  const biome = biomeAt(x, z);
+  if (biome === "snow") return "footstep_snow";
+  if (biome === "desert") return "footstep_dirt";
+  if (biome === "highlands") return "footstep_stone";
+  return "footstep_grass";
+}
+import { CONSUME_AT, usingKind } from "./using";
+import { poseFirstPersonArms } from "./first-person-swing";
+import { applyFirstPersonUsing } from "./first-person-using";
 export interface PlayerState {
   seated?: boolean;
   serverX?: number;
@@ -101,7 +137,7 @@ const Player = memo(function Player({
   const fpBarrier = useRef<Mesh>(null);
   const shieldStamina = useRef(100);
   const guardEyeDrop = useRef(0);
-  const fpPotion = useRef<Group>(null);
+  const rollDip = useRef(0);
   const keys = useRef(new Set<string>());
   const look = useRef({ yaw: Math.PI, pitch: 0.12 });
   const sparringMode = useRef(false);
@@ -114,6 +150,8 @@ const Player = memo(function Player({
   const stepsThisFrame = useRef(0);
   const lastGrounded = useRef(true);
   const lastSeated = useRef(false);
+  const lastAnimRef = useRef<AnimationName>("Idle");
+  const stepTimer = useRef(0);
   const tread = useRef({ y: NaN, lift: 0, grounded: true, peak: 0, x: 0, z: 0, walked: 0 });
   const sleeping = useRef(false);
   const camDist = useRef(5.4);
@@ -154,24 +192,43 @@ const Player = memo(function Player({
     };
   }, [world]);
   useEffect(() => {
+    let stopSound: (() => void) | undefined;
     const disposeControls = bindExplorationControls({
       keyboard: window, pointer: document, canvas: gl.domElement, keys: keys.current,
       bindings: preferences.bindings, sensitivity: preferences.sensitivity, look: look.current,
       blocked: () => blocked, firstPerson: () => firstPerson.current, onCapture,
       onMovementKey: () => { seated.current = null; },
-      onClear: () => { combat.defend = false; combat.attack = -10000; combat.drink = -10000; },
+      onClear: () => { combat.defend = false; combat.attack = -10000; combat.drink = -10000; stopSound?.(); },
     });
     let contactTimer: ReturnType<typeof setTimeout> | undefined;
     let drinkTimer: ReturnType<typeof setTimeout> | undefined;
     let strikeReadyAt = 0;
+    const use = (stackId: string) => {
+      const now = performance.now(), held = () => connection.getView().inventory.items.find((item) => item.id === stackId), item = held()?.definitionId;
+      if (!item || now - combat.drink < DRINK_TIME_MS) return;
+      // no hands free in bed or in a sparring match
+      if (sleeping.current || connection.latest?.civic?.arena?.player === "fighting") { connection.consumeItem(stackId); return; }
+      combat.defend = false; combat.boxingStance = false; combat.drink = now; combat.using = item;
+      stopSound = playUsing(usingKind(item));
+      drinkTimer = setTimeout(() => { if (combat.drink === now && held()) connection.consumeItem(stackId); }, DRINK_TIME_MS * CONSUME_AT);
+    };
+    if (!blocked && combat.useNext) {
+      use(combat.useNext);
+      combat.useNext = null;
+    }
     const attack = (hand: "weapon" | "offhand") => {
       const now = performance.now(), inventory = connection.getView().inventory;
       const sparring = connection.latest?.civic?.arena?.player === "fighting";
       if (now < strikeReadyAt || now - combat.drink < DRINK_TIME_MS) return;
       const held = sparring ? null : inventory.publicEquipment[hand];
-      if (held && ITEM_DEFINITIONS[held].category !== "weapon" && !isPotion(held)) return;
+      const bash = isShield(held);
+      if (held && ITEM_DEFINITIONS[held].category !== "weapon" && !isPotion(held) && !bash) return;
       const profile = weaponAbility(held);
       const throwing = isPotion(held);
+      if (bash) playSfx("punch");
+      else if (throwing) playSfx("magic_shot");
+      else if (held) playWeaponSwing(held);
+      else playSfx("punch");
       strikeReadyAt = now + (throwing ? 1500 : profile?.cooldownMs ?? CIVIC_STRIKE_COOLDOWN_MS);
       combat.defend = false; combat.attack = now; combat.attackHand = hand;
       // Keep each punch on the hand that initiated it, even in a combination.
@@ -179,12 +236,8 @@ const Player = memo(function Player({
         (inventory.publicEquipment.weapon && ITEM_DEFINITIONS[inventory.publicEquipment.weapon].category === "weapon") ||
         (inventory.publicEquipment.offhand && (ITEM_DEFINITIONS[inventory.publicEquipment.offhand].category === "weapon" || isShield(inventory.publicEquipment.offhand)))
       );
-      if (!held) {
-        const withinCombo = now - combat.lastPunchAt < 1250;
-        const prev = withinCombo ? combat.punchKind : null;
-        combat.punchKind = hand === "offhand"
-          ? (prev === "jab" ? "hook" : "jab")
-          : (prev === "cross" ? "uppercut" : "cross");
+      if (!held || bash) {
+        combat.punchKind = nextBlow(hand, bash, now);
         combat.lastPunchAt = now;
         combat.boxingStance = !hasAnyWeapon;
       } else {
@@ -194,7 +247,10 @@ const Player = memo(function Player({
       contactTimer = setTimeout(() => {
         if (blocked || combat.attack !== now || (connection.latest?.civic?.arena?.player === "fighting") !== sparring || (!sparring && connection.getView().inventory.equipment[hand] !== stackId)) return;
         const target = nearbyCivicTarget(connection.latest, connection.userId, true, look.current.yaw, throwing ? 8 : profile?.range ?? CIVIC_RANGE, false, profile?.minimumDot);
-        if (target) connection.civicCommand(throwing ? "throw_potion" : "strike", target.id, "complete", crypto.randomUUID(), undefined, hand);
+        if (target) {
+          if (bash) playSfx("shield_bash");
+          connection.civicCommand(throwing ? "throw_potion" : "strike", target.id, "complete", crypto.randomUUID(), undefined, hand);
+        }
       }, profile?.contactMs ?? STRIKE_CONTACT_MS);
     };
     const disposeCombat = bindExplorationCombat({
@@ -203,7 +259,8 @@ const Player = memo(function Player({
       onMainAttack: () => {
         if (combat.defend && isShield(connection.getView().inventory.publicEquipment.offhand) &&
             connection.latest?.civic?.arena?.player !== "fighting") return;
-        attack("weapon");
+        const bare = connection.latest?.civic?.arena?.player === "fighting";
+        attack(nextHand(bare ? { weapon: null, offhand: null } : connection.getView().inventory.publicEquipment, performance.now()));
       },
       onOffhandUse: () => {
         if (connection.latest?.civic?.arena?.player === "fighting") {
@@ -220,20 +277,19 @@ const Player = memo(function Player({
           const vitals = connection.latest?.vitals;
           if (!vitals || vitals.hp >= vitals.maxHp || now - combat.attack < CIVIC_STRIKE_COOLDOWN_MS) return;
           const stackId = inventory.equipment.offhand;
-          if (!stackId) return;
-          combat.defend = false; combat.drink = now;
-          drinkTimer = setTimeout(() => {
-            if (combat.drink === now && connection.getView().inventory.equipment.offhand === stackId) connection.consumeItem(stackId);
-          }, 750);
+          if (stackId) use(stackId);
         } else if (isShield(offhand)) {
-          if (now - combat.attack >= CIVIC_STRIKE_COOLDOWN_MS) combat.defend = true;
+          if (now - combat.attack >= CIVIC_STRIKE_COOLDOWN_MS) {
+            if (!combat.defend) playSfx("shield_raise");
+            combat.defend = true;
+          }
         } else attack("offhand");
       },
     });
     return () => {
       disposeControls();
       disposeCombat();
-      clearTimeout(contactTimer); clearTimeout(drinkTimer); combat.defend = false;
+      clearTimeout(contactTimer); clearTimeout(drinkTimer); stopSound?.(); combat.defend = false;
     };
   }, [blocked, preferences.bindings, preferences.sensitivity, gl, onCapture, connection]);
   // V: switch between third-person and first-person (see through the character's eyes)
@@ -272,7 +328,26 @@ const Player = memo(function Player({
       }
       if (connection.getView().status !== "connected") return;
       const s = state.current;
-      const inJail = connection.latest?.civic?.zone === "jail";
+      const zone = connection.latest?.civic?.zone ?? "village";
+      const inJail = zone === "jail";
+      if (
+        zone === "village" &&
+        Math.hypot(s.x - DUNGEON_GATE_VILLAGE.x, s.z - DUNGEON_GATE_VILLAGE.z) <=
+          DUNGEON_GATE_VILLAGE.radius
+      ) {
+        window.dispatchEvent(new CustomEvent("clash:open-dungeon-gate"));
+        return;
+      }
+      if (
+        zone === "monster_valley" &&
+        Math.hypot(
+          s.x - DUNGEON_GATE_MONSTER_VALLEY.x,
+          s.z - DUNGEON_GATE_MONSTER_VALLEY.z,
+        ) <= DUNGEON_GATE_MONSTER_VALLEY.radius
+      ) {
+        window.dispatchEvent(new CustomEvent("clash:open-dungeon-gate"));
+        return;
+      }
       const arena = connection.latest?.civic?.arena;
       if (arena?.player) {
         connection.civicCommand("spar_leave", ARENA_STEWARD_ID);
@@ -282,7 +357,7 @@ const Player = memo(function Player({
         connection.civicCommand("spar_join", ARENA_STEWARD_ID);
         return;
       }
-      const crop = nearbyCrop(s, connection.latest?.civic?.crops ?? []);
+      const crop = zone === "village" ? nearbyCrop(s, connection.latest?.civic?.crops ?? []) : undefined;
       if (crop) {
         const interaction = cropInteraction(crop);
         if (interaction) {
@@ -297,21 +372,24 @@ const Player = memo(function Player({
         .getView()
         .groundDrops.find(
           (d) =>
-            d.zone === (inJail ? "jail" : "village") &&
+            d.zone === zone &&
             Math.hypot(d.x - s.x, d.z - s.z) <= 3.0,
         );
       if (groundDrop) {
         reach.start = performance.now();
         reach.dx = groundDrop.x - s.x;
         reach.dz = groundDrop.z - s.z;
+        playSfx("gold_drop");
         connection.pickupGroundDrop(groundDrop.id);
         return;
       }
+      if (zone === "monster_valley") return;
       const zoneNodes = connection
         .getView()
         .nodes.filter((n) =>
           inJail ? n.id.startsWith("jail-node-") : !n.id.startsWith("jail-node-"),
         );
+      const d = !inJail ? nearestDoor(s.x, s.y, s.z, look.current.yaw) : null;
       const node = nearestResourceNode(
         zoneNodes,
         s.x,
@@ -320,31 +398,30 @@ const Player = memo(function Player({
         undefined,
         !inJail,
       );
-      if (node) {
+      const doorDist = d ? Math.hypot(d.x - s.x, d.z - s.z) : Infinity;
+      const nodeDist = node ? Math.hypot(node.x - s.x, node.z - s.z) : Infinity;
+      if (node && !(d && doorDist <= nodeDist + 0.25)) {
         reach.start = performance.now();
         reach.dx = node.x - s.x;
         reach.dz = node.z - s.z;
+        playSfx(node.kind === "chest" ? "chest_open" : "item_get");
         connection.interact(node.id);
         return;
       }
       if (inJail) return;
-      if (performance.now() - reach.start < REACH_TIME * 1000) return;
-      const d = nearestDoor(s.x, s.y, s.z, look.current.yaw);
       if (!d) {
         seated.current = s.grounded ? findSeat(s.x, s.y, s.z) : null;
         if (seated.current) { combat.defend = false; combat.boxingStance = false; }
         return;
       }
+      if (performance.now() - reach.start < 240) return;
       // never close a door on yourself
       if (isDoorOpen(d.index) && Math.hypot(s.x - d.x, s.z - d.z) < 0.9) return;
       reach.start = performance.now();
       reach.dx = d.x - s.x;
       reach.dz = d.z - s.z;
-      window.setTimeout(() => {
-        const current = state.current;
-        const reachable = nearestDoor(current.x, current.y, current.z, look.current.yaw);
-        if (reachable?.index === d.index) toggleDoor(d.index);
-      }, 280);
+      playSfx("door_open");
+      toggleDoor(d.index);
     };
     window.addEventListener("keydown", interact);
     return () => window.removeEventListener("keydown", interact);
@@ -495,7 +572,25 @@ const Player = memo(function Player({
       state.current.animation === "Run";
     if (sprinting !== isSprintingNow) setSprinting(isSprintingNow);
     const seatedNow = !!seated.current;
-    const importantChange = state.current.grounded !== lastGrounded.current || seatedNow !== lastSeated.current;
+    const prevGrounded = lastGrounded.current;
+    const zoneNow = connection.latest?.civic?.zone ?? "village";
+    const inRiverNow = zoneNow === "village" && state.current.z > -34 && state.current.z < -24 && state.current.y < 0.35;
+    if (prevGrounded && !state.current.grounded && state.current.vertical > 2) {
+      playSfx("jump");
+    } else if (!prevGrounded && state.current.grounded) {
+      if (inRiverNow) playSfx("water_splash");
+      else {
+        playSfx(
+          footstepSurface(zoneNow, state.current.x, state.current.y, state.current.z, view.indoor),
+          { volume: 1.25, rate: 0.9 },
+        );
+      }
+    }
+    if (state.current.animation === "Dodge" && lastAnimRef.current !== "Dodge") {
+      playSfx("dodge");
+    }
+    lastAnimRef.current = state.current.animation;
+    const importantChange = state.current.grounded !== prevGrounded || seatedNow !== lastSeated.current;
     if (importantChange || ++hudTick.current % 6 === 0) {
       lastGrounded.current = state.current.grounded;
       lastSeated.current = seatedNow;
@@ -513,6 +608,19 @@ const Player = memo(function Player({
     stepsThisFrame.current = 0;
     if (!body.current) return;
     const clampedDelta = Math.min(delta, 0.05);
+    if (state.current.grounded && !seated.current && !sleeping.current && (state.current.animation === "Walk" || state.current.animation === "Run")) {
+      const running = state.current.animation === "Run";
+      const interval = running ? (sprinting ? 0.27 : 0.34) : 0.48;
+      stepTimer.current += clampedDelta;
+      if (stepTimer.current >= interval) {
+        stepTimer.current = 0;
+        const zoneNow = connection.latest?.civic?.zone ?? "village";
+        const surface = footstepSurface(zoneNow, state.current.x, state.current.y, state.current.z, view.indoor);
+        playSfx(surface, { volume: running ? (sprinting ? 1.05 : 0.9) : 0.72 });
+      }
+    } else {
+      stepTimer.current = 0.28;
+    }
     // Smoothly decay visual reconciliation error every render frame
     const decay = reduced ? 0 : Math.exp(-clampedDelta * 14);
     reconcileOffset.current.multiplyScalar(decay);
@@ -594,10 +702,13 @@ const Player = memo(function Player({
     if (fpBarrier.current) fpBarrier.current.visible = firstPerson.current && !bed && shieldRaised;
     const eyeDrop = shieldRaised && state.current.grounded ? 0.19 : 0;
     guardEyeDrop.current += (eyeDrop - guardEyeDrop.current) * (reduced ? 1 : 1 - Math.exp(-clampedDelta * 16));
+    // a roll seen from the inside is a dip with a slight tilt; the view never goes over, and it rises before the roll ends
+    const dipping = !reduced && state.current.animation === "Dodge" && state.current.dodgeUntil - state.current.tick > 5;
+    rollDip.current += (Number(dipping) - rollDip.current) * (reduced ? 1 : 1 - Math.exp(-clampedDelta * 11));
     if (firstPerson.current && !bed) {
       // eye level, slightly forward of the neck; the body is hidden so it never blocks the view
       if (visual.current) visual.current.visible = false;
-      const eye = p.y + 0.72 - guardEyeDrop.current;
+      const eye = p.y + 0.72 - guardEyeDrop.current - rollDip.current * 0.45;
       camera.position.set(
         p.x + Math.sin(yaw) * 0.12,
         eye,
@@ -605,89 +716,25 @@ const Player = memo(function Player({
       );
       camera.lookAt(
         camera.position.x + Math.sin(yaw) * Math.cos(pitch),
-        eye - Math.sin(pitch),
+        eye - Math.sin(pitch + rollDip.current * 0.09),
         camera.position.z + Math.cos(yaw) * Math.cos(pitch),
       );
+      camera.rotateZ(rollDip.current * 0.05);
       if (fpHands.current) {
         fpHands.current.visible = true;
         fpHands.current.position.copy(camera.position);
         fpHands.current.quaternion.copy(camera.quaternion);
         const nowMs = performance.now();
-        if (fpPotion.current) fpPotion.current.visible = isPotion(equipment?.offhand) || nowMs - combat.drink < DRINK_TIME_MS;
         const isMoving = animation === "Walk" || animation === "Run";
-        const bob = isMoving ? Math.sin(nowMs * 0.012) * 0.018 : Math.sin(nowMs * 0.003) * 0.005;
-        const atkElapsed = (nowMs - combat.attack) / 1000;
-        const atkSwing =
-          atkElapsed >= 0 && atkElapsed < ATTACK_TIME
-            ? Math.sin((atkElapsed / ATTACK_TIME) * Math.PI)
-            : 0;
-        const atkP = atkElapsed / ATTACK_TIME;
-        const punchEnv =
-          atkP >= 0 && atkP < 0.85
-            ? atkP < 0.12
-              ? -(atkP / 0.12) * 0.12
-              : atkP < 0.34
-                ? -0.12 + 1.12 * (1 - (1 - (atkP - 0.12) / 0.22) ** 3)
-                : atkP < 0.44
-                  ? 1
-                  : 1 - (atkP - 0.44) / 0.41
-            : 0;
-        const fpBoxing = combat.boxingStance && nowMs - combat.lastPunchAt < BOXING_STANCE_TIMEOUT_MS;
-        const guardLift = fpBoxing ? 1 : 0;
-        const rightBare = !equipment?.weapon;
-        const leftBare = !equipment?.offhand;
-        const rightSwing = combat.attackHand === "weapon";
-        const swordRight = isSword(equipment?.weapon);
-        const swordLeft = isSword(equipment?.offhand);
-        const pk = combat.punchKind;
-        const leftPunchActive = leftBare && (rightBare ? pk === "jab" || pk === "hook" : !rightSwing);
-        const rightPunchActive = rightBare && (leftBare ? pk === "cross" || pk === "uppercut" : rightSwing);
-        if (fpRightHand.current) {
-          if (rightBare) {
-            const j = rightPunchActive ? punchEnv : 0;
-            const upper = pk === "uppercut" ? j : 0;
-            const cross = pk !== "uppercut" ? j : 0;
-            fpRightHand.current.position.set(
-              0.24 - cross * 0.18 - upper * 0.15,
-              -0.235 + guardLift * 0.06 + bob + cross * 0.09 + (upper < 0 ? upper * 0.45 : upper * 0.22),
-              -0.58 + guardLift * 0.04 - cross * 0.34 - Math.max(0, upper) * 0.22,
-            );
-            fpRightHand.current.rotation.set(-0.1 + cross * 0.15 + upper * 0.5, 0.2 - cross * 0.25, 0.15 - cross * 0.65);
-          } else {
-            const swing = rightSwing && !swordRight ? atkSwing : 0;
-            fpRightHand.current.position.set(0.26, -0.22 + bob, -0.62 - swing * 0.14);
-            fpRightHand.current.rotation.set(-0.22 - swing * 1.15, 0.19 + swing * 0.5, 0.15);
-            if (rightSwing && swordRight) applyFirstPersonSwordSwing(fpRightHand.current, 1, atkElapsed, reduced);
-          }
-        }
-        if (fpLeftHand.current && leftBare && !combat.defend && nowMs - combat.drink >= DRINK_TIME_MS) {
-          const j = leftPunchActive ? punchEnv : 0;
-          const hook = pk === "hook" ? j : 0;
-          const jab = pk !== "hook" ? j : 0;
-          fpLeftHand.current.position.set(
-            -0.24 + jab * 0.18 + (hook < 0 ? hook * 0.55 : hook * 0.36),
-            -0.235 + guardLift * 0.06 + bob + jab * 0.08 + Math.max(0, hook) * 0.07,
-            -0.58 + guardLift * 0.04 - jab * 0.34 - Math.sin(Math.max(0, hook) * Math.PI) * 0.18,
-          );
-          fpLeftHand.current.rotation.set(-0.1 + jab * 0.15, -0.2 + jab * 0.25 + hook * 0.7, -0.15 + jab * 0.65 + hook * 0.35);
-        } else if (fpLeftHand.current) {
-          const blocking = combat.defend ? 1 : 0;
-          const swing = !rightSwing && !swordLeft ? atkSwing : 0;
-          const drinkTime = (nowMs - combat.drink) / DRINK_TIME_MS;
-          const drink = drinkTime >= 0 && drinkTime < 1 ? Math.min(1, drinkTime / 0.28, (1 - drinkTime) / 0.25) : 0;
-          fpLeftHand.current.position.set(
-            -0.26 + blocking * 0.05 + drink * 0.18,
-            -0.23 + bob + blocking * 0.09 + drink * 0.22,
-            -0.62 - blocking * 0.025 + drink * 0.31 - swing * 0.14,
-          );
-          fpLeftHand.current.rotation.set(-0.31 + blocking * 0.23 - swing * 1.15 + drink * 1.2, -0.22 + blocking * 0.46 - swing * 0.5, -0.15 - drink * 0.4);
-          if (!rightSwing && swordLeft) applyFirstPersonSwordSwing(fpLeftHand.current, -1, atkElapsed, reduced);
-        }
+        if (fpRightHand.current && fpLeftHand.current) poseFirstPersonArms(fpRightHand.current, fpLeftHand.current, equipment, isMoving, nowMs, reduced);
         if (camera instanceof PerspectiveCamera && camera.aspect < 1.2) {
           const spread = Math.max(0.38, camera.aspect / 1.2);
           if (fpLeftHand.current) fpLeftHand.current.position.x *= spread;
           if (fpRightHand.current) fpRightHand.current.position.x *= spread;
         }
+        const using = (nowMs - combat.drink) / DRINK_TIME_MS;
+        if (using >= 0 && using < 1 && combat.using && fpLeftHand.current && fpRightHand.current)
+          applyFirstPersonUsing(fpLeftHand.current, fpRightHand.current, usingKind(combat.using), using, combat.using !== equipment?.offhand, !!equipment?.weapon, reduced);
       }
       return;
     }
@@ -776,6 +823,21 @@ const Player = memo(function Player({
   useLayoutEffect(() => {
     if (fpHands.current) drawInFront(fpHands.current);
   }, [rightWeapon, leftOffhand]);
+  // gear surfaces are painted when they are uploaded: one a frame, so neither equipping nor the V key freezes the game
+  useEffect(() => {
+    const maps = new Set<Texture>();
+    fpHands.current?.traverse((o) => {
+      if (o instanceof Mesh) for (const value of Object.values(o.material)) if (value instanceof Texture) maps.add(value);
+    });
+    const waiting = [...maps];
+    let frame = requestAnimationFrame(function upload() {
+      const next = waiting.pop();
+      if (!next) return;
+      gl.initTexture(next);
+      frame = requestAnimationFrame(upload);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [gl, rightWeapon, leftOffhand]);
 
   useFrame(({ gl, scene, camera }, delta) => cinematicFor(gl, quality).render(gl, scene, camera as PerspectiveCamera, delta), 1);
 
@@ -805,10 +867,8 @@ const Player = memo(function Player({
       </RigidBody>
       {/* First-person V-mode hands & equipped right/left hand weapons */}
       <group ref={fpHands} visible={false}>
-        <FirstPersonArm armRef={fpRightHand} side={1} appearance={appearance} item={rightWeapon} reducedMotion={reduced} />
-        <FirstPersonArm armRef={fpLeftHand} side={-1} appearance={appearance} item={leftOffhand} reducedMotion={reduced}>
-          <group ref={fpPotion} visible={isPotion(leftOffhand)}><FirstPersonPotion item={leftOffhand} /></group>
-        </FirstPersonArm>
+        <FirstPersonArm armRef={fpRightHand} side={1} appearance={appearance} equipment={equipment} item={rightWeapon} reducedMotion={reduced} />
+        <FirstPersonArm armRef={fpLeftHand} side={-1} appearance={appearance} equipment={equipment} item={leftOffhand} reducedMotion={reduced} />
         {isShield(equipment?.offhand) && <ShieldBarrier meshRef={fpBarrier} shield={equipment?.offhand}
           stamina={shieldStamina} reducedMotion={reduced} firstPerson />}
       </group>

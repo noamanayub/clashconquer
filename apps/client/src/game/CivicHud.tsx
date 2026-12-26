@@ -19,6 +19,7 @@ import { Modal } from "../components/ui";
 import { ItemArtwork } from "./InventoryPanel";
 import { MerchantShop } from "./MerchantShop";
 import { nearbyCivicTarget as selectCivicTarget } from "./civic-target";
+import { fightsWithBoth, nearestDoor } from "./doors";
 
 type Agreement = "attack" | "friend" | "trade";
 export function nearbyCivicTarget(connection: RealmConnection) {
@@ -37,7 +38,7 @@ function nearbyWardBed(snapshot: RealmConnection["latest"]) {
   return BLACKGLASS_BEDS.filter((bed) => nearBlackglassBed(point, bed) && civicLineOfSight(point, bed, MAP_COLLIDERS))
     .sort((a, b) => Math.hypot(a.x - point.x, a.z - point.z) - Math.hypot(b.x - point.x, b.z - point.z))[0];
 }
-export default function CivicHud({ connection, view, blocked }: { connection: RealmConnection; view: ConnectionView; blocked: boolean }) {
+export default function CivicHud({ connection, view, blocked, reducedMotion }: { connection: RealmConnection; view: ConnectionView; blocked: boolean; reducedMotion?: boolean }) {
   const hold = useRef<{ action: Agreement; targetId: string; start: number; key: string; sent: number } | null>(null);
   const [progress, setProgress] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -136,6 +137,13 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
       if (!action || !nearest || isCastleGuardian(nearest.id) || current.current.blocked || current.current.view.tradeTarget) return;
       if (action === "trade") {
         if (!nearest.npc) return;
+        const snap = connection.latest;
+        if (snap?.civic?.zone === "village") {
+          const door = nearestDoor(snap.self.x, snap.self.y, snap.self.z, undefined, 2.2);
+          if (door && Math.hypot(door.x - snap.self.x, door.z - snap.self.z) <= Math.min(2.0, nearest.distance + 0.35)) {
+            return;
+          }
+        }
         event.preventDefault(); event.stopImmediatePropagation();
         connection.civicCommand("trade", nearest.id, "complete");
         return;
@@ -219,6 +227,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
     : instrumentAbility(leftItem) ? (musicCooldown > 0 ? `Music ready in ${musicCooldown}s` : "Click RMB to play")
     : leftItem && isPotion(leftItem) ? (ITEM_DEFINITIONS[leftItem].stats.healHp > 0 ? "Click RMB to drink" : "Click RMB to throw flask")
     : "Click RMB for left-hand attack";
+  const worn = view.inventory.publicEquipment, mainAction = civic.arena?.player !== "fighting" && !fightsWithBoth(worn) ? "right-hand attack" : isShield(leftItem) ? "punch and shield bash" : "attack with both hands";
   return <>
     <aside className="civic-reputation hud-panel" aria-label="Wanted status">
       <span className="civic-stars" aria-label={`${civic.stars} wanted stars`}>
@@ -254,7 +263,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
       {ward?.respected && <small>The outlaws will defend you</small>}
       {!!ward?.followers.length && <small>Your crew · {ward.followers.join(", ")}</small>}
       {ward?.resting && <small role="status">Resting · Recovering health</small>}
-      <small><kbd>LMB</kbd> right-hand attack · {leftAction}</small>
+      <small><kbd>LMB</kbd> {mainAction} · {leftAction}</small>
       {(civic.wardUntil ?? 0) > now && <small>Ironbeat ward · {Math.ceil(((civic.wardUntil ?? 0) - now) / 1000)}s</small>}
       {civic.effects?.filter((e) => e.targetId === connection.userId && e.expiresAt > now).map((e) => <small key={e.element}>{e.element.toUpperCase()} · {Math.ceil((e.expiresAt - now) / 1000)}s</small>)}
     </aside>
@@ -282,7 +291,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
         </p>
         <small>
           Press <kbd>G</kbd> for Prison Map · <kbd>E</kbd> on doors/chests/inmates ·{" "}
-          <kbd>LMB</kbd> right attack · {leftAction}
+          <kbd>LMB</kbd> {mainAction} · {leftAction}
         </small>
       </div>
     )}
@@ -380,7 +389,7 @@ export default function CivicHud({ connection, view, blocked }: { connection: Re
         setPending(true);
         connection.clearCivicNotice();
         connection.shopOrder(shop.id, item, buy);
-      }} />}
+      }} appearance={view.players.find((p) => p.id === connection.userId)?.appearance} reducedMotion={reducedMotion} wear={(stackId) => connection.setEquipment("outfit", stackId)} />}
       {merchant.job !== "jail_guard" ? (
         <details className="merchant-barter" open={!shop || undefined}>
           <summary>{civic.zone === "jail" ? "Inmate trade" : "Barter for supplies"}</summary>

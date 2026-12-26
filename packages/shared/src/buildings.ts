@@ -1,4 +1,5 @@
 import { BLACKGLASS_BEDS, BLACKGLASS_HOMES } from "./hub.ts";
+import { BIOME_SETTLEMENT_HOUSES, type BiomeHouseDef } from "./biome-settlements.ts";
 
 // Enterable buildings. One data model drives BOTH the client meshes and the Rapier colliders
 // (client + server), so what you see is exactly what you collide with.
@@ -705,6 +706,44 @@ function settleProps(def: BuildingDef): BuildingDef {
     }),
   };
 }
+function biomeSettlementBuilding(house: BiomeHouseDef): BuildingDef {
+  const hw = house.w / 2;
+  const hd = house.d / 2;
+  const yaw: BuildingDef["yaw"] = Math.cos(house.yaw) >= 0 ? 0 : 3.141592653589793;
+  const style: BuildingStyle =
+    house.kind === "snow_lodge" || house.kind === "forest_cabin" ? "lodge" : "cottage";
+  const woodColor =
+    house.kind === "snow_lodge"
+      ? "#5f4938"
+      : house.kind === "desert_adobe"
+        ? "#8f6948"
+        : house.kind === "forest_cabin"
+          ? "#5a422e"
+          : "#665c52";
+  return {
+    id: house.id,
+    style,
+    x: house.x,
+    z: house.z,
+    yaw,
+    floorH: 3.1,
+    floors: 1,
+    foot: { x0: -hw, x1: hw, z0: -hd, z1: hd },
+    walls: [
+      { a: [-hw, hd], b: [hw, hd], open: [door(house.w / 2, 1.5)] },
+      { a: [hw, hd], b: [hw, -hd], open: [win(house.d / 2)] },
+      { a: [hw, -hd], b: [-hw, -hd], open: [win(house.w / 2)] },
+      { a: [-hw, -hd], b: [-hw, hd], open: [win(house.d / 2)] },
+    ],
+    slabs: [],
+    stairs: [],
+    props: [
+      { x: -hw + 1.25, z: -hd + 1.4, w: 1.4, d: 2.0, h: 0.55, color: "#7b4c3a", kind: "bed", face: "+z" },
+      { x: hw - 1.35, z: -hd + 1.2, w: 1.3, d: 0.9, h: 0.82, color: woodColor, kind: "table" },
+      { x: hw - 0.95, z: hd - 0.95, w: 0.7, d: 0.7, h: 0.9, color: "#5e432c", kind: "barrel" },
+    ],
+  };
+}
 export const BUILDINGS: BuildingDef[] = [hearth, forge, lodge, manor, tudor, castle, barn,
   publicBuilding(tudor, "bazaar-inn", -139, 32),
   publicBuilding(hearth, "bakery", -86, 32),
@@ -739,6 +778,9 @@ export const BUILDINGS: BuildingDef[] = [hearth, forge, lodge, manor, tudor, cas
     props: BLACKGLASS_BEDS.filter((bed) => bed.homeId === home.id).map((bed): PropDef =>
       ({ x: bed.x - home.x, z: bed.z - home.z, w: 1.7, d: 2.65, h: 0.55, color: "#8b4539", kind: "bed", face: "+z" })),
   })),
+  ...BIOME_SETTLEMENT_HOUSES
+    .filter((house) => house.kind !== "hearth_fire" && house.kind !== "desert_oasis")
+    .map(biomeSettlementBuilding),
 ].map(settleProps);
 
 
@@ -842,9 +884,9 @@ export function canReachDoor(door: DoorDef, x: number, y: number, z: number, yaw
   if (distance > max) return false;
   const shape = DOOR_COLLIDERS[door.index];
   const tangent = shape.size[0] > shape.size[2] ? dx : dz;
-  if (Math.abs(tangent) > Math.min(door.w / 2 + 0.05, 0.9)) return false;
+  if (Math.abs(tangent) > door.w / 2 + 0.2) return false;
   if (yaw !== undefined && distance > 0.35 &&
-    (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / distance < 0.35) return false;
+    (Math.sin(yaw) * dx + Math.cos(yaw) * dz) / distance < 0.2) return false;
   return hasWallLineOfSight([x, y, z], [door.x, door.y0 + 1.2, door.z]);
 }
 /** Which enclosed building (and floor) contains this point, for the indoor camera. */
