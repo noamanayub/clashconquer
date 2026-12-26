@@ -183,6 +183,21 @@ test("Blackglass lodgings heal players and residents and movement interrupts pla
   } finally { f.close(); }
 });
 
+test("an outlaw beside a house or across the ward finds the door and sleeps in the bed", () => {
+  const f = fixture(true, 1);
+  try {
+    const rook = f.civic.residents.get("outlaw-rook")!, nyra = f.civic.residents.get("outlaw-nyra")!;
+    Object.assign(rook, { x: 71.36, z: 480.56, health: 22 });
+    Object.assign(nyra, { x: 104.81, z: 520.5, health: 22 });
+    const asleep = new Set<string>();
+    for (let now = 10_000; now < 100_000; now += 100) {
+      f.civic.tick(now);
+      for (const npc of [rook, nyra]) if (npc.pose === "sleeping" && npc.activity === "Sleeping") asleep.add(npc.def.id);
+    }
+    assert.deepEqual([...asleep].sort(), ["outlaw-nyra", "outlaw-rook"]);
+  } finally { f.close(); }
+});
+
 test("Blackglass pit accepts injured NPC challengers and allows lethal equipped strikes", async () => {
   const f = fixture(true, 1);
   try {

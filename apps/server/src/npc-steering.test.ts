@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUILDINGS, HUB_ROADS, MAP_COLLIDERS, civicLineOfSight } from "@clash/shared";
-import { crowds, overBridge, wayAround } from "./multiplayer/npc-steering.ts";
+import { ARENA_ENTRY, BUILDINGS, HUB_ROADS, MAP_COLLIDERS, civicLineOfSight } from "@clash/shared";
+import { canWalk, crowds, overBridge, wayAround } from "./multiplayer/npc-steering.ts";
 
 type Point = { x: number; z: number };
 const wall = (x: number, z: number, w: number, d: number) => ({ position: [x, 1.5, z], size: [w, 3, d] });
@@ -25,6 +25,18 @@ test("walkers find their way out of a dead end and round a house", () => {
   assert.ok(walk(from, goal, MAP_COLLIDERS) >= 0);
 });
 
+test("the arena and the castle do not turn a walker to and fro", () => {
+  for (const [from, goal] of [[{ x: 20.3, z: 166 }, ARENA_ENTRY], [{ x: 20.3, z: 176 }, ARENA_ENTRY], [{ x: 0.4, z: -73.1 }, { x: 1, z: -36 }], [{ x: -1.5, z: -73.1 }, { x: 1, z: -36 }]] as const)
+    assert.ok(walk(from, goal, MAP_COLLIDERS, 8) >= 0, `${from.x},${from.z}`);
+});
+
+test("someone right against a thin fence is not sent through it", () => {
+  const fence = [wall(0, 0, 0.12, 14)], from = { x: 0.28, z: 0 };
+  const next = wayAround(from, { x: -30, z: 0 }, fence)!;
+  assert.ok(canWalk(from, next, fence) && next.x > 0);
+  assert.ok(walk(from, { x: -30, z: 0 }, fence, 8) > 0);
+});
+
 test("a sealed walker reports no way instead of a false one", () => {
   const cell = [wall(0, 1, 3, 0.4), wall(0, -1, 3, 0.4), wall(1, 0, 0.4, 3), wall(-1, 0, 0.4, 3)];
   const next = wayAround({ x: 0, z: 0 }, { x: 0, z: 9 }, cell);
@@ -36,6 +48,8 @@ test("crossing the river goes to a bridge, then over it", () => {
   assert.ok(HUB_ROADS.some((x) => Math.abs(x - first.x) <= 1) && first.z > -24);
   assert.ok(overBridge(first, goal).z < -34);
   assert.equal(overBridge({ x: 22, z: 10 }, { x: 0, z: 0 }).x, 0);
+  const road = HUB_ROADS[0]!;
+  assert.ok(overBridge({ x: road + 1, z: -28 }, { x: road - 90, z: 40 }).x > road - 2, "on the deck, straight on to the bank");
 });
 
 test("walkers avoid closing on others but may always step away", () => {

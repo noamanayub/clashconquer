@@ -409,6 +409,7 @@ export class CivicController {
     }
     npc.activity = "Heading to a bed";
     if (planarDistance(npc, bed) > 0.25) return bed;
+    npc.activity = "Sleeping";
     npc.health = Math.min(npc.maxHp, npc.health + 9 * dt);
     npc.pose = "sleeping";
     npc.elevation = 0.48;
@@ -1583,7 +1584,11 @@ export class CivicController {
       return goal;
     }
     const path = npc.path;
-    if (path && path.obstacles === boxes && now < (path.until ?? 0) && planarDistance(path.goal, goal) <= 2 && planarDistance(npc, path.waypoint) > 0.3) return path.waypoint;
+    if (path && path.obstacles === boxes && planarDistance(path.goal, goal) <= 2 && planarDistance(npc, path.waypoint) > 0.3) {
+      if (now < (path.until ?? 0)) return path.waypoint;
+      // stay with the side once chosen: two equal ways round a castle would turn a walker back for ever
+      if (canWalk(npc, path.waypoint, boxes)) { path.until = now + 3000; return path.waypoint; }
+    }
     if (this.plansLeft <= 0) return path?.waypoint ?? goal;
     this.plansLeft--;
     npc.path = { goal, waypoint: wayAround(npc, goal, boxes) ?? goal, obstacles: boxes, until: now + 3000 };
@@ -2028,12 +2033,14 @@ export class CivicController {
         const wardTravel = !!(economy && !pitOpponent && npc.def.zone === "village" && inOutlawWard(npc) && (lodge || follow || defense || route || shop?.outlaw));
         if (wardTravel || (!p && !shop && npc.def.zone === "village" && npc.def.job === "farmer" && (tradeWork || work?.onDuty === undefined))) {
           const path = npc.path;
-          if (path && path.obstacles === boxes && planarDistance(path.goal, goal) <= (wardTravel ? 2 : 0) &&
+          if (path && path.obstacles === boxes && now < (path.until ?? 0) && planarDistance(path.goal, goal) <= (wardTravel ? 2 : 0) &&
             Math.hypot(npc.x - path.waypoint.x, npc.z - path.waypoint.z) > 0.15) {
             waypoint = path.waypoint;
           } else {
             waypoint = wardTravel ? residentWaypoint(npc, goal, boxes, wardPaths) : farmWaypoint(npc, goal, boxes);
-            npc.path = { goal, waypoint, obstacles: boxes };
+            // no straight walk to the next gate, or no gate leads there: feel the way round
+            if (!canWalk(npc, waypoint, boxes)) waypoint = this.steer(npc, overBridge(npc, waypoint), boxes, now);
+            npc.path = { goal, waypoint, obstacles: boxes, until: now + 2000 };
           }
         } else waypoint = this.steer(npc, npc.def.zone === "village" ? overBridge(npc, goal) : goal, boxes, now);
         const stepDistance = Math.hypot(waypoint.x - npc.x, waypoint.z - npc.z);

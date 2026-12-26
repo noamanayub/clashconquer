@@ -80,6 +80,25 @@ test("a hunter stalks, shoots, carries home and sells; the shops turn meat into 
   assert.equal(left("market-mira/leather"), hides - 2);
 });
 
+test("townsfolk walk to the bazaar for stew and wear out their gear, so hunting never runs out of customers", async () => {
+  const { stock, inventory, left } = market(), sim = new SettlementEconomy(inventory, 1), bought = new Set<string>();
+  await sim.open();
+  const people = ["teacher-elara", "hunter-joss", "guild-voss"].map((id) => ({ def: resident(id), x: resident(id).x, z: resident(id).z }));
+  const stew = left("stall-vendor-1/blackglass_stew"), gear = () => [...stock].reduce((sum, [key, row]) => sum + (/tunic|satchel|\/sword|shield/.test(key) ? row.quantity : 0), 0), opening = gear();
+  for (let now = 1_000_000; now < 1_000_000 + 40 * 60_000; now += 250) {
+    for (const person of people) {
+      const work = sim.work(person.def, person, now, 1, () => true);
+      if (!work) continue;
+      if (/^Buying/.test(work.activity)) bought.add(work.activity);
+      const far = Math.hypot(work.goal.x - person.x, work.goal.z - person.z), step = Math.min(far, 0.6);
+      if (far > 0.01) { person.x += (work.goal.x - person.x) / far * step; person.z += (work.goal.z - person.z) / far * step; }
+    }
+    await settle();
+  }
+  assert.ok(left("stall-vendor-1/blackglass_stew") < stew && left("stall-vendor-1/blackglass_stew") >= 2, "eaten, never to the last pot");
+  assert.ok(gear() < opening, `bought: ${[...bought].join(", ")}`);
+});
+
 test("game bolts from a missed arrow and from strangers, and returns after a kill", () => {
   let luck = 0.95;
   const grounds = new HuntingGrounds(() => luck), hunter = { x: -196, z: 88 };
