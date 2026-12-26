@@ -7,6 +7,7 @@ import {
   EXPLORATION_LANDMARKS,
   NEUTRAL_ARENA_INPUT,
   PROTOCOL_VERSION,
+  DEFAULT_APPEARANCE,
   createInitialArenaState,
   stepArenaState,
   type ArenaControlInput,
@@ -28,6 +29,7 @@ import type {
 import { buildApp } from "./app.js";
 import { readConfig } from "./config.js";
 import { LobbyRoom, PublicWorldRoom } from "./multiplayer/rooms.js";
+import { emptyBag } from "./test-bag.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(
@@ -168,6 +170,7 @@ test(
       for (const c of regRes.cookies) cookies[c.name] = c.value;
       const body = regRes.json().data;
       ids.push(body.profile.id);
+      await emptyBag(prisma, body.profile.id);
       return {
         id: body.profile.id,
         username,
@@ -424,7 +427,7 @@ test(
         fighterA: {
           userId: userA.id,
           username: userA.username,
-          appearance: { cape: "crimson", hair: "ember", skin: "sunlit" },
+          appearance: DEFAULT_APPEARANCE,
           equipment: {
             weapon: null,
             offhand: null,
@@ -432,6 +435,7 @@ test(
             chest: null,
             pants: null,
             back: null,
+            outfit: null,
           },
           stats: { attack: 10, defense: 0 },
           allowedAbilities: ["ice_lance", "lightning_surge"],
@@ -441,7 +445,7 @@ test(
         fighterB: {
           userId: userB.id,
           username: userB.username,
-          appearance: { cape: "azure", hair: "onyx", skin: "umber" },
+          appearance: { ...DEFAULT_APPEARANCE, cape: "azure", hair: "onyx", skin: "umber" },
           equipment: {
             weapon: null,
             offhand: null,
@@ -449,6 +453,7 @@ test(
             chest: null,
             pants: null,
             back: null,
+            outfit: null,
           },
           stats: { attack: 10, defense: 0 },
           allowedAbilities: [],

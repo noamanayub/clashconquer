@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import {
   BASE_INVENTORY_SLOTS,
@@ -211,8 +212,11 @@ export class InventoryService {
     this.seeded = true;
   }
 
+  /** clothes last seen on each player, so a match, whose bag starts empty, does not undress them */
+  private readonly worn = new Map<string, ItemId | null>();
   private formatSnapshot(container: {
     id: string;
+    userId: string;
     scope: string;
     scopeId: string;
     revision: number;
@@ -249,11 +253,15 @@ export class InventoryService {
         null,
       bag:
         container.equipment.find((e) => e.slot === "bag")?.itemStackId ?? null,
+      outfit:
+        container.equipment.find((e) => e.slot === "outfit")?.itemStackId ?? null,
     };
     const { publicEquipment, stats, capacity } = deriveLoadoutStats(
       items,
       equipment,
     );
+    if (container.scope === "MATCH") publicEquipment.outfit ??= this.worn.get(container.userId) ?? null;
+    else if (container.scopeId === "public") this.worn.set(container.userId, publicEquipment.outfit);
     return {
       containerId: container.id,
       scope: container.scope as InventoryScope,
@@ -276,6 +284,7 @@ export class InventoryService {
     scopeId: string,
   ) {
     assertScope(scope, scopeId);
+    const first = scope === "PUBLIC" && scopeId === "public", sword = randomUUID();
     return tx.inventoryContainer.upsert({
       where: {
         userId_scope_scopeId: { userId, scope, scopeId },
@@ -287,6 +296,11 @@ export class InventoryService {
         revision: 0,
         locked: false,
         shadow: scope === "PUBLIC" ? SHADOW_ALLOWANCE : 0,
+        // everybody sets out with a wooden sword in hand
+        ...(first ? {
+          stacks: { create: { id: sword, slot: 0, definitionId: "wooden_sword", quantity: 1 } },
+          equipment: { create: { slot: "weapon", itemStackId: sword } },
+        } : {}),
       },
       update: {},
       include: {

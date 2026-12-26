@@ -1,5 +1,7 @@
 import { hasWallLineOfSight } from "./buildings.ts";
+import type { CivicZone } from "./civic.ts";
 import { ARTISAN_GEAR_IDS } from "./gear.ts";
+import { CLOTHES_DEFINITIONS, CLOTHES_IDS } from "./clothes.ts";
 
 export const BASE_INVENTORY_SLOTS = 10;
 export const INVENTORY_SLOTS = 999; // the Infinity Pack's practically unlimited storage
@@ -29,12 +31,15 @@ export function computeResourceCooldownMs(gatherCount: number): number {
 
 export const ITEM_IDS = [
   ...ARTISAN_GEAR_IDS,
+  ...CLOTHES_IDS,
   "wheat",
   "corn",
   "cabbage",
   "pumpkin",
   "blackglass_bread",
   "blackglass_stew",
+  "raw_meat",
+  "leather",
   "wood",
   "stone",
   "iron",
@@ -72,7 +77,7 @@ export const ITEM_IDS = [
   "strong_healing_potion", "poison_potion", "fire_potion", "lightning_potion",
 ] as const;
 export type ItemId = (typeof ITEM_IDS)[number];
-export type ItemCategory = "resource" | "weapon" | "armor" | "consumable" | "bag" | "instrument";
+export type ItemCategory = "resource" | "weapon" | "armor" | "consumable" | "bag" | "instrument" | "clothes";
 export type ItemRarity = "common" | "rare" | "epic" | "legendary";
 export const EQUIPMENT_SLOT_NAMES = [
   "weapon",
@@ -81,6 +86,7 @@ export const EQUIPMENT_SLOT_NAMES = [
   "chest",
   "pants",
   "bag",
+  "outfit",
 ] as const;
 export function canEquipInSlot(def: Pick<ItemDefinition, "equipmentSlot">, slot: EquipmentSlotName) {
   return def.equipmentSlot === slot || (slot === "offhand" && def.equipmentSlot === "weapon");
@@ -107,6 +113,7 @@ export interface ItemDefinition {
 }
 
 export const ITEM_DEFINITIONS: Record<ItemId, ItemDefinition> = {
+  ...CLOTHES_DEFINITIONS,
   quickstep_knife: { id: "quickstep_knife", name: "Quickstep Knife", category: "weapon", rarity: "common", maxStack: 1, equipmentSlot: "weapon", description: "Rapid close strikes every 0.42 seconds within 2.15 m in world combat.", stats: { attack: 7, defense: 0, healHp: 0 } },
   reedsteel_glaive: { id: "reedsteel_glaive", name: "Reedsteel Glaive", category: "weapon", rarity: "rare", maxStack: 1, equipmentSlot: "weapon", description: "A focused sweeping thrust reaches 4.6 m in world combat.", stats: { attack: 11, defense: 0, healHp: 0 } },
   hearthbreaker_maul: { id: "hearthbreaker_maul", name: "Hearthbreaker Maul", category: "weapon", rarity: "rare", maxStack: 1, equipmentSlot: "weapon", description: "A slow, heavy world strike costs a defending shield 60% more stamina to block.", stats: { attack: 17, defense: 0, healHp: 0 } },
@@ -119,6 +126,8 @@ export const ITEM_DEFINITIONS: Record<ItemId, ItemDefinition> = {
   corn: { id: "corn", name: "Sweet Corn", category: "resource", rarity: "common", maxStack: 30, equipmentSlot: null, description: "A staple from the Golden Acre crop rows.", stats: { attack: 0, defense: 0, healHp: 0 } },
   cabbage: { id: "cabbage", name: "Greenvalley Cabbage", category: "resource", rarity: "common", maxStack: 30, equipmentSlot: null, description: "Fresh produce for villagers and market traders.", stats: { attack: 0, defense: 0, healHp: 0 } },
   pumpkin: { id: "pumpkin", name: "Autumn Pumpkin", category: "resource", rarity: "common", maxStack: 20, equipmentSlot: null, description: "A heavy crop worth more at the farmstand.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  raw_meat: { id: "raw_meat", name: "Fresh Game", category: "resource", rarity: "common", maxStack: 20, equipmentSlot: null, description: "Venison or rabbit straight from the hunters. Cooks turn it into stew.", stats: { attack: 0, defense: 0, healHp: 0 } },
+  leather: { id: "leather", name: "Cured Leather", category: "resource", rarity: "common", maxStack: 30, equipmentSlot: null, description: "Hide from the hunting grounds, cured soft. Smiths and saddlers stitch it into tunics and satchels.", stats: { attack: 0, defense: 0, healHp: 0 } },
   blackglass_bread: { id: "blackglass_bread", name: "Blackglass Flatbread", category: "consumable", rarity: "common", maxStack: 12, equipmentSlot: null, description: "Eat to restore 12 health.", stats: { attack: 0, defense: 0, healHp: 12 } },
   blackglass_stew: { id: "blackglass_stew", name: "Blackglass Hearth Stew", category: "consumable", rarity: "common", maxStack: 8, equipmentSlot: null, description: "Eat to restore 24 health.", stats: { attack: 0, defense: 0, healHp: 24 } },
   fire_stone: { id: "fire_stone", name: "Emberheart Stone", category: "resource", rarity: "legendary", maxStack: 99, equipmentSlot: null, description: "An ancient fire stone found only in a first-claim legendary chest.", stats: { attack: 0, defense: 0, healHp: 0 } },
@@ -802,6 +811,7 @@ export interface EquippedItems {
   chest: string | null; // ItemStack.id
   pants: string | null; // ItemStack.id
   bag: string | null; // ItemStack.id
+  outfit: string | null; // ItemStack.id
 }
 export interface PublicEquippedItems {
   weapon: ItemId | null;
@@ -810,6 +820,7 @@ export interface PublicEquippedItems {
   chest: ItemId | null;
   pants: ItemId | null;
   back: ItemId | null; // shown on the back: the bag, else one unequipped weapon/shield
+  outfit: ItemId | null; // clothes, worn over everything; null shows the starter clothes or the armor
 }
 export function sparringEquipment(equipment: PublicEquippedItems): PublicEquippedItems {
   return { ...equipment, weapon: null, offhand: null, back: equipment.back && ITEM_DEFINITIONS[equipment.back].category === "bag" ? equipment.back : null };
@@ -822,6 +833,7 @@ export const EMPTY_EQUIPPED_ITEMS: EquippedItems = {
   chest: null,
   pants: null,
   bag: null,
+  outfit: null,
 };
 export const EMPTY_PUBLIC_EQUIPMENT: PublicEquippedItems = {
   weapon: null,
@@ -830,6 +842,7 @@ export const EMPTY_PUBLIC_EQUIPMENT: PublicEquippedItems = {
   chest: null,
   pants: null,
   back: null,
+  outfit: null,
 };
 export interface LoadoutStats {
   healthBonus?: number;
@@ -848,7 +861,7 @@ export interface GroundDropView {
   x: number;
   y: number;
   z: number;
-  zone: "village" | "jail";
+  zone: CivicZone;
   expiresAt: number | null;
   droppedBy?: string;
 }
@@ -893,6 +906,7 @@ export function deriveLoadoutStats(
   const chestEntry = resolveSlot("chest");
   const pantsEntry = resolveSlot("pants");
   const bagEntry = resolveSlot("bag");
+  const outfitEntry = resolveSlot("outfit");
   const equippedEntries = [weaponEntry, offhandEntry, helmetEntry, chestEntry, pantsEntry];
   let attack = 10;
   let defense = 0;
@@ -920,6 +934,7 @@ export function deriveLoadoutStats(
         const def = ITEM_DEFINITIONS[item.definitionId];
         return def && !resolvedIds.has(item.id) && (def.category === "weapon" || (def.category === "armor" && def.equipmentSlot === "offhand"));
       })?.definitionId ?? null,
+      outfit: outfitEntry?.def.id ?? null,
     },
     stats: { attack, defense, ...(healthBonus ? { healthBonus, staminaBonus } : {}) },
     capacity,
@@ -1037,6 +1052,7 @@ export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
     pattern: ["W W", "WWW", "WWW"],
     legend: { W: "wood" },
   },
+  { id: "craft-hide-tunic", name: "Ranger Tunic (leather)", outputId: "leather_tunic", outputQuantity: 1, pattern: ["L L", "LLL"], legend: { L: "leather" } },
   {
     id: "craft-chest-armor",
     name: "Vanguard Cuirass",

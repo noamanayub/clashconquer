@@ -1,4 +1,4 @@
-export const DRINK_TIME_MS = 1500;
+export const DRINK_TIME_MS = 2400;
 export const STRIKE_CONTACT_MS = 180;
 export function withinMeleeArc(from: { x: number; z: number }, to: { x: number; z: number }, yaw: number, range = 3, minimumDot = 0.25) {
   const dx = to.x - from.x, dz = to.z - from.z, distance = Math.hypot(dx, dz);

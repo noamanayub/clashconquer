@@ -1,13 +1,13 @@
-// What the first-person hands hold. The arm itself is in FirstPersonArm.
-import { useEffect, useMemo, type ReactNode } from "react";
-import { BackSide, type Material } from "three";
-import { ELEMENT_COLORS, ITEM_DEFINITIONS, isPotion, type ItemId } from "@clash/shared";
-import { gearMats, shieldLooks, swordMaterials, tonicMaterial, type SwordId } from "./avatar-gear";
+// The arms the first-person hands hold; what they drink and eat is in used-item. The arm itself is in FirstPersonArm.
+import { useMemo, type ReactNode } from "react";
+import type { ItemId } from "@clash/shared";
+import { gearMats, shieldLooks, swordMaterials, type SwordId } from "./avatar-gear";
 import { sword, SWORD_GRIP } from "./avatar-parts";
-import { BOTTLE_LEVEL, bottle, hang, shieldBack } from "./held-gear";
+import { hang, shieldBack } from "./held-gear";
 
 /** the space of what the closed hand holds: +y leaves the fist past the thumb, +x past the knuckles */
-function Gripped({ side, at = SWORD_GRIP.at, children }: { side: -1 | 1; at?: readonly [number, number, number]; children: ReactNode }) {
+function Gripped({ side, children }: { side: -1 | 1; children: ReactNode }) {
+  const { at } = SWORD_GRIP;
   return <group position={[side * at[0], at[1], at[2]]} quaternion={SWORD_GRIP.rotation}>{children}</group>;
 }
 
@@ -35,26 +35,5 @@ export function FirstPersonShield({ item, side }: { item: ItemId; side: -1 | 1 }
       <mesh geometry={back.iron} material={mats.iron} />
       <mesh geometry={back.grip} material={mats.wrap} />
     </group>
-  </Gripped>;
-}
-
-const FLASK_AT = [-0.04, -0.062, 0.004] as const;
-let backGlass: Material | undefined;
-/** a corked bottle, always in the hand on the left of the screen */
-export function FirstPersonPotion({ item }: { item: ItemId | null }) {
-  const element = item && isPotion(item) ? ITEM_DEFINITIONS[item].element : undefined, { glass, potion, stopper } = bottle(), mats = gearMats();
-  const tonic = useMemo(() => tonicMaterial(BOTTLE_LEVEL, element && ELEMENT_COLORS[element]), [element]);
-  useEffect(() => () => tonic.dispose(), [tonic]);
-  // the far wall, seen through the near one, is what makes the glass look thick
-  if (!backGlass) {
-    backGlass = mats.glass.clone();
-    backGlass.side = BackSide;
-    backGlass.opacity = 0.6;
-  }
-  return <Gripped side={1} at={FLASK_AT}>
-    <mesh geometry={potion} material={tonic} />
-    <mesh geometry={stopper} material={mats.cork} />
-    <mesh geometry={glass} material={backGlass} renderOrder={1} />
-    <mesh geometry={glass} material={mats.glass} renderOrder={2} />
   </Gripped>;
 }

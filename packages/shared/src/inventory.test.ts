@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   BASE_INVENTORY_SLOTS,
   ARTISAN_GEAR_IDS,
+  CLOTHES_IDS,
   CONTENT_VERSION,
   CRAFTING_RECIPES,
   EMPTY_EQUIPPED_ITEMS,
@@ -37,8 +38,11 @@ import {
 test("item catalog defines all phase 3+ items with bounded stack limits and stats", () => {
   assert.deepEqual([...ITEM_IDS].sort(), [
     ...ARTISAN_GEAR_IDS,
+    ...CLOTHES_IDS,
     "blackglass_bread",
     "blackglass_stew",
+    "raw_meat",
+    "leather",
     "wheat",
     "corn",
     "cabbage",

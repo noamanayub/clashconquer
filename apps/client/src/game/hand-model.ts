@@ -1,7 +1,7 @@
 // The first-person hands: one continuous skin meshed from a distance field, then bent into each grip.
 // Hand space is that of avatar-parts: the +x arm hanging at rest, wrist at the origin, fingers toward -y,
 // palm toward -x, thumb toward +z.
-import { BufferGeometry, Float32BufferAttribute, type MeshStandardMaterial, Quaternion, Vector3 } from "three";
+import { BufferGeometry, Float32BufferAttribute, type MeshStandardMaterial, Quaternion, Uint16BufferAttribute, Vector3 } from "three";
 import { clamp, mirrorX, mix, ramp, sm, type V3 } from "./avatar-geo";
 import { SWORD_GRIP } from "./avatar-parts";
 
@@ -46,7 +46,7 @@ const join = (a: number, b: number, k: number) => {
   return Math.min(a, b) - h * h * k * 0.25;
 };
 
-// these run a million times in one build, where Math.hypot and Math.exp would take most of it
+// called so often in one build that Math.hypot and Math.exp would take most of its time
 const length = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z);
 /** close to a Gaussian of radius r */
 const bump = (d: number, r: number) => {
@@ -55,7 +55,7 @@ const bump = (d: number, r: number) => {
 };
 
 // where a point lies along, across and out of the digit it was last measured against
-let S = 0, SIDE = 0, BACK = 0;
+const spot = { along: 0.1, side: 0.1, back: 0.1 };
 /** distance to one digit: bony and flat on the back, padded between the joints in front */
 function digitField(d: Digit, x: number, y: number, z: number) {
   const px = x - d.at[0], py = y - d.at[1], pz = z - d.at[2], j1 = d.joints[0], j2 = d.joints[1], tip = d.joints[2],
@@ -63,14 +63,13 @@ function digitField(d: Digit, x: number, y: number, z: number) {
     a = px * d.back.x + py * d.back.y + pz * d.back.z,
     b = px * d.side.x + py * d.side.y + pz * d.side.z,
     w = mix(d.width[0], d.width[1], clamp(s / tip)), end = tip - d.width[1], off = length(a, b, 0);
-  S = s;
-  SIDE = b / w;
-  BACK = a / w;
+  spot.along = s;
+  spot.side = b / w;
+  spot.back = a / w;
   // too far for any joint, crease or web to matter
   const beyond = Math.max(off - w, s - tip, -0.045 - s);
   if (beyond > 0.018) return beyond;
-  const
-    knuckle = bump(s - j1, 0.0065), last = bump(s - j2, 0.005),
+  const knuckle = bump(s - j1, 0.0065), last = bump(s - j2, 0.005),
     across = w * (1 + 0.09 * knuckle + 0.05 * last + 0.07 * bump(s - (j2 + tip) / 2, 0.006) - 0.06 * bump(s - (j1 + j2) / 2, 0.007)),
     deep = a > 0
       ? w * (0.87 + 0.14 * knuckle + 0.07 * last + 0.16 * bump(s, 0.008) - 0.2 * ramp(j2 + 0.004, tip, s))
@@ -113,6 +112,9 @@ function field(x: number, y: number, z: number) {
 }
 
 // ---- skinning the field: surface nets over a grid that is only fine near the surface ----
+/** grid step on the visible part of the hand */
+const CELL = 0.003;
+/** the field is sampled once per block, and at every line only near the surface */
 const BLOCK = 3;
 /** grid lines with a step that may change along the axis; the count is a whole number of blocks */
 function lines(from: number, to: number, step: (at: number) => number) {
@@ -121,14 +123,14 @@ function lines(from: number, to: number, step: (at: number) => number) {
   return Float32Array.from(out);
 }
 
-function skin(cell: number) {
-  const X = lines(-0.046, 0.017, () => cell), Z = lines(-0.062, 0.099, () => cell),
+function skin() {
+  const X = lines(-0.046, 0.023, () => CELL), Z = lines(-0.062, 0.099, () => CELL),
     // hidden in the sleeve above the wrist
-    Y = lines(-0.192, 0.064, (y) => (y > 0.02 ? cell * 3 : cell)),
+    Y = lines(-0.192, 0.064, (y) => (y > 0.02 ? CELL * 3 : CELL)),
     nx = X.length, ny = Y.length, nz = Z.length, sx = 1, sy = nx, sz = nx * ny, values = new Float32Array(nx * ny * nz).fill(NaN);
   for (let k = 0; k < nz - 1; k += BLOCK) for (let j = 0; j < ny - 1; j += BLOCK) for (let i = 0; i < nx - 1; i += BLOCK) {
     const far = field((X[i] + X[i + BLOCK]) / 2, (Y[j] + Y[j + BLOCK]) / 2, (Z[k] + Z[k + BLOCK]) / 2),
-      near = Math.abs(far) < length(X[i + BLOCK] - X[i], Y[j + BLOCK] - Y[j], Z[k + BLOCK] - Z[k]) * 0.55 + 0.001;
+      near = Math.abs(far) < length(X[i + BLOCK] - X[i], Y[j + BLOCK] - Y[j], Z[k + BLOCK] - Z[k]) * 0.53;
     for (let c = k; c <= k + BLOCK; c++) for (let b = j; b <= j + BLOCK; b++) for (let a = i; a <= i + BLOCK; a++) {
       const at = a + b * sy + c * sz;
       if (near && !(Math.abs(values[at]) < 1)) values[at] = field(X[a], Y[b], Z[c]);
@@ -159,8 +161,7 @@ function skin(cell: number) {
       gx += a ? value : -value; gy += b ? value : -value; gz += d ? value : -value;
     }
     gx /= X[i + 1] - X[i]; gy /= Y[j + 1] - Y[j]; gz /= Z[k + 1] - Z[k];
-    const steep = Math.max(gx * gx + gy * gy + gz * gz, 0.3);
-    const move = clamp(field(x, y, z) / steep, -cell / 2, cell / 2);
+    const move = clamp(field(x, y, z) / Math.max(gx * gx + gy * gy + gz * gz, 0.3), -CELL / 2, CELL / 2);
     x -= gx * move; y -= gy * move; z -= gz * move;
     cells[at] = positions.length / 3;
     positions.push(x, y, z);
@@ -168,6 +169,7 @@ function skin(cell: number) {
   const gap = (a: number, b: number) => length(positions[a * 3] - positions[b * 3], positions[a * 3 + 1] - positions[b * 3 + 1], positions[a * 3 + 2] - positions[b * 3 + 2]);
   for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
     const at = i + j * sy + k * sz, inside = values[at] < 0;
+    if (cells[at] < 0) continue;
     for (let axis = 0; axis < 3; axis++) {
       const along = axis === 0 ? sx : axis === 1 ? sy : sz, u = axis === 0 ? sy : axis === 1 ? sz : sx, v = axis === 0 ? sz : axis === 1 ? sx : sy;
       if (inside === values[at + along] < 0) continue;
@@ -176,7 +178,7 @@ function skin(cell: number) {
       else index.push(quad[0], quad[1], quad[3], quad[1], quad[2], quad[3]);
     }
   }
-  return { positions: Float32Array.from(positions), index };
+  return { positions: Float32Array.from(positions), index: new Uint16BufferAttribute(index, 1) };
 }
 
 // ---- poses ----
@@ -191,6 +193,7 @@ interface Pose {
   /** what is held: the skin is pressed flat against it */
   held?: { at: V3; radius: number };
 }
+// the grips were fitted numerically: every pad touches what is held, the thumb closes over the fingers
 const POSES: Pose[] = [
   // relaxed
   {
@@ -201,12 +204,13 @@ const POSES: Pose[] = [
   {
     fingers: [[1.45, 2.1, 0.5, 0.16, 0], [1.45, 2.1, 0.5, 0.02, 0], [1.45, 2.1, 0.5, -0.08, 0], [1.45, 2.05, 0.5, -0.16, 0]],
     thumb: [[-0.76, -0.74, 0.18], 1.15, 0.26, 0.7],
+    swell: 1.5,
   },
   // round a bar
   {
     fingers: [[0.98, 1.95, 0.73, -0.12, 0], [1.62, 1.85, 0.58, -0.2, 0], [1.62, 1.74, 0.39, -0.24, 0], [1.62, 1.59, 0.17, -0.28, 0]],
     thumb: [[-0.78, -0.76, 0.27], 1.15, 0.34, 0.64],
-    swell: 0.35,
+    swell: 0.5,
     held: BAR,
   },
   // round a bottle
@@ -215,8 +219,15 @@ const POSES: Pose[] = [
     thumb: [[-0.91, -0.44, 0.41], 0.94, 0.26, 0.91],
     held: BOTTLE,
   },
+  // a cork between thumb and two fingers, taken from above
+  {
+    fingers: [[0.92, 0.4, 0.22, 0.11, 0.04], [0.82, 0.77, 0.19, -0.15, 0], [1.02, 0.95, 0.4, -0.12, 0], [1.12, 1, 0.45, -0.14, 0]],
+    thumb: [[-0.752, -0.64, 0.158], 1.36, 0.13, -0.12],
+  },
 ];
-export const RELAXED = 0, FIST = 1, BAR_GRIP = 2, BOTTLE_GRIP = 3;
+export const RELAXED = 0, FIST = 1, BAR_GRIP = 2, BOTTLE_GRIP = 3, PINCH = 4;
+/** the middle of the cork in a pinching hand, whose axis runs along x with its top toward the palm */
+export const CORK_AT: V3 = [-0.067, -0.0973, 0.0215];
 
 const turn = (axis: Vector3, angle: number) => new Quaternion().setFromAxisAngle(axis, angle);
 /** half the length over which each joint bends */
@@ -261,22 +272,22 @@ function measure(positions: Float32Array) {
     const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
     let near = Infinity, sum = 0, rest = 0, loose = 0;
     for (let k = 0; k < 5; k++) {
-      const d = Math.max(0, digitField(DIGITS[k], x, y, z)), { joints } = DIGITS[k];
-      along[i * 5 + k] = S;
+      const d = Math.max(0, digitField(DIGITS[k], x, y, z)), { joints } = DIGITS[k], { along: s, side, back } = spot;
+      along[i * 5 + k] = s;
       if (k < THUMB) {
         // above the knuckles a finger is only as near as its metacarpal
-        const w = Math.exp(-mix(Math.abs(SIDE) * 0.009, d, ramp(0, 0.014, S)) / 0.0012) + 1e-9;
+        const w = Math.exp(-mix(Math.abs(side) * 0.009, d, ramp(0, 0.014, s)) / 0.0012) + 1e-9;
         weights[i * 5 + k] = w;
         sum += w;
-        rest = Math.max(rest, Math.exp(-d / 0.0035));
-      } else loose = Math.exp(-d / 0.0035);
+        rest = Math.max(rest, Math.exp(-d / 0.005));
+      } else loose = Math.exp(-d / 0.005);
       // the ball of the thumb is drawn as palm
-      if (d > near || (k === THUMB && S < joints[0] * 0.75)) continue;
+      if (d > near || (k === THUMB && s < joints[0] * 0.75)) continue;
       near = d;
-      const from = S < joints[0] ? 0 : S < joints[1] ? 1 : 2;
-      place.set([from + (S - (from ? joints[from - 1] : 0)) / (joints[from] - (from ? joints[from - 1] : 0)), SIDE, BACK], i * 3);
+      const from = s < joints[0] ? 0 : s < joints[1] ? 1 : 2;
+      place.set([from + (s - (from ? joints[from - 1] : 0)) / (joints[from] - (from ? joints[from - 1] : 0)), side, back], i * 3);
     }
-    const share = loose / (loose + Math.max(rest, Math.exp(-Math.max(0, palmField(x, y, z)) / 0.0035)));
+    const share = loose / (loose + Math.max(rest, Math.exp(-Math.max(0, palmField(x, y, z)) / 0.005)));
     for (let k = 0; k < THUMB; k++) weights[i * 5 + k] *= (1 - share) / sum;
     weights[i * 5 + THUMB] = share;
   }
@@ -295,7 +306,7 @@ function posed(positions: Float32Array, { weights, along }: ReturnType<typeof me
         const at = Math.min((s + LEAD) / STEP, f.length / 7 - 1.001), j = Math.floor(at) * 7, t = at % 1, u = 1 - t;
         p.set(p.x - d.at[0] - d.dir.x * s, p.y - d.at[1] - d.dir.y * s, p.z - d.at[2] - d.dir.z * s);
         const inside = p.dot(d.back);
-        if (inside < 0 && k < THUMB) p.addScaledVector(d.back, inside * swell * ramp(0, 0.014, s) * ramp(d.joints[2] - 0.006, d.joints[1] - 0.004, s));
+        if (inside < 0 && k < THUMB) p.addScaledVector(d.back, inside * swell * ramp(0, 0.014, s) * ramp(d.joints[2] - 0.006, d.joints[1] - 0.004, s) * (1 - 0.8 * bump(s - d.joints[0], 0.011)));
         q.set(f[j + 3] * u + f[j + 10] * t, f[j + 4] * u + f[j + 11] * t, f[j + 5] * u + f[j + 12] * t, f[j + 6] * u + f[j + 13] * t).normalize();
         p.applyQuaternion(q);
         p.x += f[j] * u + f[j + 7] * t; p.y += f[j + 1] * u + f[j + 8] * t; p.z += f[j + 2] * u + f[j + 9] * t;
@@ -319,7 +330,7 @@ function openness(positions: Float32Array, normals: ArrayLike<number>, frames: F
   const balls: number[] = [];
   frames.forEach((f, k) => {
     const d = DIGITS[k];
-    for (let s = 0; s < d.joints[2] - 0.004; s += 0.007) {
+    for (let s = 0; s < d.joints[2] - 0.003; s += 0.009) {
       const j = Math.round((s + LEAD) / STEP) * 7;
       balls.push(f[j], f[j + 1], f[j + 2], mix(d.width[0], d.width[1], s / d.joints[2]) * 0.93);
     }
@@ -348,17 +359,18 @@ function openness(positions: Float32Array, normals: ArrayLike<number>, frames: F
 const waves = (x: number, y: number, z: number) => Math.sin(x * 310 + z * 170) * Math.sin(y * 230 + x * 120) * Math.sin(z * 260 - y * 90);
 
 let HANDS: [BufferGeometry, BufferGeometry] | undefined;
-/** [-x hand, +x hand], relaxed; the morph targets are the fist, the bar grip and the bottle grip */
-export function firstPersonHands(cell = 0.00275): [BufferGeometry, BufferGeometry] {
+/** [-x hand, +x hand], relaxed; the morph targets are the fist, the bar grip, the bottle grip and the pinch */
+export function firstPersonHands(): [BufferGeometry, BufferGeometry] {
   if (HANDS) return HANDS;
-  const { positions, index } = skin(cell), rest = measure(positions), count = positions.length / 3,
+  const { positions, index } = skin(), rest = measure(positions), count = positions.length / 3,
     colors = new Float32Array(count * 3), uv = new Float32Array(count * 2), open = new Float32Array(count * 4);
   const poses = POSES.map((pose, k) => {
     const frames = chains(pose), position = new Float32BufferAttribute(posed(positions, rest, frames, pose), 3),
       shape = new BufferGeometry().setAttribute("position", position).setIndex(index);
     shape.computeVertexNormals();
     const normal = shape.getAttribute("normal");
-    openness(position.array as Float32Array, normal.array, frames, pose.held).forEach((value, i) => { open[i * 4 + k] = value; });
+    // a pinch is as open as a relaxed hand, and shares its place
+    if (k < PINCH) openness(position.array as Float32Array, normal.array, frames, pose.held).forEach((value, i) => { open[i * 4 + k] = value; });
     return { position, normal };
   });
   for (let i = 0; i < count; i++) {
@@ -368,7 +380,7 @@ export function firstPersonHands(cell = 0.00275): [BufferGeometry, BufferGeometr
       joint = Math.max(thumb ? 0 : bump(q, 0.2), bump(q - 1, 0.17), bump(q - 2, 0.2)), end = ramp(2.2, 2.9, q),
       red = clamp(0.6 * palm + 0.8 * joint * dorsal + 0.9 * end + 0.3 * waves(x, y, z)),
       shade = (1 + 0.035 * waves(z, x, y)) * mix(1, 0.6, ramp(0.018, 0.034, y));
-    colors.set([shade * (1 + 0.02 * red), shade * (1 - 0.2 * red), shade * (1 - 0.2 * red)], i * 3);
+    colors.set([shade * (1 + 0.02 * red), shade * (1 - 0.24 * red), shade * (1 - 0.25 * red)], i * 3);
     // folded, not wrapped: pores never show a seam
     uv.set([(Math.abs(((z / 0.0186 + 100) % 1) - 0.5) * 0.0186 - Math.abs(x)) * 40, y * 40], i * 2);
   }

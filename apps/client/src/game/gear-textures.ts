@@ -17,7 +17,7 @@ const EMBER: Ramp = (t) => [t ** 0.7, 0.62 * t ** 1.3, 0.3 * t ** 3.2], SPARK: R
 
 function paintAll(w: number, h: number, paint: Paint, glow?: Ramp) {
   const n = w * h, height = new Float32Array(n), maps = Array.from({ length: glow ? 4 : 3 }, () => new Uint8ClampedArray(n * 4).fill(255)),
-    [color, normal, finish, light] = maps as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray?],
+    [color, normal, finish, light] = maps as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray?], heat = Array.from({ length: glow ? 256 : 0 }, (_, i) => glow!(i / 255)),
     t: Texel = { r: 0, g: 0, b: 0, a: 1, h: 0, rough: 1, metal: 0, glow: 0 };
   for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
     t.a = 1; t.h = t.glow = t.metal = 0;
@@ -25,11 +25,11 @@ function paintAll(w: number, h: number, paint: Paint, glow?: Ramp) {
     color[i] = t.r * 255; color[i + 1] = t.g * 255; color[i + 2] = t.b * 255; color[i + 3] = t.a * 255;
     finish[i + 1] = t.rough * 255; finish[i + 2] = t.metal * 255;
     height[i / 4] = t.h;
-    if (light) { const [r, g, b] = glow!(clamp(t.glow)); light[i] = r * 255; light[i + 1] = g * 255; light[i + 2] = b * 255; }
+    if (light) { const rgb = heat[Math.round(clamp(t.glow) * 255)]!; light[i] = rgb[0] * 255; light[i + 1] = rgb[1] * 255; light[i + 2] = rgb[2] * 255; }
   }
   for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
     const dx = height[y * w + Math.min(w - 1, x + 1)]! - height[y * w + Math.max(0, x - 1)]!,
-      dy = height[Math.min(h - 1, y + 1) * w + x]! - height[Math.max(0, y - 1) * w + x]!, k = 127.5 / Math.hypot(dx, dy, 2);
+      dy = height[Math.min(h - 1, y + 1) * w + x]! - height[Math.max(0, y - 1) * w + x]!, k = 127.5 / Math.sqrt(dx * dx + dy * dy + 4);
     normal[i] = 127.5 - dx * k; normal[i + 1] = 127.5 - dy * k; normal[i + 2] = 127.5 + 2 * k;
   }
   return maps;
@@ -58,12 +58,16 @@ function surface(w: number, h: number, make: () => Paint, glow?: Ramp, extra: Me
   });
 }
 
+let field: Float32Array | undefined;
 /** the shared baked noise, read between its texels; 0..1, features of about 40 units down to 3 */
 function noiseReader() {
   const { data, width: n } = noiseTexture().image as { data: Uint8Array; width: number }, m = n - 1;
+  field ??= Float32Array.from({ length: n * n }, (_, i) => data[i * 4]! / 255);
+  const f = field;
   return (x: number, y: number) => {
-    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, a = (y0 & m) * n, b = ((y0 + 1) & m) * n, l = x0 & m, r = (x0 + 1) & m;
-    return ((data[(a + l) * 4]! * (1 - fx) + data[(a + r) * 4]! * fx) * (1 - fy) + (data[(b + l) * 4]! * (1 - fx) + data[(b + r) * 4]! * fx) * fy) / 255;
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, a = (y0 & m) * n, b = ((y0 + 1) & m) * n, l = x0 & m, r = (x0 + 1) & m,
+      top = f[a + l]! + (f[a + r]! - f[a + l]!) * fx, low = f[b + l]! + (f[b + r]! - f[b + l]!) * fx;
+    return top + (low - top) * (y - y0);
   };
 }
 
@@ -289,13 +293,14 @@ const tiled = (m: MeshStandardMaterial, perMetre: number) => {
   return m;
 };
 /** upright boards, 68 mm each; uv in metres, a tile is 0.34 m */
-export const planks = () => tiled(surface(512, 512, () => {
-  const noise = noiseReader(), grain = timber(noise), MM = 340 / 512, BOARD = 68;
-  return (x, y, t) => {
-    const mm = x * MM, board = Math.floor(mm / BOARD), at = mm - board * BOARD, off = Math.min(at, BOARD - at) + (noise(board * 40, y * 0.5) - 0.5) * 1.2,
+export const planks = () => tiled(surface(512, 256, () => {
+  const noise = noiseReader(), grain = timber(noise), MM = 340 / 512, BOARD = 68, tone = Array.from({ length: 6 }, (_, i) => 0.8 + 0.3 * hash(i * 3.1 + 2));
+  // grain runs along y, where half the texels are enough
+  return (x, row, t) => {
+    const y = row * 2, mm = x * MM, board = Math.floor(mm / BOARD), at = mm - board * BOARD, off = Math.min(at, BOARD - at) + (noise(board * 40, y * 0.5) - 0.5) * 1.2,
       [light, height] = grain(at + board * 90, y * MM, board + 2), gap = 1 - ramp(0.5, 1.9, off), dirt = 1 - ramp(0, 13, off), dent = Math.max(0, noise(x * 0.9 + 70, y * 0.9) - 0.63) * 5,
       scratch = noise((x * 0.8 + y) * 0.03 + board * 9, (x - y * 0.8) * 9) > 0.76 ? 0.14 : 0;
-    wood(t, clamp(light + scratch), (0.8 + 0.3 * hash(board * 3.1 + 2)) * (1 - dirt * 0.26) * (1 - gap * 0.86) * (1 - dent * 0.3));
+    wood(t, clamp(light + scratch), tone[board]! * (1 - dirt * 0.26) * (1 - gap * 0.86) * (1 - dent * 0.3));
     t.rough += dent * 0.05;
     t.h = height * 1.2 + ramp(0, 4, off) * 3 - gap * 3 - dent * 2.4;
   };

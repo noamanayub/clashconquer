@@ -25,6 +25,7 @@ import type {
 import { buildApp } from "./app.js";
 import { readConfig } from "./config.js";
 import { LobbyRoom, PublicWorldRoom } from "./multiplayer/rooms.js";
+import { emptyBag } from "./test-bag.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(
@@ -169,6 +170,7 @@ test(
         for (const c of response.cookies) cookies[c.name] = c.value;
         const data = response.json().data;
         ids.push(data.profile.id);
+        await emptyBag(prisma, data.profile.id);
         accounts.push({
           id: data.profile.id,
           username,
