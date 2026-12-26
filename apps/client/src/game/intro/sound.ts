@@ -7,7 +7,7 @@ interface Cue { clips: readonly string[]; level: number; bus?: Bus; /** how far 
 const three = (name: string) => [0, 1, 2].map((i) => `${name}${i}`);
 const one = (name: string, level: number, more: Partial<Cue> = {}): Cue => ({ clips: [name], level, ...more });
 
-/** What each moment of the story plays: files in public/audio/story, made by docs/tools/render_story_audio.py */
+/** What each moment of the story plays: files in public/audio/story. */
 export const CUES: Record<Exclude<Beat, "surf" | "hush">, Cue> = {
   door: one("door", 0.7), creak: one("creak", 0.6), powerdown: one("powerdown", 0.9), boom: one("boom", 1), bag: one("bag", 0.6), portal: one("portal", 0.85), riser: one("riser", 0.6), pull: one("pull", 0.9),
   whoosh: one("whoosh", 0.8, { vary: 0.06, most: 2 }), growl: one("growl", 0.75), roar: one("roar", 0.95), crack: one("crack", 0.7, { vary: 0.05 }), splash: one("splash", 0.9), heart: one("heart", 0.8, { most: 2 }),

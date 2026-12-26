@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { AdditiveBlending, BoxGeometry, BufferGeometry, CylinderGeometry, DoubleSide, Float32BufferAttribute, MeshBasicMaterial, PlaneGeometry, TorusGeometry, type MeshStandardMaterial, type Object3D } from "three";
+import { BUILDINGS, type BuildingDef } from "@clash/shared";
+import { BuildingProxy } from "../Buildings";
 import { swordMaterials } from "../avatar-gear";
 import { sword } from "../avatar-parts";
 import { grassTuftGeometry } from "../grass-geometry";
@@ -14,7 +16,9 @@ import { Built, Instances, Kit, drawn, fernGeometry, plain, rand, type V } from 
 const smooth = (a: number, b: number, v: number) => { const k = Math.max(0, Math.min(1, (v - a) / (b - a))); return k * k * (3 - 2 * k); };
 const X = 3.2, Z = 2.8, H = 2.8, RIDGE = 1.9, HILL = 4.3;
 /** the way down the slope and on to the door is kept clear */
-const lane = (x: number, z: number) => Math.abs(x - 0.6 + smooth(11, 4, z) * 1.8) < 1.5 && z > 2.4;
+const lane = (x: number, z: number) => (Math.abs(x - 0.6 + smooth(11, 4, z) * 1.8) < 1.5 && z > 2.4) || (x > -1.5 && Math.abs(z - trail(x)) < 1);
+/** the path from the door east to the town */
+const trail = (x: number) => 6.5 + 1.2 * Math.sin((x - 4) * 0.12);
 /** The ground everywhere: level round the house, up over the hill where the path ends, and far hills all round. */
 export function groundY(x: number, z: number) {
   const side = Math.exp(-(((x - 1) / 15) ** 2)), up = smooth(12.2, 18.4, z) * side, far = Math.hypot(x, z);
@@ -35,6 +39,9 @@ function hillGeometry() {
   g.computeVertexNormals();
   return g;
 }
+/** where the path leads: roofs on the next rise, and the castle behind them */
+const TOWN = ([["tudor", 84, 0, 0], ["hearth", 88, 17, 3], ["lodge", 97, -9, 0], ["tudor", 100, 21, 3], ["manor", 108, 4, 3], ["tudor", 111, -20, 0], ["hearth", 114, 32, 3], ["castle", 165, 6, 3]] as const)
+  .map(([id, x, z, turn]): BuildingDef => ({ ...BUILDINGS.find((b) => b.id === id)!, x, z, yaw: (turn === 3 ? -Math.PI / 2 : 0) as BuildingDef["yaw"] }));
 export function Hill() {
   const set = useMemo(() => {
     const earth = worldMaterial("grass", 3.2, "#ffffff", 0.4);
@@ -62,7 +69,7 @@ export function Hill() {
     for (const [x, z] of [[-2.9, 1.2], [-2.75, 2.45], [2.95, 2.5], [2.9, 1.5], [-2.95, -0.2]] as const) weeds.push({ p: [x, 0, z], s: 0.3 + rand(x * 9) * 0.2, r: [0, x * 9, 0], c: "#5d7a35" });
     for (let i = 0; i < 54; i++) {
       const a = rand(i + 301) * Math.PI * 2, r = 24 + rand(i + 302) * 46, x = Math.cos(a) * r, z = Math.sin(a) * r;
-      if (z > 8 && Math.abs(x) < 24) continue;
+      if ((z > 8 && Math.abs(x) < 24) || (x > 0 && Math.abs(z - trail(x)) < 9)) continue;
       trees.push({ p: [x, groundY(x, z), z], s: 0.9 + rand(i + 303) * 0.7, r: [0, a * 3, 0], c: TREE_COLORS[i % 5]! });
     }
     return { earth, land: hillGeometry(), stones, rocks: [1, 2, 3].map((seed) => boulderGeometry(seed, 3)), tufts, tuft: grassTuftGeometry(16), blade: plain("#ffffff", 0.9, 0, { side: DoubleSide }), weeds, weed: fernGeometry(), frond: plain("#ffffff", 0.8, 0, { side: DoubleSide, vertexColors: true }), trees, tree: getTreeGeo() };
@@ -75,6 +82,7 @@ export function Hill() {
     <Instances geometry={set.weed} material={set.frond} at={set.weeds} />
     <Instances geometry={set.tree.trunk} material={barkMaterial()} at={set.trees.map(({ p, s, r }) => ({ p, s, r }))} />
     <Instances geometry={set.tree.crown} material={leafMaterial("#ffffff")} at={set.trees} depth={leafShadowMaterial()} />
+    {TOWN.map((def, i) => <group key={i} position={[0, groundY(def.x, def.z) - 0.3, 0]}><BuildingProxy def={def} /></group>)}
   </>;
 }
 

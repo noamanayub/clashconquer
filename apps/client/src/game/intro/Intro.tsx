@@ -89,7 +89,7 @@ const TOWNSFOLK = ([["market-mira", [-4.5, 4.7, 1.57]], ["farm-tomas", [4.5, 3.8
 export interface StoryClock { time: number; /** freezes the story, for previews */ hold?: boolean }
 /** when the shopping falls, when the bar on the window starts to fill, and when the sword is the hero's */
 const startOf = (id: string) => SHOTS.slice(0, SHOTS.findIndex((shot) => shot.id === id)).reduce((sum, shot) => sum + shot.length, 0);
-const DROP = SHOTS.find((shot) => shot.id === "redsky")!.beats!.find(([, beat]) => beat === "bag")![0], BAR_FROM = startOf("window") + 1.6, BAR_TO = startOf("found") + 2.8, ALARM = startOf("redsky"), SWORD = SHOTS.findIndex((shot) => shot.sword), MARKET = startOf("market");
+const DROP = SHOTS.find((shot) => shot.id === "redsky")!.beats!.find(([, beat]) => beat === "bag")![0], BAR_FROM = startOf("window") + 1.6, BAR_TO = startOf("found") + 2.8, ALARM = startOf("redsky"), SWORD = SHOTS.findIndex((shot) => shot.sword), MARKET = startOf("gate");
 interface Stage { onEnd: () => void; onReady: () => void; veil: RefObject<HTMLDivElement | null>; sound: RefObject<StorySound | null>; /** the voices are here */ heard: RefObject<boolean>; clock: StoryClock }
 
 function Director({ quality, appearance, reduced, stage }: { quality: RenderQuality; appearance: Appearance; reduced: boolean; stage: Stage }) {
@@ -184,9 +184,6 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     hero.sword = t < lifted ? "none" : t < home ? "hand" : "back"; house.sword = t < lifted;
     const gaze = h.gaze ? vectorAt(h.gaze, t, at2) : [0, 0];
     hero.gaze[0] = gaze[0]!; hero.gaze[1] = gaze[1]!;
-
-    const reach = h.reach ? vectorAt(h.reach, t, at2) : [0, 0];
-    hero.reach[0] = reach[0]!; hero.reach[1] = reach[1]!;
     if (shot.act === "house") {
       house.door = shot.door ? valueAt(shot.door, t) : 1;
       house.drape = h.dressed === undefined ? 0 : Math.max(0, Math.min(1, (t - h.dressed + 0.9) / 0.3 + (h.dressed ? 0 : 9)));
@@ -194,13 +191,15 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
     if (bundle.current) {
       const [taken, worn] = shot.bundle ?? [0, 0], [left, right] = [hero.bones[5], hero.bones[8]], pile = bundle.current;
       pile.visible = shot.act === "house" && t < worn;
-      if (t < taken) { pile.position.set(ox + HOUSE_TABLE[0], HOUSE_TABLE[1], oz + HOUSE_TABLE[2] + 0.18); pile.rotation.y = 0; }
-      else if (left && right) {
-        // carried on both palms
+      if (t >= taken && left && right) {
+        // held from both sides
         left.getWorldPosition(pile.position).add(right.getWorldPosition(aim)).multiplyScalar(0.5);
-        pile.position.x += Math.sin(s.yaw) * 0.07; pile.position.z += Math.cos(s.yaw) * 0.07; pile.position.y -= 0.12;
+        pile.position.x += Math.sin(s.yaw) * 0.09; pile.position.z += Math.cos(s.yaw) * 0.09; pile.position.y -= 0.085;
         pile.rotation.y = s.yaw + Math.PI;
-      }
+      } else pile.rotation.y = 0;
+      // the hands close on it before it leaves the table
+      const loose = shot.id === "pick" ? 1 - Math.max(0, Math.min(1, (t - taken) / 0.2)) : 0;
+      if (loose) pile.position.lerp(aim.set(ox + HOUSE_TABLE[0], HOUSE_TABLE[1], oz + HOUSE_TABLE[2] + 0.18), loose);
     }
 
     // ---- the Deo ----
@@ -290,7 +289,7 @@ function Director({ quality, appearance, reduced, stage }: { quality: RenderQual
       } else {
         const indoors = +(shot.act === "house");
         // what the sunlit floor throws back into the room
-        one.color.set("#ffdcb4"); one.position.set(ox + 0.8, 0.45, oz - 0.9); one.intensity = indoors * 1.5; one.distance = 6;
+        one.color.set("#fff0dc"); one.position.set(ox + 2.5, 1.2, oz - 2.1); one.intensity = indoors * 3; one.distance = 6;
         // daylight coming through the window and the doorway
         two.color.set("#cfe0ff"); two.position.set(ox + 2.8, 1.7, oz + 0.55); two.intensity = indoors * 9; two.distance = 7;
         three.color.set("#ffe2b8"); three.position.set(ox - 1.2, 1.5, oz + 2.4); three.intensity = indoors * house.door * 3; three.distance = 5;
@@ -418,12 +417,17 @@ export default function Intro({ appearance, quality, volume, reducedMotion, onDo
   // captions follow the story's own clock, so a slow machine never loses a line
   useEffect(() => {
     if (!ready) return;
-    const timer = setInterval(() => {
+    let raf = 0, lastTitle = false, lastCaption = "";
+    const sync = () => {
       const { index, t } = shotAt(SHOTS, time.time), line = LINES.find(({ from, to }) => time.time >= from && time.time < to);
-      setTitle(!!SHOTS[index]!.title && t > 4.1);
-      setCaption(line && line.id !== "title" ? line.caption : "");
-    }, 100);
-    return () => clearInterval(timer);
+      const nextTitle = !!SHOTS[index]!.title && t > 4.1;
+      const nextCaption = line && line.id !== "title" ? line.caption : "";
+      if (nextTitle !== lastTitle) { lastTitle = nextTitle; setTitle(nextTitle); }
+      if (nextCaption !== lastCaption) { lastCaption = nextCaption; setCaption(nextCaption); }
+      raf = requestAnimationFrame(sync);
+    };
+    sync();
+    return () => cancelAnimationFrame(raf);
   }, [ready, time]);
   const stage = useMemo<Stage>(() => ({ onEnd: finish, onReady: () => setReady(true), veil, sound, heard, clock: time }), [finish, time]);
   return <main className="story" aria-label="Opening story">

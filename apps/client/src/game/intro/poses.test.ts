@@ -21,7 +21,7 @@ function person() {
     return { at: bones.map((b) => b.getWorldPosition(new Vector3())), up: new Vector3(0, 1, 0).applyQuaternion(hips.getWorldQuaternion(new Quaternion())), chestUp: new Vector3(0, 1, 0).applyQuaternion(chest.getWorldQuaternion(new Quaternion())), rig };
   };
 }
-const HEAD = 2, ELBOW = [4, 7], WRIST = [5, 8], KNEE = [10, 13], ANKLE = [11, 14], LENGTH: Record<PoseName, number> = { slide: 1, getup: 1, flight: 4, sidejump: 1, take: 1, sheathe: 1 };
+const HEAD = 2, ELBOW = [4, 7], WRIST = [5, 8], KNEE = [10, 13], ANKLE = [11, 14], LENGTH: Record<PoseName, number> = { slide: 1, getup: 1, flight: 4, sidejump: 1, gather: 1, carry: 1, take: 1, sheathe: 1 };
 
 test("no pose ever breaks a bone, sinks into the ground or jumps between frames", () => {
   const pose = person();

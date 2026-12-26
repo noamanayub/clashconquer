@@ -8,7 +8,7 @@ type V3 = readonly [number, number, number];
 interface Limb {
   /** wrist or ankle; with `grip`, the middle of the sword's grip */ to: V3; /** where the elbow or knee points */ pole: V3;
   /** toes, or the fingers of a flat hand, or with `grip` the blade */ dir: V3;
-  /** 1: sole or palm lies flat on the ground */ flat: number; grip: number; /** 1: the hand rests on its own side's knee */ knee: number; /** open hand 0, fist 1 */ curl: number;
+  /** 1: sole or palm lies flat on the ground; a hand at -1 holds its palm up */ flat: number; grip: number; /** 1: the hand rests on its own side's knee */ knee: number; /** open hand 0, fist 1 */ curl: number;
 }
 interface Frame { hips: V3; turn: V3; chest: V3; head: V3; armL: Partial<Limb>; armR: Partial<Limb>; legL: Partial<Limb>; legR: Partial<Limb> }
 type Key = { at: number } & Partial<Frame>;
@@ -56,6 +56,8 @@ const LYING: Partial<Frame> = { hips: [0.02, 0.135, -0.56], turn: [-1.54, 0.12, 
   armL: { to: [-0.56, 0.05, -0.84], pole: [-0.5, -0.2, -1], curl: 0.35 }, armR: { to: [0.47, 0.05, -1.3], pole: [1, -0.2, 0.35], curl: 0.4 },
   legL: { to: [-0.27, ANKLE + 0.01, -0.1], pole: [-0.75, 0.7, 0.1], dir: [-0.75, 0.05, 0.6], flat: 0.7 }, legR: { to: [0.24, 0.085, 0.25], pole: [0.45, 1, 0], dir: [0.7, 0.75, 0.1], flat: 0 } };
 const UPRIGHT: Partial<Limb> = { to: [0.05, 1.2, 0.36], pole: [1, -0.25, -0.35], dir: [-0.05, 1, 0.08], grip: 1, curl: 1 };
+/** folded clothes held to the chest from both sides */
+const CARRYING: Partial<Frame> = { hips: STAND.hips, turn: STAND.turn, chest: [0, 0, 0], head: [0.16, 0, 0], armL: { to: [-0.215, 1.09, 0.27], pole: [-0.6, -0.6, -0.7], curl: 0.2 }, armR: { to: [0.215, 1.09, 0.27], pole: [0.6, -0.6, -0.7], curl: 0.2 } };
 export const CLIPS: Record<PoseName, Clip> = {
   slide: new Clip([
     { at: 0 },
@@ -126,21 +128,37 @@ export const CLIPS: Record<PoseName, Clip> = {
     { at: 0.88, hips: [-0.03, 0.37, -0.12], turn: [0.54, -0.28, -0.3], chest: [0.46, -0.24, -0.14], head: [-0.74, -0.6, 0.24], armL: { to: [-0.52, 0.64, 0.06] } },
     { at: 1, hips: [-0.03, 0.39, -0.12], turn: [0.52, -0.3, -0.28], chest: [0.44, -0.26, -0.13], head: [-0.7, -0.75, 0.2], armL: { to: [-0.5, 0.62, 0.08] } },
   ]),
+  // both hands to the sides of the folded clothes on the table, a grip on them, and up against the chest
+  gather: new Clip([
+    { at: 0 },
+    { at: 0.2, hips: [0, 0.918, -0.02], turn: [0.05, 0, 0], chest: [0.18, 0, 0], head: [0.24, 0, 0], armL: { to: [-0.31, 1.02, 0.3], pole: [-0.9, -0.5, -0.6], curl: 0.05 }, armR: { to: [0.31, 1.02, 0.3], pole: [0.9, -0.5, -0.6], curl: 0.05 } },
+    { at: 0.38, hips: [0, 0.905, -0.05], turn: [0.14, 0, 0], chest: [0.4, 0, 0], head: [0.1, 0, 0], armL: { to: [-0.25, 0.89, 0.43] }, armR: { to: [0.25, 0.89, 0.43] } },
+    { at: 0.46, armL: { to: [-0.222, 0.885, 0.44], curl: 0.2 }, armR: { to: [0.222, 0.885, 0.44], curl: 0.2 } },
+    { at: 0.64, hips: [0, 0.918, -0.02], turn: [0.06, 0, 0], chest: [0.2, 0, 0], head: [0.2, 0, 0], armL: { to: [-0.22, 1.0, 0.38] }, armR: { to: [0.22, 1.0, 0.38] } },
+    { at: 0.86, ...CARRYING, chest: [-0.03, 0, 0] },
+    { at: 1, ...CARRYING },
+  ]),
+  // the same hold, for a hero whose legs go on walking
+  carry: new Clip([{ at: 0, ...CARRYING }, { at: 1, ...CARRYING }]),
   take: new Clip([
     { at: 0 },
-    { at: 0.22, chest: [0.12, -0.1, 0], head: [0.2, 0.05, 0], armR: { to: [0.26, 1.1, 0.28], pole: [0.6, -0.5, -0.7], dir: [-1, 0, 0.1], grip: 0.6, curl: 0.05 } },
-    { at: 0.4, hips: [0, 0.91, 0.03], chest: [0.24, -0.34, 0], head: [0.16, 0.3, 0], armL: { to: [-0.25, 0.92, -0.02] }, armR: { to: [0.06, 1.083, 0.565], pole: [0.8, -0.6, -0.3], dir: [-1, 0.02, 0.05], grip: 1, curl: 0.05 } },
-    { at: 0.46, armR: { to: [0.06, 1.082, 0.566], curl: 1 } },
-    { at: 0.55, hips: [0, 0.912, 0.01], chest: [0.14, -0.26, 0], head: [0.12, 0.2, 0], armR: { to: [0.08, 1.14, 0.48], dir: [-0.95, 0.35, 0.05] } },
-    { at: 0.76, hips: STAND.hips, chest: [-0.02, -0.12, 0], head: [-0.1, 0.1, 0.02], armL: STAND.armL, armR: { ...UPRIGHT, to: [0.055, 1.22, 0.38], dir: [-0.12, 1, 0.1] } },
-    { at: 1, chest: [-0.02, -0.08, 0], head: [-0.05, 0.06, 0.04], armR: UPRIGHT },
+    { at: 0.1, chest: [0.12, -0.1, 0], head: [0.2, 0.05, 0], armR: { to: [0.26, 1.1, 0.28], pole: [0.6, -0.5, -0.7], dir: [-1, 0, 0.1], grip: 0.6, curl: 0.05 } },
+    { at: 0.19, hips: [0, 0.91, 0.03], chest: [0.24, -0.34, 0], head: [0.16, 0.3, 0], armL: { to: [-0.25, 0.92, -0.02] }, armR: { to: [0.06, 1.083, 0.565], pole: [0.8, -0.6, -0.3], dir: [-1, 0.02, 0.05], grip: 1, curl: 0.05 } },
+    { at: 0.24, armR: { to: [0.06, 1.082, 0.566], curl: 1 } },
+    { at: 0.3, hips: [0, 0.915, 0.01], chest: [0.12, -0.2, 0], head: [0.16, 0.2, 0], armL: { to: [-0.3, 0.98, 0.2], pole: [-0.8, -0.5, -0.5], flat: -0.5, curl: 0.05 }, armR: { to: [0.12, 1.17, 0.46], dir: [-0.98, 0.16, 0.05] } },
+    // it lies across the left palm, and is looked at from the hilt to the point
+    { at: 0.42, hips: STAND.hips, chest: [0.03, -0.04, 0], head: [0.34, -0.1, 0], armL: { to: [-0.19, 1.075, 0.3], dir: [0.12, 0, 1], flat: -1, curl: 0.12 }, armR: { to: [0.19, 1.115, 0.38], pole: [0.8, -0.6, -0.3], dir: [-1, 0.05, 0.02] } },
+    { at: 0.58, chest: [0.03, 0.03, 0], head: [0.36, 0.22, 0], armL: { to: [-0.17, 1.1, 0.31] }, armR: { to: [0.2, 1.14, 0.39] } },
+    { at: 0.76, chest: [0.0, -0.04, 0], head: [0.26, -0.05, 0], armL: { to: [-0.2, 1.08, 0.3] }, armR: { to: [0.19, 1.13, 0.38], dir: [-1, 0.12, 0.04] } },
+    { at: 0.88, chest: [-0.02, -0.08, 0], head: [0, 0.04, 0.02], armL: { to: [-0.25, 0.98, 0.18], flat: 0 }, armR: { to: [0.09, 1.17, 0.4], pole: UPRIGHT.pole, dir: [-0.6, 0.8, 0.1] } },
+    { at: 1, chest: [-0.02, -0.08, 0], head: [-0.05, 0.06, 0.04], armL: STAND.armL, armR: UPRIGHT },
   ]),
   sheathe: new Clip([
     { at: 0, chest: [-0.02, -0.08, 0], head: [-0.05, 0.06, 0.04], armR: UPRIGHT },
     { at: 0.14, chest: [0, -0.02, 0], head: [0, 0.04, 0], armR: { to: [0.2, 1.42, 0.42], pole: [0.9, -0.35, 0], dir: [0.1, 1, 0.1] } },
-    { at: 0.3, chest: [0.06, 0.16, 0.04], head: [0.1, 0.35, -0.08], armR: { to: [0.4, 1.76, 0.28], pole: [0.85, 0.1, 0.5], dir: [-0.4, -0.15, -0.9] } },
+    { at: 0.3, chest: [0.06, 0.16, 0.04], head: [0.1, 0.35, -0.08], armR: { to: [0.38, 1.8, 0.2], pole: [0.7, 0.6, 0.6], dir: [-0.4, -0.15, -0.9] } },
     { at: 0.6, chest: [0.1, 0.12, 0.08], head: [0.12, 0.4, -0.12] },
-    { at: 0.79, chest: [0.12, 0.04, 0], head: [0.1, 0.3, -0.05], armR: { to: [0.26, 1.62, -0.1], pole: [0.75, 0.55, 0.6], curl: 1 } },
+    { at: 0.79, chest: [0.12, 0.04, 0], head: [0.1, 0.3, -0.05], armR: { to: [0.26, 1.62, -0.1], pole: [0.5, 1, 0.5], curl: 1 } },
     { at: 0.85, chest: [0.06, 0.02, 0], head: [0.02, 0.1, 0], armR: { to: [0.32, 1.64, 0.02], pole: [1, 0.25, 0.2], curl: 0.2, grip: 0.5 } },
     { at: 0.92, armR: { to: [0.37, 1.28, 0.17], pole: [1, -0.4, -0.4], grip: 0 } },
     { at: 1, chest: STAND.chest, head: STAND.head, armR: STAND.armR },
@@ -229,20 +247,28 @@ export function applyPose(rig: Rig, name: PoseName, t: number, side: number, w: 
     now[4]! += Math.sin(t * 2.3) * 0.08 * loose; now[6]! += Math.sin(t * 5.1 - 0.8) * 0.05 * loose;
   }
   if (name === "sidejump" && side < 0) mirror(now);
-  const { bones, pivot } = rig;
-  hipsAt.fromArray(now, 0);
-  hipsQ.setFromEuler(e.set(now[3]!, now[4]!, now[5]!));
+  const { bones, pivot } = rig, walking = name === "carry";
+  if (walking) {
+    // the stride keeps the hips and legs; the hands go up and down with them
+    hipsAt.copy(pivot.position); hipsQ.copy(pivot.quaternion).multiply(bones[0]!.quaternion);
+    for (const o of [13, 13 + LIMB]) now[o]! += hipsAt.y - STAND.hips[1];
+  } else {
+    hipsAt.fromArray(now, 0);
+    hipsQ.setFromEuler(e.set(now[3]!, now[4]!, now[5]!));
+  }
   chestQ.setFromEuler(e.set(now[6]!, now[7]!, now[8]!));
   bones[1]!.quaternion.slerp(chestQ, w);
   chestQ.premultiply(hipsQ);
   bones[2]!.quaternion.slerp(local.setFromEuler(e.set(now[9]!, now[10]!, now[11]!)), w);
   chestAt.copy(bones[1]!.position).applyQuaternion(hipsQ).add(hipsAt);
-  pivot.position.lerp(hipsAt, w);
-  pivot.quaternion.slerp(hipsQ, w);
-  bones[0]!.quaternion.slerp(none, w);
+  if (!walking) {
+    pivot.position.lerp(hipsAt, w);
+    pivot.quaternion.slerp(hipsQ, w);
+    bones[0]!.quaternion.slerp(none, w);
+  }
 
   // legs first: a hand may rest on a knee
-  for (let limb = 3; limb >= 0; limb--) {
+  for (let limb = walking ? 1 : 3; limb >= 0; limb--) {
     const arm = limb < 2, i = limb % 2, o = 12 + limb * LIMB, first = 3 + limb * 3, base = arm ? chestQ : hipsQ, flat = now[o + 9]!;
     const [a, b, c] = [bones[first]!, bones[first + 1]!, bones[first + 2]!];
     from.copy(a.position).applyQuaternion(base).add(arm ? chestAt : hipsAt);
@@ -255,10 +281,10 @@ export function applyPose(rig: Rig, name: PoseName, t: number, side: number, w: 
       // the point finds the scabbard's mouth behind the shoulder, then the blade follows it down and lines up
       home01 = smooth(0.24, 0.36, t) * (1 - smooth(0.8, 0.88, t));
       if (home01 > 0) {
-        const slid = smooth(0.34, 0.8, t) * (POINT - MOUTH);
+        const slid = smooth(0.36, 0.8, t) * (POINT - MOUTH);
         home.set(0, 1, 0).applyQuaternion(rig.scabbard.quaternion).applyQuaternion(chestQ);
         mouth.copy(rig.scabbard.position).applyQuaternion(chestQ).add(chestAt).addScaledVector(home, MOUTH);
-        way.lerp(dir.set(-0.45, -0.28, -0.85).applyQuaternion(chestQ).lerp(home, smooth(0, 0.3, slid)), home01).normalize();
+        way.lerp(dir.set(-0.4, -0.5, -0.77).applyQuaternion(chestQ).lerp(home, 0.75 + 0.25 * smooth(0, 0.08, slid)), home01).normalize();
         to.lerp(mouth.addScaledVector(way, slid - (POINT - MOUTH)), home01);
         grip = Math.max(grip, home01);
       }
@@ -277,10 +303,10 @@ export function applyPose(rig: Rig, name: PoseName, t: number, side: number, w: 
     turnTo(b, upperQ, lowerQ, w);
     endQ.copy(lowerQ);
     if (arm) {
-      if (flat > 0) {
-        // palm down, fingers along `way`
-        x.set(0, i ? 1 : -1, 0); y.copy(way).setY(0).normalize().negate();
-        endQ.slerp(otherQ.setFromRotationMatrix(m.makeBasis(x, y, z.crossVectors(x, y))), flat);
+      if (flat) {
+        // palm down (or up), fingers along `way`
+        x.set(0, (i ? 1 : -1) * Math.sign(flat), 0); y.copy(way).setY(0).normalize().negate();
+        endQ.slerp(otherQ.setFromRotationMatrix(m.makeBasis(x, y, z.crossVectors(x, y))), Math.abs(flat));
       }
       if (grip > 0) endQ.slerp(gripTurn(otherQ), grip);
       const fist = rig.fists[i]?.morphTargetInfluences;
@@ -293,7 +319,7 @@ export function applyPose(rig: Rig, name: PoseName, t: number, side: number, w: 
     turnTo(c, lowerQ, endQ, w);
     if (limb === 1 && armed && rig.blade) {
       // held up, the blade shows him its flat
-      const flatOn = name === "take" ? smooth(0.55, 0.8, t) : name === "sheathe" ? 1 - smooth(0.08, 0.26, t) : 0;
+      const flatOn = name === "take" ? smooth(0.27, 0.42, t) : name === "sheathe" ? 1 - smooth(0.08, 0.26, t) : 0;
       rig.blade.quaternion.multiply(local.setFromAxisAngle(UP, flatOn * 1.1));
     }
     if (home01 > 0 && armed && rig.scabbard && rig.blade) {

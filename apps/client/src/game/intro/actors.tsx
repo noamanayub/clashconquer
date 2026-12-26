@@ -17,12 +17,12 @@ import { applyPose, giveBack, keep, rigOf, wearSword, type Rig } from "./poses";
 /**
  * Whole-body poses the story keys by hand; `t` runs 0..1 except for "flight", where it is seconds.
  * slide: the ground goes, onto the seat and down a slope, ending as getup begins. getup: on the back, then side, elbow, knee, standing. flight: pulled through the air by the chest. sidejump: a low sideways leap, no flip.
- * take: right hand to a sword on its stand and lifts it. sheathe: over the shoulder and home on the back.
+ * gather: both hands to a pile on a table and up to the chest. carry: that hold, on walking legs. take: right hand to a sword on its stand, lays it across the left palm, then raises it. sheathe: over the shoulder and home on the back.
  */
-export type PoseName = "slide" | "getup" | "flight" | "sidejump" | "take" | "sheathe";
+export type PoseName = "slide" | "getup" | "flight" | "sidejump" | "gather" | "carry" | "take" | "sheathe";
 /** What the director moves. The component below fills in the rest. */
-export interface Actor { group: Group | null; play: (animation: AnimationName) => void; gaze: [yaw: number, pitch: number]; /** both hands forward to a table top, then lifted to the chest */ reach: [out: number, lift: number]; bones: Bone[]; pose: PoseName | null; t: number; /** +1 or -1: which way a sidejump goes, seen from the hero */ side: number; sword: "none" | "hand" | "back" }
-export const newActor = (): Actor => ({ group: null, play: () => {}, gaze: [0, 0], reach: [0, 0], bones: [], pose: null, t: 0, side: 1, sword: "back" });
+export interface Actor { group: Group | null; play: (animation: AnimationName) => void; gaze: [yaw: number, pitch: number]; bones: Bone[]; pose: PoseName | null; t: number; /** +1 or -1: which way a sidejump goes, seen from the hero */ side: number; sword: "none" | "hand" | "back" }
+export const newActor = (): Actor => ({ group: null, play: () => {}, gaze: [0, 0], bones: [], pose: null, t: 0, side: 1, sword: "back" });
 
 const smooth = (k: number) => { const c = Math.min(1, k); return c * c * (3 - 2 * c); };
 const PANEL = 15, ROUND = 2 * PANEL + 1, ROWS = 8, HIP = 0.135;
@@ -152,17 +152,11 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
     // the avatar is mirrored, so left and right change places on the way in
     l[0]! += (-actor.gaze[0] - l[0]!) * k; l[1]! += (actor.gaze[1] - l[1]!) * k;
     head.rotation.y += l[0]!; head.rotation.x -= l[1]!;
-    const [out, lift] = actor.reach;
-    if (out > 0) for (const [arm, side] of [[3, 1], [6, -1]] as const) {
-      const shoulder = bones.current[arm]!.rotation, elbow = bones.current[arm + 1]!.rotation;
-      shoulder.x += (-0.62 + lift * 0.2 - shoulder.x) * out; shoulder.z += (side * 0.1 - shoulder.z) * out;
-      elbow.x += (-0.42 - lift * 0.95 - elbow.x) * out;
-    }
     p.run += ((animation === "Run" ? 1 : 0) - p.run) * k;
     if (p.run > 0.01) desperate(bones.current, p.run, clock.elapsedTime, l[0]!);
     // a pose blends in and out where he stands, but not across a cut
     if (actor.pose) { p.pose = actor.pose; p.t = actor.t; }
-    const cut = p.at.distanceToSquared(group.current.position) > 2, whole = actor.pose === "getup" && !p.weight;
+    const cut = p.at.distanceToSquared(group.current.position) > 2, whole = (actor.pose === "getup" || actor.pose === "carry") && !p.weight;
     p.at.copy(group.current.position);
     p.weight = cut || whole ? (actor.pose ? 1 : 0) : Math.max(0, Math.min(1, p.weight + (actor.pose ? delta / 0.12 : -delta / (p.pose === "sidejump" ? 0.55 : 0.3))));
     const sword = actor.pose === "sheathe" && actor.t >= 0.8 ? "back" : actor.sword;
@@ -170,7 +164,7 @@ export const Person = memo(function Person({ actor, appearance, dress, gear, ski
     if (p.pose && p.weight > 0) {
       applyPose(r, p.pose, p.t, -actor.side, p.weight * p.weight * (3 - 2 * p.weight), sword === "hand");
       // the avatar's soft foot shadows know nothing of this pose
-      for (const shadow of r.shadows) shadow.visible = false;
+      if (p.pose !== "carry") for (const shadow of r.shadows) shadow.visible = false;
     }
     if (skirt && hang.current) {
       if (hang.current.parent !== hips) hips.add(hang.current);
