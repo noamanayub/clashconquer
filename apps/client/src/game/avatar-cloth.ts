@@ -186,7 +186,17 @@ export class Cloth {
           pos[kb + 1] -= dy * diff * wb;
           pos[kb + 2] -= dz * diff * wb;
         }
-        if (it % 2) this.collide(colliders, surface);
+        if (it % 2) {
+          this.collide(colliders, surface);
+          if (o.floor !== undefined) {
+            for (let k = nx * 3 + 1; k < n * 3; k += 3) {
+              if (pos[k]! < o.floor) {
+                pos[k] = o.floor;
+                prev[k] = Math.max(prev[k]!, o.floor);
+              }
+            }
+          }
+        }
       }
       for (let p = nx; p < n; p++) {
         const k = p * 3,
@@ -202,7 +212,38 @@ export class Cloth {
     // the body moves on every rendered frame, the simulation only every 1/60 s
     this.collide(colliders, surface);
     // in a roll the cloth drags over the ground
-    if (o.floor !== undefined) for (let k = nx * 3 + 1; k < n * 3; k += 3) pos[k] = Math.max(pos[k]!, o.floor);
+    if (o.floor !== undefined) {
+      for (let k = nx * 3 + 1; k < n * 3; k += 3) {
+        if (pos[k]! < o.floor) {
+          pos[k] = o.floor;
+          prev[k] = Math.max(prev[k]!, o.floor);
+        }
+      }
+    }
+    // tether guard: no free vertex can ever stretch past its physical fabric length from its anchor
+    for (let j = 1; j < ny; j++) {
+      const maxDist = j * this.rowHeight * 1.2 + 0.12;
+      const maxDistSq = maxDist * maxDist;
+      for (let i = 0; i < nx; i++) {
+        const a = anchors[i]!, k = (j * nx + i) * 3;
+        const dx = pos[k]! - a.x, dy = pos[k + 1]! - a.y, dz = pos[k + 2]! - a.z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq > maxDistSq) {
+          const scale = maxDist / Math.sqrt(dSq);
+          pos[k] = a.x + dx * scale;
+          pos[k + 1] = a.y + dy * scale;
+          pos[k + 2] = a.z + dz * scale;
+          const pdx = prev[k]! - a.x, pdy = prev[k + 1]! - a.y, pdz = prev[k + 2]! - a.z;
+          const pSq = pdx * pdx + pdy * pdy + pdz * pdz;
+          if (pSq > maxDistSq) {
+            const pScale = maxDist / Math.sqrt(pSq);
+            prev[k] = a.x + pdx * pScale;
+            prev[k + 1] = a.y + pdy * pScale;
+            prev[k + 2] = a.z + pdz * pScale;
+          }
+        }
+      }
+    }
     const attr = this.geo.getAttribute("position"),
       v = this.particle;
     for (let p = 0; p < n; p++) {

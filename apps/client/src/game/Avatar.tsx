@@ -957,6 +957,7 @@ const Avatar = memo(function Avatar({
 
   const world = useRef({
     inv: new Matrix4(),
+    pos: new Vector3(),
     tmp: new Vector3(),
     lv: new Vector3(),
     airflow: new Vector3(),
@@ -988,7 +989,7 @@ const Avatar = memo(function Avatar({
 
     // ---- velocity (world) with zero per-frame allocations ----
     const w = world.current;
-    const wp = w.tmp;
+    const wp = w.pos;
     out.getWorldPosition(wp);
     const camDistSq = wp.distanceToSquared(camera.position);
     const isSleeping = !!sleeping?.current;
